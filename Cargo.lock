@@ -2548,6 +2548,10 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "pet-agent"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "fastrand",
+ "hex",
+ "jsonschema",
  "pet-behavior",
  "pet-core",
  "pet-mcp",
@@ -2558,6 +2562,15 @@ dependencies = [
  "pet-security",
  "pet-skills",
  "pet-voice",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]
@@ -2684,8 +2697,16 @@ dependencies = [
 name = "pet-skills"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "pet-core",
  "pet-security",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
