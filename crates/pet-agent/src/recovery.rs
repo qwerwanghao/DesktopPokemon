@@ -8,6 +8,11 @@ use pet_security::{
 use serde_json::json;
 use std::time::Duration;
 
+// Private rollback capabilities. Only persisted snapshots may supply targets.
+// Never register these as general-purpose tools or use them for forward effects.
+pub(crate) const VOLUME_RESTORE: &str = "volume_restore";
+pub(crate) const WINDOW_RESTORE: &str = "window_restore";
+
 #[derive(Default, Debug)]
 pub struct RecoveryReport {
     pub restored: Vec<String>,
@@ -18,6 +23,7 @@ pub struct RecoveryReport {
 
 impl AgentRuntime<'_> {
     async fn restore_volume(&self, before: &VolumeSnapshot) -> bool {
+        let _guard = self.resources[&Resource::Audio].lock().await;
         let args = json!(before);
         let decision = PermissionGateway::new(&*self.db).evaluate(&PermissionRequest {
             source: PermissionSource::Agent,
@@ -25,30 +31,34 @@ impl AgentRuntime<'_> {
             skill_trust: Default::default(),
             mcp_server_reviewed: false,
             mcp_read_only: None,
-            tool_id: "system_volume_set",
-            target_scope: "restore_volume",
+            tool_id: VOLUME_RESTORE,
+            target_scope: VOLUME_RESTORE,
             args: &args,
-            risk: RiskLevel::L1,
-            rung: Rung::R3,
+            risk: RiskLevel::L0,
+            rung: Rung::R0,
             mode: self.config.mode,
             custom: Default::default(),
             focus_or_fullscreen_dnd: self.config.focus,
             now_ms: now(),
         });
-        if !matches!(
-            decision,
-            PermissionDecision::Allowed | PermissionDecision::ApprovedRule
-        ) {
+        if decision != PermissionDecision::Allowed {
             return false;
         }
-        let _audio = self.resources[&Resource::Audio].lock().await;
         let restore = async {
+            if !(0.0..=1.0).contains(&before.master_scalar) {
+                return Err(pet_platform::PlatformError::OsFailure(
+                    "invalid volume".into(),
+                ));
+            }
             self.platform
                 .set_master_volume(before.master_scalar, before.muted)
                 .await?;
             self.platform.get_master_volume().await
         };
-        let passed = matches!(tokio::time::timeout(self.config.builtin,restore).await,Ok(Ok(ref actual)) if tools::matches_volume(before,actual));
+        let passed = matches!(
+            tokio::time::timeout(self.config.builtin, restore).await,
+            Ok(Ok(ref actual)) if tools::matches_volume(before, actual)
+        );
         VerificationGate::accepts(
             &VerificationSpec {
                 kind: VerificationKind::PostConditionReadback,
@@ -57,7 +67,11 @@ impl AgentRuntime<'_> {
             },
             &VerificationResult {
                 passed,
-                class: VerificationClass::SystemInferred,
+                class: if passed {
+                    VerificationClass::SystemInferred
+                } else {
+                    VerificationClass::Unverifiable
+                },
                 evidence: "volume restore readback".into(),
                 checked_at_ms: now(),
             },

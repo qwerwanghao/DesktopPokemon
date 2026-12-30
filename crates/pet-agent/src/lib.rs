@@ -14,12 +14,14 @@ pub const DOMAIN_DEPENDENCIES: &[&str] = &[
 ];
 
 mod contracts;
+mod director;
 mod planning;
 mod recovery;
 mod runtime;
 mod skills;
 mod tools;
 pub use contracts::*;
+pub use director::*;
 pub use planning::*;
 pub use recovery::RecoveryReport;
 pub use runtime::*;
