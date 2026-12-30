@@ -117,3 +117,65 @@ async fn cancellation_kills_descendants() {
 async fn timeout_kills_descendants() {
     kill_tree(false).await;
 }
+
+#[tokio::test]
+async fn stdin_eof_environment_and_directory_policy() {
+    let platform = MockPlatformAdapter::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = shell("pwd; /usr/bin/env; /bin/cat");
+    spec.working_dir = Some(dir.path().into());
+    spec.env_allowlist = Some(vec![]);
+    spec.stdin = Some(vec![b'x'; 150000]);
+    let out = platform
+        .run_sandboxed_command(spec, CancellationToken::new())
+        .await
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with(dir.path().to_str().unwrap()));
+    assert!(!text.contains("PATH="));
+    assert!(text.ends_with(&"x".repeat(150000)));
+    let link_dir = tempfile::tempdir().unwrap();
+    let link = link_dir.path().join("sandbox-link");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let mut spec = shell("exit 0");
+    spec.working_dir = Some(link);
+    assert!(platform.spawn_sandboxed_stdio(spec).is_err());
+    let mut spec = shell("exit 0");
+    spec.stdin = Some(vec![0; 1024 * 1024 + 1]);
+    assert!(platform
+        .run_sandboxed_command(spec, CancellationToken::new())
+        .await
+        .is_err());
+    std::fs::write(dir.path().join("file"), b"").unwrap();
+    for path in [
+        ".".into(),
+        dir.path().to_owned(),
+        dir.path().join("missing"),
+    ] {
+        let mut spec = shell("exit 0");
+        spec.working_dir = Some(path);
+        assert!(platform.spawn_sandboxed_stdio(spec).is_err());
+    }
+    let mut spec = shell("exit 0");
+    spec.env_allowlist = Some(vec!["OPENAI_API_KEY".into()]);
+    assert!(platform.spawn_sandboxed_stdio(spec).is_err());
+}
+#[tokio::test]
+async fn interactive_drop_kills_tree() {
+    let mut session = MockPlatformAdapter::default()
+        .spawn_sandboxed_stdio(shell("sleep 60 & read msg; echo $msg $$ $!; wait"))
+        .unwrap();
+    session.write_line(b"hello".to_vec()).await.unwrap();
+    let reply = String::from_utf8(session.read_line(100).await.unwrap()).unwrap();
+    assert!(reply.starts_with("hello "));
+    drop(session);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while reply.split_whitespace().skip(1).any(|pid| {
+            fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+        }) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
