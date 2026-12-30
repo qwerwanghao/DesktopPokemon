@@ -1,6 +1,6 @@
 use rusqlite::{
     backup::{Backup, StepResult},
-    params, Connection, OpenFlags,
+    params, Connection, OpenFlags, Transaction, TransactionBehavior,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -25,6 +25,10 @@ pub struct MemoryDb {
     reader: Mutex<Connection>,
     pub(crate) sandbox: Mutex<()>,
     pub(crate) redactor: Arc<dyn TextRedactor>,
+}
+
+pub(crate) fn write_tx(c: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    c.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
 pub(crate) fn readonly(path: &Path) -> Result<Connection> {
@@ -77,7 +81,7 @@ impl MemoryDb {
                 }
                 backup(&writer, &dest)?;
             }
-            let tx = writer.transaction()?;
+            let tx = write_tx(&mut writer)?;
             for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(applied) {
                 tx.execute_batch(sql)?;
                 tx.execute(

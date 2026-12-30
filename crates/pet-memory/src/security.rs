@@ -187,7 +187,7 @@ impl MemoryDb {
     ) -> Result<PruneReport> {
         let [presence, tools, messages] = policy.cutoffs(now_ms);
         let mut writer = self.write()?;
-        let tx = writer.transaction()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
         let report = PruneReport {
             presence_sessions: tx.execute(
                 "DELETE FROM presence_sessions WHERE ended_at_ms<?1",

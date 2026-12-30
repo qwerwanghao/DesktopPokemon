@@ -73,8 +73,10 @@ fn unicode_wal_reads_see_only_committed_state() -> Test {
         "wal"
     );
     c.execute_batch("BEGIN IMMEDIATE")?;
+    let (tx, rx) = std::sync::mpsc::channel();
     let db2 = db.clone();
     let worker = thread::spawn(move || {
+        tx.send(()).unwrap();
         db2.remember(
             MemoryInput::new(Category::Fact, "喝水测试"),
             Source::UserExplicit,
@@ -82,6 +84,8 @@ fn unicode_wal_reads_see_only_committed_state() -> Test {
             0,
         )
     });
+    rx.recv().unwrap();
+    thread::sleep(std::time::Duration::from_millis(50));
     assert!(db
         .memory_search("喝水", Visibility::NormalOnly, None, 2)?
         .is_empty());

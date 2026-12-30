@@ -362,7 +362,7 @@ impl MemoryDb {
 
     fn store(&self, data: &MemoryInput, p: Provenance<'_>, now: i64) -> Result<String> {
         let mut writer = self.write()?;
-        let tx = writer.transaction()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
         let id = insert(&tx, data, p, now)?;
         tx.commit()?;
         Ok(id)
@@ -375,7 +375,7 @@ impl MemoryDb {
 
     pub fn correct_memory(&self, id: &str, content: &str, now: i64) -> Result<String> {
         let mut writer = self.write()?;
-        let tx = writer.transaction()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
         let mut data = active(&tx, id)?.data;
         data.content = content.to_owned();
         data.sanitize(&*self.redactor)?;
@@ -397,7 +397,7 @@ impl MemoryDb {
 
     pub fn resolve_conflict(&self, winner: &str, now: i64) -> Result<()> {
         let mut writer = self.write()?;
-        let tx = writer.transaction()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
         let m = active(&tx, winner)?;
         if m.conflict_status != Conflict::Unresolved {
             return Err(MemoryError::InvalidState);
@@ -415,7 +415,7 @@ impl MemoryDb {
 
     pub fn merge_memories(&self, from: &str, into: &str, now: i64) -> Result<()> {
         let mut writer = self.write()?;
-        let tx = writer.transaction()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
         let source = active(&tx, from)?;
         let target = active(&tx, into)?;
         if from == into
@@ -515,7 +515,7 @@ impl MemoryDb {
     /// sweeps on the same day don't compound decay.
     pub fn run_lifecycle_sweep(&self, now: i64) -> Result<usize> {
         let mut writer = self.write()?;
-        let tx = writer.transaction()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
         tx.execute(
             "DELETE FROM memories WHERE status='deleted_tombstone' AND updated_at_ms<=?1",
             [now.saturating_sub(7 * DAY)],
@@ -611,7 +611,7 @@ impl MemoryDb {
                 .collect::<serde_json::Result<_>>()?,
         };
         let mut writer = self.write()?;
-        let tx = writer.transaction()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
         let mut ids = vec![];
         for mut data in items {
             data.sanitize(&*self.redactor)?;
