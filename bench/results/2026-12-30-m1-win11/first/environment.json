@@ -1,0 +1,28 @@
+{
+  "run": 52720713651,
+  "artifact": 18230105631,
+  "date": "2026-12-30",
+  "commit": "a3b36796683deffbd35bfdc3962d5f76693ff934",
+  "archive_sha256": "C9AD3DC017646C00D04EACA382A1F345AC221EC80B314D1948918230950E6BE0",
+  "exe_sha256": "3126E961981A740AC0D4EFA04B317078B239E79D55A1DF03169423F0E77C00C9",
+  "script_sha256": "4EAFA28CDE198C345DD808CC97CC4CEC831E336B1959DB24C5F196B2A9CEB9B2",
+  "os": {
+    "Caption": "Microsoft Windows 11 IoT 企业版 LTSC",
+    "BuildNumber": "26100",
+    "OSArchitecture": "64 位"
+  },
+  "cpu": {
+    "Name": "Intel(R) Core(TM) i9-10900K CPU @ 3.70GHz",
+    "NumberOfLogicalProcessors": 20
+  },
+  "memoryGB": 31.88,
+  "gpu": {
+    "Name": "NVIDIA GeForce RTX 3090",
+    "DriverVersion": "32.0.15.6636",
+    "CurrentHorizontalResolution": 3840,
+    "CurrentVerticalResolution": 2160
+  },
+  "pwsh": "7.7.0",
+  "webview2": "159.0.4402.78",
+  "permissions": "Built-in Administrator; elevated; supplemental only"
+}

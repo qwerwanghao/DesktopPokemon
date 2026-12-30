@@ -1,0 +1,10 @@
+{
+  "time": "2026-12-30T18:29:32.3405814+08:00",
+  "parent": 46180,
+  "probe": 46792,
+  "exitWithinTwoSeconds": true,
+  "afterParentMs": 3.6685,
+  "fromKillMs": 19.1474,
+  "pidStillPresent": false,
+  "remainingWebViews": 0
+}

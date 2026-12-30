@@ -1,0 +1,26 @@
+[
+    {
+        "ps":  "5.1.26100.10248",
+        "iteration":  1,
+        "process_ms":  298,
+        "ws_ms":  170,
+        "get_counter_ms":  5592,
+        "aggregate_ms":  15
+    },
+    {
+        "ps":  "5.1.26100.10248",
+        "iteration":  2,
+        "process_ms":  206,
+        "ws_ms":  164,
+        "get_counter_ms":  4881,
+        "aggregate_ms":  3
+    },
+    {
+        "ps":  "5.1.26100.10248",
+        "iteration":  3,
+        "process_ms":  187,
+        "ws_ms":  164,
+        "get_counter_ms":  4817,
+        "aggregate_ms":  3
+    }
+]

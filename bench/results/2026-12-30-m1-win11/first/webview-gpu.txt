@@ -1,0 +1,10 @@
+[24592:24856:1230/181954.334:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.421:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.423:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.424:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.425:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.425:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.426:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.426:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.427:ERROR:content\browser\gpu\gpu_process_host.cc:1078] GPU process launch failed: error_code=49
+[24592:24856:1230/181954.427:FATAL:content\browser\gpu\gpu_data_manager_impl_private.cc:406] GPU process isn't usable. Goodbye.

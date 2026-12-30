@@ -1,0 +1,81 @@
+{
+  "scenario": "idle-spike",
+  "root_pid": 42496,
+  "logical_processors": 20,
+  "duration_s": 602.3118314,
+  "sample_interval_s": 1,
+  "samples": 191,
+  "incomplete_ws_samples": 0,
+  "gpu_unavailable_samples": 1,
+  "metrics": {
+    "total_private_ws_mb": {
+      "samples": 191,
+      "mean": 145.26151832460732,
+      "peak": 150.395,
+      "min": 137.719,
+      "last": 147.012
+    },
+    "rust_ws_mb": {
+      "samples": 191,
+      "mean": 5.367963350785328,
+      "peak": 5.566,
+      "min": 5.207,
+      "last": 5.414
+    },
+    "webview_ws_mb": {
+      "samples": 191,
+      "mean": 139.89351832460733,
+      "peak": 144.98,
+      "min": 132.305,
+      "last": 141.598
+    },
+    "child_count": {
+      "samples": 191,
+      "mean": 7.0,
+      "peak": 7.0,
+      "min": 7.0,
+      "last": 7
+    },
+    "cpu_pct": {
+      "samples": 190,
+      "mean": 1.0186763157894736,
+      "peak": 1.8683,
+      "min": 0.4955,
+      "last": 1.139
+    },
+    "gpu_3d_pct": {
+      "samples": 190,
+      "mean": 0.7709842105263166,
+      "peak": 0.944,
+      "min": 0.704,
+      "last": 0.839
+    },
+    "handle_count": {
+      "samples": 191,
+      "mean": 4155.434554973822,
+      "peak": 4178.0,
+      "min": 4097.0,
+      "last": 4146
+    },
+    "gdi_objects": {
+      "samples": 191,
+      "mean": 56.0,
+      "peak": 56.0,
+      "min": 56.0,
+      "last": 56
+    },
+    "user_objects": {
+      "samples": 191,
+      "mean": 145.5235602094241,
+      "peak": 148.0,
+      "min": 143.0,
+      "last": 144
+    },
+    "ram_slope_mb_per_hr": null
+  },
+  "check_budget": true,
+  "baseline_path": "bench/baseline-windows.template.json",
+  "calibrated": false,
+  "regression_pct": 15.0,
+  "regressions": []
+}

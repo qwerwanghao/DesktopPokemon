@@ -1,0 +1,117 @@
+{
+  "closed_fullscreen_utc": "2026-12-30T11:45:12.714+00:00",
+  "fullscreen": {
+    "samples": 149,
+    "first_utc": "2026-12-30T11:37:30.4682031Z",
+    "last_utc": "2026-12-30T11:45:10.2068484Z",
+    "elapsed_s": [
+      0.245,
+      460.601
+    ],
+    "total_private_ws_mb": {
+      "n": 149,
+      "missing": 0,
+      "mean": 108.1303,
+      "peak": 109.895,
+      "min": 106.141,
+      "last": 106.16
+    },
+    "rust_ws_mb": {
+      "n": 149,
+      "missing": 0,
+      "mean": 5.4209,
+      "peak": 5.449,
+      "min": 5.379,
+      "last": 5.398
+    },
+    "webview_ws_mb": {
+      "n": 149,
+      "missing": 0,
+      "mean": 102.7094,
+      "peak": 104.445,
+      "min": 100.742,
+      "last": 100.762
+    },
+    "cpu_pct": {
+      "n": 148,
+      "missing": 1,
+      "mean": 0.0823,
+      "peak": 0.3037,
+      "min": 0.0,
+      "last": 0.0501
+    },
+    "gpu_3d_pct": {
+      "n": 148,
+      "missing": 1,
+      "mean": 0.04,
+      "peak": 0.078,
+      "min": 0.022,
+      "last": 0.048
+    },
+    "child_count": {
+      "n": 149,
+      "missing": 0,
+      "mean": 7.0,
+      "peak": 7.0,
+      "min": 7.0,
+      "last": 7.0
+    }
+  },
+  "hidden_after": {
+    "samples": 144,
+    "first_utc": "2026-12-30T11:45:13.5031166Z",
+    "last_utc": "2026-12-30T11:52:29.0099697Z",
+    "elapsed_s": [
+      463.9,
+      899.422
+    ],
+    "total_private_ws_mb": {
+      "n": 144,
+      "missing": 0,
+      "mean": 106.6602,
+      "peak": 109.27,
+      "min": 104.852,
+      "last": 105.344
+    },
+    "rust_ws_mb": {
+      "n": 144,
+      "missing": 0,
+      "mean": 5.4077,
+      "peak": 5.414,
+      "min": 5.383,
+      "last": 5.41
+    },
+    "webview_ws_mb": {
+      "n": 144,
+      "missing": 0,
+      "mean": 101.2523,
+      "peak": 103.855,
+      "min": 99.438,
+      "last": 99.934
+    },
+    "cpu_pct": {
+      "n": 144,
+      "missing": 0,
+      "mean": 0.0841,
+      "peak": 1.4251,
+      "min": 0.0,
+      "last": 0.0769
+    },
+    "gpu_3d_pct": {
+      "n": 143,
+      "missing": 1,
+      "mean": 0.0365,
+      "peak": 0.755,
+      "min": 0.023,
+      "last": 0.048
+    },
+    "child_count": {
+      "n": 144,
+      "missing": 0,
+      "mean": 7.0,
+      "peak": 7.0,
+      "min": 7.0,
+      "last": 7.0
+    }
+  }
+}

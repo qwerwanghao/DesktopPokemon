@@ -1,0 +1,1 @@
+{"scope":"browser UI only, no Win32 pass-through","tests":[{"axis":"x","traversals":20,"errors":0,"maxTraversalMS":26},{"axis":"y","traversals":20,"errors":0,"maxTraversalMS":20}],"menu":true}

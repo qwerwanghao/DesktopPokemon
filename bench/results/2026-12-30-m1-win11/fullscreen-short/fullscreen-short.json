@@ -1,0 +1,150 @@
+{
+  "utc_start": "2026-12-30T12:29:25.525+00:00",
+  "utc_end": "2026-12-30T12:29:40.494+00:00",
+  "planned_fullscreen_s": 12.0,
+  "fullscreen_seconds": 7.74,
+  "samples": 16,
+  "phases": {
+    "before": [
+      5,
+      5,
+      5
+    ],
+    "fullscreen": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "after": [
+      2,
+      5,
+      5,
+      5,
+      5
+    ]
+  },
+  "rows": [
+    {
+      "utc": "2026-12-30T12:29:25.525+00:00",
+      "phase": "before",
+      "value": 5,
+      "hr": 0,
+      "active": false
+    },
+    {
+      "utc": "2026-12-30T12:29:26.526+00:00",
+      "phase": "before",
+      "value": 5,
+      "hr": 0,
+      "active": false
+    },
+    {
+      "utc": "2026-12-30T12:29:27.527+00:00",
+      "phase": "before",
+      "value": 5,
+      "hr": 0,
+      "active": false
+    },
+    {
+      "utc": "2026-12-30T12:29:28.730+00:00",
+      "phase": "fullscreen",
+      "value": 2,
+      "hr": 0,
+      "active": true
+    },
+    {
+      "utc": "2026-12-30T12:29:29.735+00:00",
+      "phase": "fullscreen",
+      "value": 2,
+      "hr": 0,
+      "active": true
+    },
+    {
+      "utc": "2026-12-30T12:29:30.740+00:00",
+      "phase": "fullscreen",
+      "value": 2,
+      "hr": 0,
+      "active": true
+    },
+    {
+      "utc": "2026-12-30T12:29:31.744+00:00",
+      "phase": "fullscreen",
+      "value": 2,
+      "hr": 0,
+      "active": true
+    },
+    {
+      "utc": "2026-12-30T12:29:32.752+00:00",
+      "phase": "fullscreen",
+      "value": 2,
+      "hr": 0,
+      "active": true
+    },
+    {
+      "utc": "2026-12-30T12:29:33.753+00:00",
+      "phase": "fullscreen",
+      "value": 2,
+      "hr": 0,
+      "active": true
+    },
+    {
+      "utc": "2026-12-30T12:29:34.757+00:00",
+      "phase": "fullscreen",
+      "value": 2,
+      "hr": 0,
+      "active": true
+    },
+    {
+      "utc": "2026-12-30T12:29:35.772+00:00",
+      "phase": "fullscreen",
+      "value": 2,
+      "hr": 0,
+      "active": true
+    },
+    {
+      "utc": "2026-12-30T12:29:36.489+00:00",
+      "phase": "after",
+      "value": 2,
+      "hr": 0,
+      "active": false
+    },
+    {
+      "utc": "2026-12-30T12:29:37.491+00:00",
+      "phase": "after",
+      "value": 5,
+      "hr": 0,
+      "active": false
+    },
+    {
+      "utc": "2026-12-30T12:29:38.492+00:00",
+      "phase": "after",
+      "value": 5,
+      "hr": 0,
+      "active": false
+    },
+    {
+      "utc": "2026-12-30T12:29:39.493+00:00",
+      "phase": "after",
+      "value": 5,
+      "hr": 0,
+      "active": false
+    },
+    {
+      "utc": "2026-12-30T12:29:40.494+00:00",
+      "phase": "after",
+      "value": 5,
+      "hr": 0,
+      "active": false
+    }
+  ],
+  "hr_values": [
+    0
+  ],
+  "active_during": true,
+  "transition": "5 -> [2] -> 5"
+}

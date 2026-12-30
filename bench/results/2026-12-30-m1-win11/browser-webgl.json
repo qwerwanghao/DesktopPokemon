@@ -1,0 +1,14 @@
+{
+  "extension": true,
+  "engine": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+  "started": "2026-12-30T10:53:56.112Z",
+  "loss": 1,
+  "restore": 1,
+  "draws": 90,
+  "before": 38,
+  "lost": true,
+  "stoppedAt": 38,
+  "pausedDraws": 0,
+  "recovered": true,
+  "resumedDraws": 52
+}

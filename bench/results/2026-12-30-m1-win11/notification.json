@@ -1,0 +1,48 @@
+{
+  "long_run": {
+    "count": 230,
+    "active_dnd": 230,
+    "states": {
+      "2": 230
+    },
+    "hr_values": [
+      0
+    ],
+    "first": "2026-12-30T11:37:30.860+00:00",
+    "last": "2026-12-30T11:45:10.899+00:00",
+    "max_gap_seconds": 2.016
+  },
+  "short_check": {
+    "start": "2026-12-30T12:29:25.525+00:00",
+    "end": "2026-12-30T12:29:40.494+00:00",
+    "planned_fullscreen_s": 12.0,
+    "fullscreen_seconds": 7.74,
+    "samples": 16,
+    "hr_values": [
+      0
+    ],
+    "active_during": true,
+    "before": [
+      5,
+      5,
+      5
+    ],
+    "during": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "after": [
+      2,
+      5,
+      5,
+      5,
+      5
+    ]
+  }
+}

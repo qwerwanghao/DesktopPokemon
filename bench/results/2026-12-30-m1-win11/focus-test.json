@@ -1,0 +1,62 @@
+[
+ {
+  "type": "focus-case",
+  "utc": "2026-12-30T11:17:22.956Z",
+  "visible": false
+ },
+ {
+  "type": "key",
+  "utc": "2026-12-30T11:17:29.132Z",
+  "visible": true
+ },
+ {
+  "type": "after-key",
+  "utc": "2026-12-30T11:17:34.407Z",
+  "visible": false
+ },
+ {
+  "type": "focus-case",
+  "utc": "2026-12-30T11:17:44.777Z",
+  "visible": false
+ },
+ {
+  "type": "click",
+  "utc": "2026-12-30T11:17:50.148Z",
+  "visible": true
+ },
+ {
+  "type": "manual-start",
+  "utc": "2026-12-30T11:18:00.207Z",
+  "visible": false
+ },
+ {
+  "type": "manual-active",
+  "utc": "2026-12-30T11:18:03.536Z",
+  "visible": true
+ },
+ {
+  "type": "manual-end",
+  "utc": "2026-12-30T11:18:08.226Z",
+  "visible": false
+ },
+ {
+  "type": "manual-start",
+  "utc": "2026-12-30T11:18:20.342Z",
+  "visible": false
+ },
+ {
+  "type": "manual-active",
+  "utc": "2026-12-30T11:18:23.676Z",
+  "visible": true
+ },
+ {
+  "type": "before-close",
+  "utc": "2026-12-30T11:18:26.780Z",
+  "visible": true
+ },
+ {
+  "type": "manual-end",
+  "utc": "2026-12-30T11:18:27.146Z",
+  "visible": false
+ }
+]

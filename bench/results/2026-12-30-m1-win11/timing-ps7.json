@@ -1,0 +1,26 @@
+[
+  {
+    "ps": "7.7.0",
+    "iteration": 1,
+    "process_ms": 239.0,
+    "ws_ms": 164.0,
+    "get_counter_ms": 2731.0,
+    "aggregate_ms": 14.0
+  },
+  {
+    "ps": "7.7.0",
+    "iteration": 2,
+    "process_ms": 218.0,
+    "ws_ms": 176.0,
+    "get_counter_ms": 2462.0,
+    "aggregate_ms": 5.0
+  },
+  {
+    "ps": "7.7.0",
+    "iteration": 3,
+    "process_ms": 223.0,
+    "ws_ms": 174.0,
+    "get_counter_ms": 2341.0,
+    "aggregate_ms": 1.0
+  }
+]
