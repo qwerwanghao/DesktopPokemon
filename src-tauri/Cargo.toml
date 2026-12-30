@@ -9,6 +9,9 @@ publish = false
 pet-core.workspace = true
 pet-agent.workspace = true
 tauri.workspace = true
+pet-platform.workspace = true
+serde.workspace = true
+tokio = { version = "1", features = ["time", "rt-multi-thread"] }
 
 [build-dependencies]
 tauri-build.workspace = true

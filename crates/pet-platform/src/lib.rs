@@ -2,10 +2,23 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
 pub const DOMAIN_DEPENDENCIES: &[&str] = &[pet_core::CRATE_NAME];
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn identifies_crate() {
-        assert_eq!(super::CRATE_NAME, "pet-platform");
+mod adapter;
+pub mod mock;
+mod sandbox;
+#[cfg(windows)]
+mod win32;
+pub use adapter::*;
+pub use sandbox::{SandboxedProcessOutput, SandboxedProcessSpec};
+#[cfg(windows)]
+pub use win32::{show_overlay_without_activation, JobProbe, Win32PlatformAdapter};
+
+pub fn create_platform_adapter() -> Box<dyn PlatformAdapter> {
+    #[cfg(windows)]
+    {
+        Box::new(Win32PlatformAdapter::default())
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(mock::MockPlatformAdapter::default())
     }
 }

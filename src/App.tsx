@@ -1,54 +1,282 @@
 import { useEffect, useState } from "react";
 import { version } from "../package.json";
-import { getAppInfo, type AppInfo } from "./ipc";
+import * as ipc from "./ipc";
+import { snapTarget } from "./geometry";
 import mark from "./mark.svg";
 
+const checks: [ipc.Probe, string][] = [
+  ["spike_test_uipi", "检测 UIPI"],
+  ["spike_test_dpapi", "验证 DPAPI"],
+  ["spike_spawn_job_probe", "启动 Job 探针"],
+  ["spike_kill_job_probe", "终止探针"],
+];
+const signals: [keyof Omit<ipc.Signals, "sampled_at_ms" | "idle_ms">, string][] = [
+  ["session_locked", "会话锁定"],
+  ["display_off", "显示器关闭"],
+  ["suspended", "系统挂起"],
+  ["audio_active", "音频活动"],
+  ["fullscreen_or_presentation", "全屏或演示"],
+];
+function message(e: unknown) {
+  return e instanceof Error ? e.message : JSON.stringify(e, null, 2);
+}
+
 export default function App() {
-  const [status, setStatus] = useState<AppInfo | "loading" | "preview" | "error">("loading");
-
+  const [info, setInfo] = useState<ipc.AppInfo | null>(null);
+  const [platform, setPlatform] = useState<ipc.Platform | null>();
+  const [monitors, setMonitors] = useState<ipc.Monitor[]>([]);
+  const [selected, select] = useState("");
+  const [signalsNow, setSignals] = useState<ipc.Signals | null>(null);
+  const [status, setStatus] = useState<ipc.Status | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState("");
+  const [probePid, setPid] = useState<number | null>(null);
+  const target = snapTarget(monitors, selected);
+  const telemetry = status?.telemetry;
+  const preview = platform === null;
+  const disabled = !platform || busy;
+  const metrics = [
+    ["FPS", telemetry?.fps],
+    ["Draw calls", telemetry?.draw_calls],
+    ["射线命中", telemetry && (telemetry.hit_test_state === "mesh" ? "实体" : "背景")],
+    ["鼠标穿透", telemetry && (telemetry.ignore_cursor_events ? "开启" : "关闭")],
+    ["WebGL 丢失", telemetry?.webgl_context_losses],
+  ];
   useEffect(() => {
-    getAppInfo().then(
-      (info) => setStatus(info ?? "preview"),
-      () => setStatus("error"),
-    );
+    let done = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const [sample, displays, live] = await Promise.all([
+          ipc.samplePresence(),
+          ipc.listMonitors(),
+          ipc.status(),
+        ]);
+        if (done) return;
+        setSignals(sample);
+        setMonitors(displays ?? []);
+        setStatus(live);
+        setError("");
+      } catch (e) {
+        setError(message(e));
+        setSignals(null);
+        setStatus(null);
+        setMonitors([]);
+      }
+      if (!done) timer = setTimeout(refresh, 1000);
+    }
+    Promise.all([ipc.getAppInfo(), ipc.platformKind()])
+      .then(([app, kind]) => {
+        setInfo(app);
+        setPlatform(kind);
+        if (kind) void refresh();
+      })
+      .catch((e) => setError(message(e)));
+    return () => {
+      done = true;
+      clearTimeout(timer);
+    };
   }, []);
-
-  const info = typeof status === "object" ? status : null;
+  async function run(command: ipc.WindowAction | ipc.Probe) {
+    setBusy(true);
+    setResult(
+      command === "spike_test_uipi"
+        ? "请在 4 秒内切到待测前台窗口。"
+        : command === "vfx"
+          ? "3 秒后播放电弧，可切到其他应用测试输入焦点。"
+          : "执行中…",
+    );
+    try {
+      if (command.startsWith("spike_")) {
+        const value = await ipc.probe(command as ipc.Probe);
+        setResult(message({ command, result: value }));
+        if (command === "spike_spawn_job_probe") setPid(Number(value));
+        if (command === "spike_kill_job_probe") setPid(null);
+      } else {
+        if (command === "vfx") await new Promise((resolve) => setTimeout(resolve, 3000));
+        await ipc.changeWindow(command as ipc.WindowAction, target?.id);
+        setStatus(await ipc.status());
+        setResult("");
+      }
+    } catch (e) {
+      setResult(message({ command, error: e instanceof Error ? e.message : e }));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
-    <main>
-      <header>
-        <img src={mark} width="52" height="52" alt="" />
-        <div>
-          <small>M0 · 工作区基线</small>
-          <h1>{info?.name ?? "DesktopPokemonPet"}</h1>
-        </div>
-      </header>
-      <dl>
-        <div><dt>前端版本</dt><dd>v{version}</dd></div>
-        <div>
-          <dt>运行环境</dt>
-          <dd aria-live="polite">
-            {status === "loading" && "正在读取宿主信息…"}
-            {status === "preview" && "浏览器预览"}
-            {status === "error" && "宿主通信失败"}
-            {info && `Tauri · v${info.version}`}
-          </dd>
-        </div>
-        {info && (
-          <>
-            <div><dt>配置版本</dt><dd>{info.config_version}</dd></div>
-            <div><dt>自动切换付费 API</dt><dd>{info.allow_paid_fallback ? "默认开启" : "默认关闭"}</dd></div>
-          </>
+    <div className="console">
+      <main>
+        <header>
+          <img src={mark} width="44" height="44" alt="" />
+          <div>
+            <small>DesktopPokemonPet　/　M1</small>
+            <h1>桌面诊断台</h1>
+          </div>
+          <span className="badge">
+            {preview
+              ? "浏览器预览模式"
+              : platform === "win32"
+                ? "Win32 Native"
+                : platform === "linux_mock"
+                  ? "Linux Mock"
+                  : error
+                    ? "连接失败"
+                    : "连接中…"}
+          </span>
+        </header>
+        {preview && (
+          <aside>
+            预览仅展示渲染效果，原生检测需启动桌面应用。
+            <a href="?window=pet-stage">测试球</a>
+            <a href="?window=vfx-overlay&mode=vfx">电弧</a>
+            <a href="?window=vfx-overlay&mode=rest_mask">休息遮罩</a>
+          </aside>
         )}
-      </dl>
-      {status === "preview" && <p>在桌面应用中可查看 Rust 模块和默认配置。</p>}
-      {status === "error" && <p role="alert">无法读取 app_info，请重新打开桌面应用。</p>}
-      {info && (
-        <section>
-          <h2>Rust 模块 · {info.crates.length}</h2>
-          <ul>{info.crates.map((name) => <li key={name}>{name}</li>)}</ul>
+        {error && <pre role="alert">{error}</pre>}
+        <section className="stage-panel">
+          <div className="row">
+            <h2>
+              透明舞台 <small>320 × 320</small>
+            </h2>
+            <span>{status?.hidden ? "已隐藏" : status?.stage ? "运行中" : status ? "未打开" : "未连接"}</span>
+          </div>
+          <dl className="metrics">
+            {metrics.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value ?? "—"}</dd>
+              </div>
+            ))}
+          </dl>
+          {telemetry?.error && <p role="alert">{telemetry.error}</p>}
+          <div className="controls">
+            <button
+              className="primary"
+              disabled={disabled || !status || (!target && !status.stage)}
+              onClick={() => run(status?.stage ? "close_stage" : "open_stage")}
+            >
+              {status?.stage ? "关闭舞台" : "打开舞台"}
+            </button>
+            <button
+              disabled={disabled || !status?.stage}
+              onClick={() => run(status?.hidden ? "show_stage" : "hide_stage")}
+            >
+              {status?.hidden ? "显示舞台" : "隐藏舞台"}
+            </button>
+            <button disabled={disabled || !target || !status?.stage} onClick={() => run("snap_stage")}>
+              贴靠目标屏
+            </button>
+            <button disabled={disabled || !target || !status || status.overlay} onClick={() => run("vfx")}>
+              播放电弧 · 延时 3s
+            </button>
+            <button
+              disabled={disabled || !target || !status || status.overlay}
+              onClick={() => run("rest_mask")}
+            >
+              休息遮罩
+            </button>
+            <button disabled={disabled || !status?.overlay} onClick={() => run("close_overlay")}>
+              关闭覆盖层
+            </button>
+          </div>
         </section>
-      )}
-    </main>
+        <div className="columns">
+          <section>
+            <h2>
+              在席信号{" "}
+              <small>
+                {signalsNow ? new Date(signalsNow.sampled_at_ms).toLocaleTimeString() : "等待采样"}
+              </small>
+            </h2>
+            <dl className="sensors">
+              <div>
+                <dt>输入空闲</dt>
+                <dd>{signalsNow?.idle_ms == null ? "Unknown" : signalsNow.idle_ms + " ms"}</dd>
+              </div>
+              {signals.map(([field, label]) => (
+                <div key={field}>
+                  <dt>{label}</dt>
+                  <dd>{signalsNow?.[field] == null ? "Unknown" : signalsNow[field] ? "是" : "否"}</dd>
+                </div>
+              ))}
+            </dl>
+            <p>输入静默无法证明离席。</p>
+          </section>
+          <section>
+            <h2>
+              目标显示器 <small>物理像素</small>
+            </h2>
+            <div className="table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>设备</th>
+                    <th>原点</th>
+                    <th>分辨率</th>
+                    <th>工作区高</th>
+                    <th>DPI</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {monitors.map((m) => (
+                    <tr key={m.id}>
+                      <td>
+                        <label>
+                          <input
+                            type="radio"
+                            checked={target?.id === m.id}
+                            name="monitor"
+                            onChange={() => select(m.id)}
+                          />
+                          {m.id.replace(/^.*\\/, "")}
+                          {m.is_primary ? " · 主" : ""}
+                        </label>
+                      </td>
+                      <td>
+                        {m.x}, {m.y}
+                      </td>
+                      <td>
+                        {m.width} × {m.height}
+                      </td>
+                      <td>{m.work_area_height}</td>
+                      <td>{Math.round(m.dpi_scale * 100)}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {!monitors.length && <p>暂无显示器数据</p>}
+            <hr />
+            <h2>
+              原生探针 <small>{probePid ? "PID " + probePid : "Windows 11"}</small>
+            </h2>
+            <div className="controls">
+              {checks.map(([name, label]) => (
+                <button disabled={disabled || platform !== "win32"} key={name} onClick={() => run(name)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p>UIPI 将在 4 秒后检查前台窗口的最小化权限。Job 探针只运行本机回环 ping。</p>
+            <output>
+              <pre>{result}</pre>
+            </output>
+          </section>
+        </div>
+        <details>
+          <summary>应用信息　v{version}</summary>
+          {info && (
+            <p>
+              {info.name} · Tauri v{info.version} · 配置 v{info.config_version} · 自动付费回退
+              {info.allow_paid_fallback ? "开启" : "关闭"}
+              <br />
+              {info.crates.join("　")}
+            </p>
+          )}
+        </details>
+      </main>
+    </div>
   );
 }

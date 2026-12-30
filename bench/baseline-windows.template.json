@@ -1,0 +1,15 @@
+{
+  "calibrated": false,
+  "note": "Initial targets pending Windows 11 M1 real-machine calibration",
+  "regression_pct": 15,
+  "idle_hard_mb": 300,
+  "soak_ram_slope_mb_per_hr": 0.5,
+  "handle_drift_pct": 5,
+  "scenarios": {
+    "idle-spike":        { "private_ws_mb": 220, "cpu_pct": 2.0, "gpu_3d_pct": 5 },
+    "vfx-burst-10x":     { "private_ws_mb": 380, "cpu_pct": 12,  "gpu_3d_pct": 25 },
+    "hidden-tray-15m":   { "private_ws_mb": 120, "cpu_pct": 0.5, "gpu_3d_pct": 0 },
+    "fullscreen-dnd-15m":{ "private_ws_mb": 160, "cpu_pct": 0.5, "gpu_3d_pct": 0 },
+    "soak-72h":          { "private_ws_mb": 220, "cpu_pct": 2.0, "gpu_3d_pct": 5 }
+  }
+}

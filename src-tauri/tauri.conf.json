@@ -1,6 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "DesktopPokemonPet",
+  "mainBinaryName": "DesktopPokemonPet",
   "version": "../package.json",
   "identifier": "app.desktoppokemonpet.desktop",
   "build": {
@@ -14,8 +15,8 @@
       {
         "label": "main",
         "title": "DesktopPokemonPet",
-        "width": 600,
-        "height": 560,
+        "width": 1060,
+        "height": 800,
         "minWidth": 340,
         "minHeight": 400
       }

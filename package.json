@@ -14,13 +14,15 @@
   "dependencies": {
     "@tauri-apps/api": "^2",
     "react": "^19",
-    "react-dom": "^19"
+    "react-dom": "^19",
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "@types/node": "^24",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^6",
     "typescript": "^6",
     "vite": "^8",
