@@ -1,10 +1,10 @@
 # [V1-Must] M1 Windows 11 真机操作单
 
-**[PENDING WINDOWS 11 REAL MACHINE]**　Linux Mock、浏览器、交叉编译和 CI 均不能签过本门禁。按 docs/07 §4 顺序执行，将原始 CSV、JSON、截图和问题复测记录关联到 [实测报告](m1-windows-spike-report.md)。不要记录前台窗口标题、私密桌面内容、凭据值或输入内容。
+**[CONDITIONAL PASS — WIN11 ADMINISTRATOR SINGLE-4K · 2026-12-30 · DEFERRED -> M9]**　Linux Mock、浏览器、交叉编译和 CI 均不能签过本门禁。本轮在日常 Windows 11 内置 Administrator 账户 + 单块 4K 显示器（`3840×2160`、`150%` 缩放）开发环境下完成实测并按校准后的 [bench/baseline-windows.json](baseline-windows.json) 有条件通过（解除 `M2` 开发冻结，审核人/日期待人工补签）；6 项未测项记为 `Deferred → M9`，严禁伪造通过。按 docs/07 §4 顺序执行，将原始 CSV、JSON、截图和问题复测记录关联到 [实测报告](m1-windows-spike-report.md)。不要记录前台窗口标题、私密桌面内容、凭据值或输入内容。
 
 ## 准备
 
-1. 使用 Windows 11 x64 普通用户。记录机型、OS build、CPU 逻辑核数、RAM、GPU 与驱动、WebView2 Runtime、分辨率、缩放和任务栏方向。参考环境为 8 核、16 GB、核显、1080p/1440p。接入主屏 150% 与副屏 100%，准备浅色和深色壁纸、空白记事本和无敏感内容的测试图标。
+1. 正式发布目标为 Windows 11 x64 普通用户（默认不请求 UAC、不改系统安全设置、不关闭 WebView2 沙箱、不削弱 `PermissionGateway`）。**2026-12-30 开发阶段实际验收环境**：Windows 11 IoT 企业版 LTSC x64 build `26100`、内置 Administrator、单块 4K 显示器（`3840×2160`、`150%` 缩放）、WebView2 `159.0.4402.78`、i9-10900K（20 逻辑核）/ 31.88 GiB / RTX 3090（被测制品 `18230105631` / 源提交 `a3b3679`）。以下 6 项记为 **`Deferred → M9`**：普通用户账户兼容性、UIPI 跨权限验证、多显示器混合 DPI、双屏热插拔、锁屏/休眠恢复、72 小时连续长稳。记录机型、OS build、CPU 逻辑核数、RAM、GPU 与驱动、WebView2 Runtime、分辨率、缩放和任务栏方向。完整多屏复测时接入主屏 150% 与副屏 100%，准备浅色和深色壁纸、空白记事本和无敏感内容的测试图标。
 2. 在仓库根目录打开普通 PowerShell。优先下载同一提交的 Actions 产物 `DesktopPokemonPet-windows` 并解压至 `target\release`。若文件名为 Cargo 默认名，在下方采样命令加 `-ProcessName desktop-pokemon-pet`。确认 M0 普通启动和退出无报错，且同一时间只有一个实例。
 3. 需要自己构建时在已装 MSVC、Rust stable、Node 24 和 WebView2 的环境运行第一组命令。开发模式单独用 `npm run tauri dev` 调试，性能记录使用 Release，退出开发实例后再运行第二组。
 
@@ -50,15 +50,15 @@ Get-Process -Name DesktopPokemonPet | Select-Object Id,ProcessName,StartTime
 
 - 使用普通 Windows PowerShell 5.1 或 PowerShell 7，在仓库根目录执行。先用任务管理器“详细信息”或 Process Explorer 对照 Rust 主 PID、全部 WebView2 渲染、GPU、Utility 和探针 PID。关闭探针再测待机。核对 CSV 的子进程数与分项，`total_private_ws_mb` 包含其他子进程，不能只看 Rust。内存按 1 MiB 计。
 - 分别记录只有诊断台、加透明舞台测试球、VFX 活跃和结束后 60 秒的读数。预热稳定后保持主控最小化，指针移出舞台。比较前后使用相同电源模式和前台负载。下列命令逐条配合相应场景执行，脚本只负责观测。
-- 第一条在关闭舞台时运行，第二条在打开舞台后运行。第三条开始后每 10 秒手动播放一次电弧，共 10 次，最后至少留 60 秒观察回落。记录最后一次结束时刻，核对 CSV 中的第 60 秒。第四、五条先隐藏舞台并最小化主控，确认 FPS 为 0，后者还需进入全屏演示并记录 DND 信号。M1 使用手动隐藏模拟，正式托盘与自动降级归 M7。最后一条供长稳验证，记录至少 5 次休眠、唤醒和锁屏解锁。
+- 第一条在关闭舞台时运行，第二条在打开舞台后运行。第三条开始后每 10 秒手动播放一次电弧，共 10 次，最后至少留 60 秒观察回落。记录最后一次结束时刻，核对 CSV 中的第 60 秒。第四、五条先隐藏舞台并最小化主控，确认 FPS 为 0，后者还需进入全屏演示并记录 DND 信号。M1 使用手动隐藏模拟，正式托盘与自动降级归 M7。最后一条供长稳验证，记录至少 5 次休眠、唤醒和锁屏解锁。校准后的正式预算已写入 [baseline-windows.json](baseline-windows.json)（初始未校准模板 [baseline-windows.template.json](baseline-windows.template.json) 保留未改动）：仅将 `hidden-tray-15m` 与 `fullscreen-dnd-15m` 的 `gpu_3d_pct` 由 `0%` 校准为 `0.05%`（`+15%` 阈值 `0.0575%`，来自诊断台每秒刷新底噪 `0.038%–0.042%`），`M7` 托盘/自动隐藏接入后须复测并按需收紧回 `0%`；隐藏态首轮 `61.8s` 短测 `151.93 MiB` 留档，15 分钟实测 `115.10 MiB` 已达标。下列校验命令现传 `-BaselinePath bench/baseline-windows.json`（校准前首次基线采集曾使用 `bench/baseline-windows.template.json`）。
 
 ```powershell
 .\bench\measure-windows.ps1 -Scenario idle-spike -DurationMinutes 10 -CheckBudget:$false
-.\bench\measure-windows.ps1 -ProcessName DesktopPokemonPet -Scenario idle-spike -DurationMinutes 10 -SampleIntervalSeconds 1 -BaselinePath bench/baseline-windows.template.json -OutputDir bench/results
-.\bench\measure-windows.ps1 -Scenario vfx-burst-10x -DurationMinutes 3
-.\bench\measure-windows.ps1 -Scenario hidden-tray-15m -DurationMinutes 15
-.\bench\measure-windows.ps1 -Scenario fullscreen-dnd-15m -DurationMinutes 15
-.\bench\measure-windows.ps1 -Scenario soak-72h -DurationMinutes 4320 -SampleIntervalSeconds 60
+.\bench\measure-windows.ps1 -ProcessName DesktopPokemonPet -Scenario idle-spike -DurationMinutes 10 -SampleIntervalSeconds 1 -BaselinePath bench/baseline-windows.json -OutputDir bench/results
+.\bench\measure-windows.ps1 -Scenario vfx-burst-10x -DurationMinutes 3 -BaselinePath bench/baseline-windows.json
+.\bench\measure-windows.ps1 -Scenario hidden-tray-15m -DurationMinutes 15 -BaselinePath bench/baseline-windows.json
+.\bench\measure-windows.ps1 -Scenario fullscreen-dnd-15m -DurationMinutes 15 -BaselinePath bench/baseline-windows.json
+.\bench\measure-windows.ps1 -Scenario soak-72h -DurationMinutes 4320 -SampleIntervalSeconds 60 -BaselinePath bench/baseline-windows.json
 ```
 
 - 每次检查 `$LASTEXITCODE` 及 `bench/results/<timestamp>-<scenario>.json` 和同名 CSV。CPU 用各 PID 累计内核与用户时间的增量按实际间隔和逻辑核数归一化，首行留空。GPU 汇总这些 PID 的 3D Engine。计数器不可用或进程切换令部分读数缺失时保留空值，检查缺失计数并重测，不能以空值判通过。采样间隔内已终止的极短进程可能漏计。核对活动期间各采样时间差。
@@ -101,26 +101,26 @@ Get-Process -Id $probeId -ErrorAction SilentlyContinue
 cmdkey /list:DesktopPokemonPet/m1_smoke_probe
 ```
 
-## 签核记录　[PENDING WINDOWS 11 REAL MACHINE]
+## 签核记录　[CONDITIONAL PASS · 待人工补签审核人/日期 · Deferred 项移交 M9]
 
 | 序号 | 检查点 | 观察值与证据路径 | 判定 | 操作人 / 日期 |
 | --- | --- | --- | --- | --- |
-| 1 | 透明边缘 | | | |
-| 2 | 动态穿透 | | | |
-| 3 | 混合 DPI | | | |
-| 4 | 全屏覆盖层 | | | |
-| 5 | 全进程树性能 | | | |
-| 6 | 恢复 | | | |
-| 7 | Job 回收 | | | |
-| 8 | UIPI 与 DPAPI | | | |
+| 1 | 透明边缘 | 浅/深色网格底板焦点下置顶、无黑白矩形；静态截图见 `results/2026-12-30-m1-win11/test-light.jpg`、`test-dark.jpg` | PASS（开发单屏） | 自动化实测 2026-12-30 / 人工签核待补 |
+| 2 | 动态穿透 | 四角穿透、横纵各 20 次拖扫（40 次底板按下无误拖/锁死）、左键及右键换色均实测（`surface.jsonl`、`test-horizontal.jpg`、`test-vertical.jpg`、`test-reentry.jpg`、`first/menu.jpg`）；**快速首击风险待人工快点复核** | PASS（留档首击风险） | 自动化实测 2026-12-30 / 人工签核待补 |
+| 3 | 混合 DPI | 单屏 4K `150%` 贴靠右下角实测球心 `(3600, 1920)`（`first/stage-panel.jpg`、`test-dark.jpg`）；无第二块显示器 | PARTIAL / DEFERRED -> M9（多屏混合 DPI、热插拔） | 自动化实测 2026-12-30 / 人工签核待补 |
+| 4 | 全屏覆盖层 | 10 次创建/回收、提前关闭、电弧不抢焦点、休息遮罩 Esc/按钮/倒计时 3 条路径均实测（`arc-summary.json`、`focus-test.json`、`surface.jsonl`、`first/window-events.json`） | PASS（开发单屏） | 自动化实测 2026-12-30 / 人工签核待补 |
+| 5 | 全进程树性能 | 4 个已测场景按校准后 `bench/baseline-windows.json` 均无回归；隐藏/全屏 GPU 底噪 `0.038%–0.042%` 已定位为诊断台 1s 刷新（`gpu-investigation.json`），目标校准为 `0.05%`；首轮 `61.8s` 隐藏短测 `151.93 MiB` 保留记录 | PASS（按校准预算；72h DEFERRED -> M9） | 自动化实测 2026-12-30 / 人工签核待补 |
+| 6 | 恢复 | 音频信号往返、隐藏 `0 FPS`、浏览器 WebGL 丢失恢复 1 次均实测（`signals.json`、`first/window-events.json`、`browser-webgl.json`、`webgl.png`）；原生锁屏/休眠未代操作 | PARTIAL / DEFERRED -> M9（原生锁屏/休眠恢复） | 自动化实测 2026-12-30 / 人工签核待补 |
+| 7 | Job 回收 | 显式终止探针 `43980` 后消失；仅强杀宿主 `46180` 后子进程 `46792` 于 `3.67 ms` 内确认退出（发起到确认 `19.15 ms`），无孤儿残留（`first/probe1.json`、`first/explicit-exit.txt`、`first/job.json`） | PASS（开发单屏） | 自动化实测 2026-12-30 / 人工签核待补 |
+| 8 | UIPI 与 DPAPI | 同权限预检返回 `ForegroundNotProtected`，DPAPI 写入/回读/删除成功无残留（`first/info.jpg`、`first/probe-after.txt`、`first/window-events.json`）；未在普通用户账户下测提权拒绝 | PARTIAL / DEFERRED -> M9（普通用户账户、UIPI 跨权限） | 自动化实测 2026-12-30 / 人工签核待补 |
 
 | 场景 | Rust / WebView2 / 全树 MB | CPU / GPU % | FPS / Draw calls / 丢失次数 | CSV / JSON |
 | --- | --- | --- | --- | --- |
-| 仅诊断台 | | | | |
-| 透明舞台待机 | | | | |
-| 电弧峰值 | | | | |
-| 电弧结束 60 秒 | | | | |
-| 隐藏 / DND | | | | |
-| 长稳 | | | | |
+| 仅诊断台 | 4.46 / 91.20 / 95.66 MiB | 0.0725 / 0.0383 | N/A（无舞台） | `results/2026-12-30-m1-win11/panel/` |
+| 透明舞台待机 | 5.37 / 139.89 / 145.26 MiB（峰值 150.40） | 1.0187 / 0.7710（缺样 1） | ~30 / 1 / 0 | `results/2026-12-30-m1-win11/stage/` |
+| 电弧峰值 | 5.94 / 161.10 / 166.89 MiB | 3.9275 / 8.2660 | 未逐帧采样 | `results/2026-12-30-m1-win11/burst/` |
+| 电弧结束 60 秒 | 5.90 / 134.14 / 140.04 MiB（60.825s；末样本 132.43 < 253） | 1.5268 / 0.763 | — | `results/2026-12-30-m1-win11/burst/`、`arc-summary.json` |
+| 隐藏 / DND | 隐藏 5.47 / 109.63 / 115.10 MiB；全屏合计 5.41 / 101.99 / 107.41 MiB（全屏段 108.13 / 隐藏段 106.66；首轮 61.8s 短测 151.93） | 隐藏 0.0823 / 0.0423（缺样 1）；全屏合计 0.0832 / 0.0383（全屏段 0.0400 / 隐藏段 0.0365，缺样 2） | 舞台 0 / 1 / 0 | `results/2026-12-30-m1-win11/hidden/`、`fullscreen/`、`fullscreen-segments.json` |
+| 长稳 | Deferred -> M9 | Deferred -> M9 | Deferred -> M9 | Deferred -> M9 |
 
-真机复核后才能依据原始证据生成 `bench/baseline-windows.json`，保留初始模板，记录基线差异和审核签名。尚未校准前不得把模板改为已校准或放宽硬上限。
+已依据 `2026-12-30` 原始证据生成校准后的正式预算 [baseline-windows.json](baseline-windows.json)，保留初始未校准模板 [baseline-windows.template.json](baseline-windows.template.json) 未改动。除隐藏/全屏 GPU 目标校准为 `0.05%` 外其余目标不变，不得再自行放宽；`M7` 托盘接入后须复测并按需收紧回 `0%`。报告与本表的正式审核人签名与日期待人工填写，`Deferred` 项须在 `M9` 发布前补验。

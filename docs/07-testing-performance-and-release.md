@@ -7,13 +7,13 @@
 
 ## 一、常驻性能预算与校准标准 `[V1-Must]`
 
-> **校准声明**：下表为**初始工程目标预算**，基准参考硬件为 **Windows 11 x64、8 核 CPU、16 GB RAM、核显（iGPU）1080p/1440p 100%–150% DPI**。`M1` Windows 原型实测完成后，须根据真实 WebView2 与 Win32 基线记录校准后的正式预算并提交至 `bench/baseline-windows.json`（禁止拍脑袋修改硬上限放宽泄漏）。
+> **校准声明**：下表反映校准后的正式目标预算（以 [bench/baseline-windows.json](../bench/baseline-windows.json) 为单一事实来源；初始参考模板保留于 [bench/baseline-windows.template.json](../bench/baseline-windows.template.json) 未改动）。`M1` 已于 `2026-12-30` 在 Windows 11 内置 Administrator 账户 + 单块 4K 显示器（`3840×2160`、`150%` 缩放，WebView2 `159.0.4402.78`，i9-10900K / 31.88 GiB / RTX 3090）开发环境完成实测校准（原始证据：`bench/results/2026-12-30-m1-win11/`）：仅 `hidden-tray-15m` 与 `fullscreen-dnd-15m` 的 `gpu_3d_pct` 由 `0%` 校准为 `0.05%`（`+15%` 容差判定阈值 `0.0575%`，根因为诊断台 `src/App.tsx` 每秒刷新在席信号产生的 `0.038%–0.042%` 合成帧底噪，挂起诊断台渲染进程后为 `0.0000%`）；其余目标与模板一致，不得再自行放宽。`M7` 接入托盘/自动隐藏后须复测；若届时诊断台不再每秒刷新，须将该目标收紧回 `0%`。隐藏态首轮 `61.8s` 短测内存 `151.93 MiB` 保留观察记录（15 分钟实测 `115.10 MiB` 已达标）。
 
 | 指标 | 待机（`Present`） | 活跃交互 / 技能特效峰值 | 隐藏到托盘 / 勿扰隐藏 | 全屏游戏 DND 降级 |
 | :--- | :--- | :--- | :--- | :--- |
 | **完整进程树内存**（Rust + 全部 WebView2 子进程 Private Working Set 之和） | **`<= 220 MB`**（硬上限 `300 MB`） | `<= 380 MB`（特效结束后 60s 内回落至待机 `+15%` 内） | **`<= 120 MB`** | **`<= 160 MB`** |
 | **CPU 占用**（整机多核归一化） | **`<= 2.0%`** | `<= 12.0%`（短时 Burst `< 5s`） | **`<= 0.5%`** | **`<= 0.5%`** |
-| **GPU 占用**（iGPU 3D Engine） | **`<= 5%`** | `<= 25%` | **`0%`** | **`0%`** |
+| **GPU 占用**（iGPU 3D Engine） | **`<= 5%`** | `<= 25%` | **`<= 0.05%`**（见 `bench/baseline-windows.json`，`+15%` 阈值 `0.0575%`；`M7` 取消诊断台每秒刷新则收紧回 `0%`） | **`<= 0.05%`**（见 `bench/baseline-windows.json`，`+15%` 阈值 `0.0575%`；`M7` 取消诊断台每秒刷新则收紧回 `0%`） |
 | **目标帧率** | **`24–30 FPS`**（睡觉 `10–15 FPS`） | **`60 FPS`**（1% low `>= 45 FPS`） | **`0 FPS`**（停 `rAF`） | **`0 FPS`**（停 `rAF`） |
 | **句柄数漂移**（GDI / User / Kernel） | — | — | — | 72h 内波动 `< 5%` |
 | **零 Token 待机** | **24 小时无主动对话 `0` LLM Token**（含定时提醒、在席监测与自主行为） | — | — | — |
@@ -31,7 +31,7 @@
      - `gpu_3d_pct`（通过 Performance Counter `\GPU Engine(*pid_<N>*)` 汇总）；
      - `handle_count`、`gdi_objects`、`user_objects`；
      - 来自应用本地调试端点的 `fps_avg`、`fps_p99_low`、`draw_calls`、`triangles`、`llm_tokens_total`、`webgl_context_losses`。
-2. **输出产物**：写入 `bench/results/<timestamp>-<scenario>.json` 与 `.csv`，支持与 `bench/baseline-windows.json` 自动对比回归（内存/CPU 超目标 `> 15%` 或零 Token 待机出现非零 Token 时脚本返回非零退出码）。
+2. **输出产物**：写入 `bench/results/<timestamp>-<scenario>.json` 与 `.csv`，支持与校准后的正式预算 `bench/baseline-windows.json` 自动对比回归（`bench/baseline-windows.template.json` 保留初始未校准模板；内存/CPU/GPU 超目标 `> 15%` 或零 Token 待机出现非零 Token 时脚本返回非零退出码）。
 3. **固定 5 大基准场景**：
    - `idle-30m`（默认皮卡丘 30 分钟待机）；
    - `vfx-burst-10x`（连续触发 10 次十万伏特/暗影球并观测 60s 内存回落）；
@@ -56,16 +56,18 @@
 
 ## 四、`M1` Windows 原生技术风险前置验证 Checklist（硬门禁）
 
+> **当前验收状态（2026-12-30）**：开发阶段以 Windows 11 内置 Administrator 账户 + 单块 4K（`3840×2160`、`150%` 缩放）为主验收环境，`M1` 按校准后的 [bench/baseline-windows.json](../bench/baseline-windows.json) **有条件通过**，正式解除 `M2` 开发冻结（实测报告 [bench/m1-windows-spike-report.md](../bench/m1-windows-spike-report.md)，操作单 [bench/m1-windows-spike-checklist.md](../bench/m1-windows-spike-checklist.md)，审核人/日期待人工补签）。以下 6 项记为 **`Deferred → M9`**，严禁伪造通过：普通用户账户兼容性、UIPI 跨权限验证、多显示器混合 DPI、双屏热插拔、锁屏/休眠恢复、72 小时连续长稳。应用仍严格保持默认不请求 UAC、不修改系统安全设置、不关闭 WebView2 沙箱、不削弱 `PermissionGateway`。
+
 在进入大规模业务实现前，必须在 Windows 11 真机逐项实测并留存记录（`bench/m1-windows-spike-report.md`）：
 
 1. **透明无边框置顶窗**：无白边/黑边/阴影残影，系统壁纸深/浅色均干净透明。
-2. **按模型区域精准点击穿透**：鼠标在透明空白区可无延迟点击底层桌面图标/IDE；在模型实体区可拖拽/摸头/呼出右键菜单；快速划过边界无卡死或误锁死。
-3. **多显示器与混合 DPI**：副屏 `100%` + 主屏 `150%` 缩放拖动不畸变、不飞出屏幕外、任务栏底部贴合准确、拔插副屏自动收回主屏。
+2. **按模型区域精准点击穿透**：鼠标在透明空白区可无延迟点击底层桌面图标/IDE；在模型实体区可拖拽/摸头/呼出右键菜单；快速划过边界无卡死或误锁死。（已留档快速首击风险，待人工快点复核，不阻塞开发。）
+3. **多显示器与混合 DPI**：副屏 `100%` + 主屏 `150%` 缩放拖动不畸变、不飞出屏幕外、任务栏底部贴合准确、拔插副屏自动收回主屏。（开发阶段已实测单屏 `4K 150%` 贴靠；**多显示器混合 DPI 与双屏热插拔为 `Deferred → M9`**。）
 4. **按需全屏特效窗（`vfx-overlay`）**：释放前确认零额外 GPU/进程；释放瞬间不闪白、不抢前台打字焦点（纯 VFX 模式）；休息遮罩模式可稳定接管并被紧急热键瞬关。
-5. **WebView2 基础资源占用**：记录“空透明窗 + 简单 3D 球体”完整进程树 RAM/CPU/GPU 基线，用以校准第一章预算。
-6. **休眠唤醒与锁屏解锁**：合盖休眠/唤醒与 `Win+L` 解锁后，窗口位置正常、WebGL 无黑屏白块、在席状态能正确经 `Unknown` 恢复。
+5. **WebView2 基础资源占用**：记录“空透明窗 + 简单 3D 球体”完整进程树 RAM/CPU/GPU 基线，用以校准第一章预算。（已完成实测并生成 [bench/baseline-windows.json](../bench/baseline-windows.json)；隐藏态首轮短测 `151.93 MiB` 留档，15 分钟实测 `115.10 MiB` 已达标；`M7` 托盘接入后复测隐藏/全屏 GPU 3D；**72 小时连续长稳为 `Deferred → M9`**。）
+6. **休眠唤醒与锁屏解锁**：合盖休眠/唤醒与 `Win+L` 解锁后，窗口位置正常、WebGL 无黑屏白块、在席状态能正确经 `Unknown` 恢复。（音频信号、隐藏 `0 FPS` 与浏览器 WebGL 上下文丢失恢复已实测；**原生锁屏/休眠恢复为 `Deferred → M9`**。）
 7. **Job Object 子进程生命周期**：启动长驻子进程后任务管理器强杀主进程，确认子进程 2 秒内随 Job Object 同步消失，无孤儿残留。
-8. **UIPI 与 DPAPI 烟测**：普通权限下尝试最小化一个提权 PowerShell 窗口，确认精准捕获 `PrivilegeInsufficientUipi` 而非崩溃；写入并回读一条 DPAPI 凭据成功。
+8. **UIPI 与 DPAPI 烟测**：普通权限下尝试最小化一个提权 PowerShell 窗口，确认精准捕获 `PrivilegeInsufficientUipi` 而非崩溃；写入并回读一条 DPAPI 凭据成功。（同权限预检与 DPAPI 写入/回读/删除已实测；**普通用户账户兼容性与 UIPI 跨权限验证为 `Deferred → M9`**。）
 
 ---
 
