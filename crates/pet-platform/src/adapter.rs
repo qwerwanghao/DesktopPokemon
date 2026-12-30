@@ -77,6 +77,13 @@ pub trait PlatformAdapter: Send + Sync {
     async fn get_autostart(&self) -> Result<bool, PlatformError>;
 
     // 受控子进程（Windows 挂载 Job Object; Linux 使用 process_group）
+    /// The caller owns per-frame timeouts and must drop the session on cancellation.
+    fn spawn_sandboxed_stdio(
+        &self,
+        spec: SandboxedProcessSpec,
+    ) -> Result<crate::SandboxedStdio, PlatformError> {
+        crate::SandboxedStdio::spawn(spec)
+    }
     async fn run_sandboxed_command(
         &self,
         spec: SandboxedProcessSpec,

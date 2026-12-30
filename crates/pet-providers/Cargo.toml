@@ -9,3 +9,19 @@ publish = false
 pet-core.workspace = true
 pet-security.workspace = true
 pet-platform.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "io-util"] }
+# Pure Rust + integrated assembly on x86_64 / aarch64, including Windows GNU.
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls-no-provider"] }
+rustls-graviola = "0.4"
+async-trait.workspace = true
+uuid = { version = "1", features = ["v4"] }
+fastrand = "2"
+
+[dev-dependencies]
+toml = "1"
+tempfile = "3"

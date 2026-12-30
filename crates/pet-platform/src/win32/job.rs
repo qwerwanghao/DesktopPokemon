@@ -68,15 +68,16 @@ fn command_line(cmd: &Command) -> Result<Vec<u16>, PlatformError> {
     Ok(line)
 }
 
-struct Child {
+pub(crate) struct Child {
     job: OwnedHandle,
     process: OwnedHandle,
     pid: u32,
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
 }
 impl Child {
-    fn spawn(
+    pub(crate) fn spawn(
         spec: &SandboxedProcessSpec,
+        input: &impl AsRawHandle,
         output: &impl AsRawHandle,
         error: &impl AsRawHandle,
     ) -> Result<Self, PlatformError> {
@@ -89,7 +90,7 @@ impl Child {
             return Err(PlatformError::Unsupported("expected .exe"));
         }
         let program = wide(cmd.get_program())?;
-        let cwd = wide(dir.path().as_os_str())?;
+        let cwd = wide(cmd.get_current_dir().expect("sandbox").as_os_str())?;
         let mut line = command_line(&cmd)?;
         let mut environment = Vec::new();
         let mut vars: Vec<_> = cmd.get_envs().collect();
@@ -102,8 +103,7 @@ impl Child {
             }
         }
         environment.extend([0, 0]);
-        let input = std::fs::File::open("NUL")?;
-        let handles = [raw(&input), raw(output), raw(error)];
+        let handles = [raw(input), raw(output), raw(error)];
         // All attribute values and the aligned backing buffer outlive CreateProcessW.
         // Only these three standard handles are inheritable, never the Job itself.
         unsafe {
@@ -183,7 +183,7 @@ impl Child {
             _ => Err(windows::core::Error::from_thread().into()),
         }
     }
-    async fn wait(&self) -> Result<Option<i32>, PlatformError> {
+    pub(crate) async fn wait(&self) -> Result<Option<i32>, PlatformError> {
         while !self.exited(0)? {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -215,13 +215,27 @@ async fn read(
 pub(crate) async fn execute(
     spec: &SandboxedProcessSpec,
 ) -> Result<SandboxedProcessOutput, PlatformError> {
-    let (out, err, child) = {
+    let (out, err, child, mut stdin) = {
         let (out, writer) = io::pipe()?;
         let (err, errors) = io::pipe()?;
-        (out, err, Child::spawn(spec, &writer, &errors)?)
+        let (input, stdin) = io::pipe()?;
+        (
+            out,
+            err,
+            Child::spawn(spec, &input, &writer, &errors)?,
+            stdin,
+        )
     };
     // Dropping this future closes the Job, releasing both blocking readers.
-    let (stdout, stderr, exit_code) = tokio::try_join!(
+    let data = spec.stdin.clone().unwrap_or_default();
+    let ((), stdout, stderr, exit_code) = tokio::try_join!(
+        async move {
+            use std::io::Write;
+            tokio::task::spawn_blocking(move || stdin.write_all(&data))
+                .await
+                .map_err(|_| PlatformError::Unsupported("stdin writer"))??;
+            Ok(())
+        },
         read(out, spec.stdout_limit, "stdout"),
         read(err, spec.stderr_limit, "stderr"),
         child.wait()
@@ -247,7 +261,7 @@ impl JobProbe {
         let spec = SandboxedProcessSpec::new(ping, vec!["-t".into(), "127.0.0.1".into()]);
         let stdout = std::fs::File::create("NUL")?;
         let stderr = stdout.try_clone()?;
-        let child = Child::spawn(&spec, &stdout, &stderr)?;
+        let child = Child::spawn(&spec, &std::fs::File::open("NUL")?, &stdout, &stderr)?;
         if child.exited(100)? {
             return Err(PlatformError::OsFailure("probe exited at launch".into()));
         }

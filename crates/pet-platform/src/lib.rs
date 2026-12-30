@@ -10,7 +10,9 @@ pub use secrets::*;
 #[cfg(windows)]
 mod win32;
 pub use adapter::*;
-pub use sandbox::{SandboxedProcessOutput, SandboxedProcessSpec};
+pub use sandbox::{
+    sandbox_dir, SandboxedProcessOutput, SandboxedProcessSpec, SandboxedStdio, SAFE_ENV,
+};
 #[cfg(windows)]
 pub use win32::{show_overlay_without_activation, JobProbe, Win32PlatformAdapter};
 
