@@ -122,15 +122,21 @@ function renderBoard(board: Board, grid: HTMLDivElement, pet: PetId) {
       const c = canvas.getContext("2d", { willReadFrequently: true })!;
       const camera = cameraForPet();
 
-      camera.position
-        .copy(pivot)
-        .add(
-          offset(
-            shot.angle ?? [0, 0],
-            shot.target ? 5.75 : shot.burst ? 7.2 : shot.angle || shot.action ? 6.65 : 6.1,
-          ),
-        );
-      camera.lookAt(pivot);
+      // Use a longer lens around the turntable so the rear plate keeps
+      // its proportions as it swings towards the camera.
+      const turntable = pet === "pikachu" && shot.angle;
+      const focus = turntable ? pivot.clone().set(0.31, 1.26, -0.29) : pivot;
+      const distance = turntable
+        ? 21
+        : shot.target
+          ? 5.75
+          : shot.burst
+            ? 7.2
+            : shot.angle || shot.action
+              ? 6.65
+              : 6.1;
+      camera.position.copy(focus).add(offset(shot.angle ?? [0, 0], distance));
+      camera.lookAt(focus);
       const player = new Player(createRig(pet, atlas.clone()));
       const black = shot.wall === "black";
       try {
@@ -140,7 +146,11 @@ function renderBoard(board: Board, grid: HTMLDivElement, pet: PetId) {
         const dpi = shot.pixelRatio ?? 1;
         renderer.setPixelRatio(dpi);
         renderer.setSize((size + 0.01) / dpi, (size + 0.01) / dpi, false);
-        camera.zoom = shot.target ? (shot.target * (pet === "pikachu" ? 1.245 : 1.36)) / size : 1;
+        camera.zoom = shot.target
+          ? (shot.target * (pet === "pikachu" ? 1.245 : 1.36)) / size
+          : turntable
+            ? 3
+            : 1;
         if (shot.burst) player.cast();
         let lower = 0,
           upper = Infinity;

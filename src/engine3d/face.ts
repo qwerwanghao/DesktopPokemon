@@ -1,8 +1,62 @@
 import { CanvasTexture } from "three";
 import { expressions, type PetExpression, type PetId } from "./types";
 
+function drawPikachu(c: CanvasRenderingContext2D, e: PetExpression) {
+  const ink = "#211b20";
+  c.lineCap = "round";
+  c.lineJoin = "round";
+  const fill = (path: string, color = ink) => {
+    c.fillStyle = color;
+    c.fill(new Path2D(path));
+  };
+  function line(path: string, width: number) {
+    c.lineWidth = width;
+    c.strokeStyle = ink;
+    c.stroke(new Path2D(path));
+  }
+  function circle(x: number, y: number, r: number, color: string) {
+    c.fillStyle = color;
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+  }
+  for (const side of [-1, 1]) {
+    c.save();
+    c.translate(side * 106, -38);
+    if (e === "happy") line("M -32 6 Q 0 -37 32 6", 9);
+    else if (e === "sleepy") line("M -30 5 Q 0 22 30 5", 6);
+    else if (e === "proud_smug" && side === 1) line("M -31 8 Q 0 -19 31 1", 8);
+    else {
+      const intent = e === "angry" || e === "casting";
+      if (intent || e === "sulking" || e === "proud_smug") {
+        const slope = side * (intent ? -18 : e === "sulking" ? 13 : -4);
+        const lid = `M -43 ${-14 - slope} Q 0 -11 43 ${-14 + slope}`;
+        line(lid, 7);
+        c.clip(new Path2D(lid + " L 43 50 L -43 50 Z"));
+      }
+      const r = e === "surprised" ? 43 : 36.7;
+      circle(0, 0, r, ink);
+      circle(-r * 0.31, intent ? 3 : -r * 0.33, r * 0.294, "#fff");
+    }
+    c.restore();
+  }
+  fill("M -9 -1 Q 0 -4 9 -1 Q 11 1 1 6 Q 0 7 -1 6 Q -11 1 -9 -1");
+  if (e === "happy" || e === "casting") {
+    fill("M -43 35 Q -22 45 0 31 Q 24 45 43 35 C 38 99 -38 99 -43 35");
+    fill("M -29 60 Q -10 46 27 58 C 14 81 -17 81 -29 60", "#e87979");
+    line("M -47 32 Q -25 45 0 31 Q 25 45 47 32", 4);
+  } else if (e === "surprised" || e === "sleepy") {
+    circle(0, 48, e === "sleepy" ? 17 : 14, ink);
+    fill("M -10 54 Q 0 46 10 54 Q 0 65 -10 54", "#ed8482");
+  } else if (e === "angry") line("M -34 45 Q 0 31 34 45", 4.5);
+  else if (e === "sulking") line("M -28 41 Q -17 33 0 42 T 28 40", 5);
+  else if (e === "proud_smug") line("M -36 39 Q 8 54 43 25", 4.5);
+  else line("M -47 38 Q -27 48 0 35 Q 26 48 47 38", 3.25);
+}
+
 function draw(c: CanvasRenderingContext2D, e: PetExpression, pika: boolean) {
-  const ink = pika ? "#2C221E" : "#311d2a",
+  if (pika) return drawPikachu(c, e);
+  const ink = "#311d2a",
     shine = "#fff9e8";
   c.lineCap = c.lineJoin = "round";
   function oval(x: number, y: number, w: number, h: number, color = ink) {
@@ -19,8 +73,7 @@ function draw(c: CanvasRenderingContext2D, e: PetExpression, pika: boolean) {
   for (const side of [-1, 1]) {
     c.save();
     c.scale(side, 1);
-    c.translate(106, pika ? -31 : -12);
-    if (pika) c.scale(1.09, 0.97);
+    c.translate(106, -12);
     if (e === "happy") stroke("M -30 8 Q -1 -39 30 8", 13);
     else if (e === "sleepy") stroke("M -29 4 Q 0 27 30 3", 11);
     else if (e === "proud_smug" && side === 1) stroke("M -29 9 Q 0 -22 31 0", 11);
@@ -47,12 +100,12 @@ function draw(c: CanvasRenderingContext2D, e: PetExpression, pika: boolean) {
     c.restore();
   }
   c.save();
-  if (pika) c.scale(0.55, 0.46);
+
   c.fillStyle = ink;
   c.fill(new Path2D("M -18 9 C -21 -3 21 -3 18 9 Q 0 35 -18 9"));
   oval(-5, 6, 6, 2.6, "#ab7670");
   c.restore();
-  if (pika) c.scale(1.28, 1.03);
+
   if (e === "surprised" || e === "sleepy") {
     oval(0, 54, 16, 19);
     oval(0, 61, 10, 8, "#ff8783");
@@ -63,7 +116,7 @@ function draw(c: CanvasRenderingContext2D, e: PetExpression, pika: boolean) {
   } else if (e === "angry" || e === "sulking") {
     stroke(e === "sulking" ? "M -24 44 Q -9 32 0 43 Q 10 54 24 42" : "M -25 53 Q 0 32 25 53", 8);
   } else if (e === "proud_smug") stroke("M -27 44 Q 3 61 37 31", 9);
-  else stroke("M -33 36 Q -21 54 0 34 Q 21 54 33 36", pika ? 6.5 : 8);
+  else stroke("M -33 36 Q -21 54 0 34 Q 21 54 33 36", 8);
 }
 
 // Encode signed distance to the ink boundary in alpha with two chamfer
