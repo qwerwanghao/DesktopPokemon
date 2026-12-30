@@ -1,0 +1,508 @@
+[
+  {
+    "name": "panel_visible_stage_hidden",
+    "state": {
+      "panel_visible": true,
+      "panel_iconic": false,
+      "stage_visible": false
+    },
+    "n": 8,
+    "mean": 0.0483,
+    "min": 0.044,
+    "max": 0.0555,
+    "values": [
+      0.0462,
+      0.0469,
+      0.0475,
+      0.0555,
+      0.0474,
+      0.0504,
+      0.0484,
+      0.044
+    ],
+    "samples": [
+      {
+        "utc": "2026-12-30T12:46:57.1411084Z",
+        "call_ms": 2850,
+        "total_gpu_3d": 0.0462,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0462
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:01.0306087Z",
+        "call_ms": 2393,
+        "total_gpu_3d": 0.0469,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0469
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:04.4379819Z",
+        "call_ms": 2330,
+        "total_gpu_3d": 0.0475,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0475
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:07.7720254Z",
+        "call_ms": 2242,
+        "total_gpu_3d": 0.0555,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0555
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:11.0202037Z",
+        "call_ms": 2253,
+        "total_gpu_3d": 0.0474,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0474
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:14.2875428Z",
+        "call_ms": 2218,
+        "total_gpu_3d": 0.0504,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0504
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:17.5072941Z",
+        "call_ms": 2246,
+        "total_gpu_3d": 0.0484,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0484
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:20.7595630Z",
+        "call_ms": 2169,
+        "total_gpu_3d": 0.044,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.044
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "panel_hidden_stage_hidden",
+    "state": {
+      "panel_visible": false,
+      "panel_iconic": false,
+      "stage_visible": false
+    },
+    "n": 10,
+    "mean": 0.0479,
+    "min": 0.0281,
+    "max": 0.0642,
+    "values": [
+      0.0642,
+      0.0478,
+      0.0451,
+      0.0476,
+      0.0476,
+      0.0585,
+      0.0449,
+      0.0473,
+      0.0475,
+      0.0281
+    ],
+    "samples": [
+      {
+        "utc": "2026-12-30T12:47:26.2953025Z",
+        "call_ms": 2897,
+        "total_gpu_3d": 0.0642,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0642
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:30.2292711Z",
+        "call_ms": 2364,
+        "total_gpu_3d": 0.0478,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0478
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:33.6093414Z",
+        "call_ms": 2296,
+        "total_gpu_3d": 0.0451,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0451
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:36.9060542Z",
+        "call_ms": 2196,
+        "total_gpu_3d": 0.0476,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0476
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:40.1147553Z",
+        "call_ms": 2248,
+        "total_gpu_3d": 0.0476,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0476
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:43.3689897Z",
+        "call_ms": 2160,
+        "total_gpu_3d": 0.0585,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0585
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:46.5324128Z",
+        "call_ms": 2239,
+        "total_gpu_3d": 0.0449,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0449
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:49.7776326Z",
+        "call_ms": 2256,
+        "total_gpu_3d": 0.0473,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0473
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:53.0373277Z",
+        "call_ms": 2189,
+        "total_gpu_3d": 0.0475,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0475
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:47:56.2320766Z",
+        "call_ms": 2203,
+        "total_gpu_3d": 0.0281,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0281
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "panel_minimized_stage_hidden",
+    "state": {
+      "panel_visible": true,
+      "panel_iconic": true,
+      "stage_visible": false
+    },
+    "n": 8,
+    "mean": 0.0471,
+    "min": 0.0427,
+    "max": 0.0548,
+    "values": [
+      0.0427,
+      0.0443,
+      0.046,
+      0.0466,
+      0.0466,
+      0.0548,
+      0.048,
+      0.0475
+    ],
+    "samples": [
+      {
+        "utc": "2026-12-30T12:48:00.7973718Z",
+        "call_ms": 2863,
+        "total_gpu_3d": 0.0427,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0427
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:04.6975087Z",
+        "call_ms": 2426,
+        "total_gpu_3d": 0.0443,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0443
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:08.1254406Z",
+        "call_ms": 2286,
+        "total_gpu_3d": 0.046,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.046
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:11.4163833Z",
+        "call_ms": 2253,
+        "total_gpu_3d": 0.0466,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0466
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:14.6715246Z",
+        "call_ms": 2336,
+        "total_gpu_3d": 0.0466,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0466
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:18.0131480Z",
+        "call_ms": 2215,
+        "total_gpu_3d": 0.0548,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0548
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:21.2350845Z",
+        "call_ms": 2223,
+        "total_gpu_3d": 0.048,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.048
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:24.4610032Z",
+        "call_ms": 2209,
+        "total_gpu_3d": 0.0475,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0475
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "panel_visible_restored",
+    "state": {
+      "panel_visible": true,
+      "panel_iconic": false,
+      "stage_visible": false
+    },
+    "n": 8,
+    "mean": 0.0415,
+    "min": 0.0267,
+    "max": 0.0487,
+    "values": [
+      0.0467,
+      0.0464,
+      0.0269,
+      0.0267,
+      0.0487,
+      0.0469,
+      0.0461,
+      0.044
+    ],
+    "samples": [
+      {
+        "utc": "2026-12-30T12:48:29.0169502Z",
+        "call_ms": 2873,
+        "total_gpu_3d": 0.0467,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0467
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:32.9246597Z",
+        "call_ms": 2376,
+        "total_gpu_3d": 0.0464,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0464
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:36.3113898Z",
+        "call_ms": 2307,
+        "total_gpu_3d": 0.0269,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0269
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:39.6230445Z",
+        "call_ms": 2243,
+        "total_gpu_3d": 0.0267,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0267
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:42.8687787Z",
+        "call_ms": 2252,
+        "total_gpu_3d": 0.0487,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0487
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:46.1248237Z",
+        "call_ms": 2192,
+        "total_gpu_3d": 0.0469,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0469
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:49.3221762Z",
+        "call_ms": 2283,
+        "total_gpu_3d": 0.0461,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.0461
+          }
+        ]
+      },
+      {
+        "utc": "2026-12-30T12:48:52.6113026Z",
+        "call_ms": 2221,
+        "total_gpu_3d": 0.044,
+        "child_count": 7,
+        "items": [
+          {
+            "pid": 35736,
+            "value": 0.044
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,185 @@
+{
+  "date": "2026-12-30",
+  "app_root_pid": 42496,
+  "webview2_gpu_process_pid": 35736,
+  "engine_instance": "pid_35736_luid_0x00000000_0x00011F7C_phys_0_eng_0_engtype_3D",
+  "renderers": {
+    "panel": {
+      "pid": 45728,
+      "created": "2026-12-30 18:34:40 +08:00"
+    },
+    "stage": {
+      "pid": 26344,
+      "created": "2026-12-30 18:53:02 +08:00"
+    }
+  },
+  "method": {
+    "counter": "\\GPU Engine(*)\\Utilization Percentage via Get-Counter (same as bench/measure-windows.ps1) + Win32_PerfRawData_GPUPerformanceCounters_GPUEngine RunningTime (100 ns units) sampled every ~150 ms",
+    "attribution": "only pid 35736 instance engtype_3D contributes to the app tree; renderers/utility/Rust show no 3D instance or 0"
+  },
+  "coarse_get_counter": [
+    {
+      "name": "panel_visible_stage_hidden",
+      "state": {
+        "panel_visible": true,
+        "panel_iconic": false,
+        "stage_visible": false
+      },
+      "n": 8,
+      "mean": 0.0483,
+      "min": 0.044,
+      "max": 0.0555,
+      "values": [
+        0.0462,
+        0.0469,
+        0.0475,
+        0.0555,
+        0.0474,
+        0.0504,
+        0.0484,
+        0.044
+      ]
+    },
+    {
+      "name": "panel_hidden_stage_hidden",
+      "state": {
+        "panel_visible": false,
+        "panel_iconic": false,
+        "stage_visible": false
+      },
+      "n": 10,
+      "mean": 0.0479,
+      "min": 0.0281,
+      "max": 0.0642,
+      "values": [
+        0.0642,
+        0.0478,
+        0.0451,
+        0.0476,
+        0.0476,
+        0.0585,
+        0.0449,
+        0.0473,
+        0.0475,
+        0.0281
+      ]
+    },
+    {
+      "name": "panel_minimized_stage_hidden",
+      "state": {
+        "panel_visible": true,
+        "panel_iconic": true,
+        "stage_visible": false
+      },
+      "n": 8,
+      "mean": 0.0471,
+      "min": 0.0427,
+      "max": 0.0548,
+      "values": [
+        0.0427,
+        0.0443,
+        0.046,
+        0.0466,
+        0.0466,
+        0.0548,
+        0.048,
+        0.0475
+      ]
+    },
+    {
+      "name": "panel_visible_restored",
+      "state": {
+        "panel_visible": true,
+        "panel_iconic": false,
+        "stage_visible": false
+      },
+      "n": 8,
+      "mean": 0.0415,
+      "min": 0.0267,
+      "max": 0.0487,
+      "values": [
+        0.0467,
+        0.0464,
+        0.0269,
+        0.0267,
+        0.0487,
+        0.0469,
+        0.0461,
+        0.044
+      ]
+    }
+  ],
+  "fine_running_time": [
+    {
+      "label": "诊断台可见 + 舞台隐藏，挂起无",
+      "samples": 160,
+      "span_ms": 29246,
+      "busy_ms": 12.855,
+      "util_pct": 0.044,
+      "busy_intervals": 30,
+      "intervals": 159,
+      "burst_median_ms": 0.469,
+      "burst_max_ms": 0.662,
+      "gap_median_ms": 945,
+      "raw": "gpu-investigation/runtime-panel-visible.json"
+    },
+    {
+      "label": "Win32 隐藏诊断台窗口 + 舞台隐藏",
+      "samples": 160,
+      "span_ms": 28700,
+      "busy_ms": 12.291,
+      "util_pct": 0.0428,
+      "busy_intervals": 28,
+      "intervals": 159,
+      "burst_median_ms": 0.479,
+      "burst_max_ms": 0.698,
+      "gap_median_ms": 1058,
+      "raw": "gpu-investigation/runtime-panel-hidden.json"
+    },
+    {
+      "label": "挂起两个渲染进程（诊断台 + 舞台）",
+      "samples": 110,
+      "span_ms": 19786,
+      "busy_ms": 0.0,
+      "util_pct": 0.0,
+      "busy_intervals": 0,
+      "intervals": 109,
+      "burst_median_ms": null,
+      "burst_max_ms": null,
+      "gap_median_ms": null,
+      "raw": "gpu-investigation/runtime-renderers-suspended.json"
+    },
+    {
+      "label": "只挂起诊断台渲染进程 45728",
+      "samples": 110,
+      "span_ms": 19621,
+      "busy_ms": 0.0,
+      "util_pct": 0.0,
+      "busy_intervals": 0,
+      "intervals": 109,
+      "burst_median_ms": null,
+      "burst_max_ms": null,
+      "gap_median_ms": null,
+      "raw": "gpu-investigation/runtime-suspend-panel-renderer-suspended.json"
+    },
+    {
+      "label": "只挂起舞台渲染进程 26344",
+      "samples": 110,
+      "span_ms": 19707,
+      "busy_ms": 8.543,
+      "util_pct": 0.0434,
+      "busy_intervals": 19,
+      "intervals": 109,
+      "burst_median_ms": 0.46,
+      "burst_max_ms": 0.823,
+      "gap_median_ms": 1054.5,
+      "raw": "gpu-investigation/runtime-suspend-stage-renderer-suspended.json"
+    }
+  ],
+  "conclusions": [
+    "GPU 3D 底噪约 0.04% 全部来自诊断台 WebView：App.tsx 的 setTimeout(refresh, 1000) 每秒更新 idle_ms 与采样时间，触发约 0.3-0.6 ms 的合成帧。",
+    "挂起诊断台渲染进程后 19.6 秒内 RunningTime 增量为 0（0.0000%）；只挂起舞台渲染进程时仍为 0.0434%，证明与舞台和 GPU 进程自身无关。",
+    "Win32 ShowWindow 隐藏或最小化诊断台窗口不改变 0.04% 底噪；仅诊断台 10 分钟采集（当时进程树只有诊断台一个渲染进程）也为 0.0383%。",
+    "计数本身没有量化底噪：渲染进程挂起时精确读到 0。"
+  ]
+}
