@@ -1,18 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { createRig } from "../../engine3d/rig";
+import { Raycaster, Vector2, WebGLRenderer } from "three";
 import {
-  Color,
-  DirectionalLight,
-  HemisphereLight,
-  Mesh,
-  MeshStandardMaterial,
-  PerspectiveCamera,
-  Raycaster,
-  Scene,
-  SphereGeometry,
-  Vector2,
-  WebGLRenderer,
-} from "three";
+  Player,
+  stageDistance,
+  cameraForPet,
+  actionLabels,
+  faceLabels,
+  defaultFace,
+} from "../../engine3d/player";
+import {
+  pets,
+  petLabels,
+  type PetId,
+  actions,
+  expressions,
+  type PetAnimationState,
+  type PetExpression,
+} from "../../engine3d/types";
 import { dragPet, ignoreCursor, petPointer, report, type Telemetry } from "../../ipc";
 import { hitState } from "../../geometry";
 
@@ -20,7 +26,12 @@ export function Stage() {
   const ref = useRef<HTMLCanvasElement>(null);
   const [menu, setMenu] = useState(false);
   const [problem, setProblem] = useState("");
-  const hue = useRef(0);
+  const popup = useRef<HTMLDivElement>(null);
+  const active = useRef<Player | null>(null);
+  const [pet, setPet] = useState<PetId>("pikachu");
+  const [action, setAction] = useState<PetAnimationState>("idle");
+  const [face, setFace] = useState<PetExpression>("neutral");
+  const [reduced, setReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
   useEffect(() => {
     const canvas = ref.current!;
     const native = isTauri();
@@ -47,29 +58,18 @@ export function Stage() {
     const renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true });
     renderer.setClearColor(0, 0);
     const ray = new Raycaster();
-    const camera = new PerspectiveCamera(42, 1, 0.1, 20);
-    camera.position.z = 3.8;
-    const scene = new Scene();
-    const key = new DirectionalLight(0xe1fff9, 3);
-    const rim = new DirectionalLight(0xb29aff, 4);
-    rim.position.set(2, 1, -1);
-    scene.add(key, rim, new HemisphereLight(0xdbfaff, 0x412958, 1.7));
-    const sphere = new Mesh(
-      new SphereGeometry(1, 64, 40),
-      new MeshStandardMaterial({
-        roughness: 0.22,
-        metalness: 0.16,
-      }),
-    );
-    const colors = [new Color(0x22c4ae), new Color(0x9361fa), new Color(0xff9960)];
-    scene.add(sphere);
+    const camera = cameraForPet();
+    let player = (active.current = new Player());
+    let previous = 0;
     function resize() {
+      if (hidden() || lost) return;
       renderer.setPixelRatio(Math.min(2, devicePixelRatio));
       renderer.setSize(innerWidth, innerHeight, false);
       camera.aspect = innerWidth / innerHeight;
+      camera.position.z = stageDistance / Math.min(1, camera.aspect);
       camera.updateProjectionMatrix();
+      camera.updateMatrixWorld();
     }
-    resize();
     function onHide() {
       hostHidden = true;
       visibility();
@@ -92,8 +92,9 @@ export function Stage() {
     let point: [number, number] | null = null;
     let state = 0;
     function hit(p: [number, number]) {
+      if (hidden() || lost || disposed) return false;
       ray.setFromCamera(new Vector2(p[0] * 2 - 1, 1 - p[1] * 2), camera);
-      return ray.intersectObject(sphere, false).length > 0;
+      return ray.intersectObjects(player.rig.hitColliderMeshes, false).length > 0;
     }
     // One in-flight IPC at a time. Reconcile again if the ray changed in flight.
     async function syncCursor() {
@@ -112,7 +113,17 @@ export function Stage() {
       }
     }
     function test(p: [number, number] | null) {
-      state = hitState(state, p && !lost && !hidden() ? hit(p) : null);
+      if (disposed) return;
+      const menuRect = popup.current?.getBoundingClientRect();
+      const overMenu =
+        p &&
+        menuRect &&
+        menuRect.left <= p[0] * innerWidth &&
+        menuRect.right >= p[0] * innerWidth &&
+        menuRect.top <= p[1] * innerHeight &&
+        menuRect.bottom >= p[1] * innerHeight;
+      state = hitState(state, p && !lost && !hidden() ? overMenu || !!start || hit(p) : null);
+      player.rig.setLookAtTarget(p ? 2 * p[0] - 1 : 0, p ? 2 * p[1] - 1 : 0);
       sample.hit_test_state = state ? "mesh" : "background";
       if (!state) setMenu(false);
       void syncCursor();
@@ -133,6 +144,7 @@ export function Stage() {
     }
     const xy = (e: MouseEvent): [number, number] => [e.clientX / innerWidth, e.clientY / innerHeight];
     function move(e: PointerEvent) {
+      if (hidden() || lost) return;
       point = xy(e);
       const now = performance.now();
       if (now - lastHit >= 55) {
@@ -157,12 +169,14 @@ export function Stage() {
       lastAction = performance.now();
     }
     function release(e: PointerEvent) {
-      if (start && hit(xy(e))) hue.current++;
+      if (start && hit(xy(e))) player.pet();
       start = null;
     }
     function contextMenu(e: MouseEvent) {
       e.preventDefault();
       if (hit(xy(e))) {
+        point = xy(e);
+        test(point);
         setMenu(true);
         lastAction = performance.now();
       }
@@ -170,13 +184,12 @@ export function Stage() {
     function draw(t: number) {
       if (lost || disposed || hidden()) return;
       frame = requestAnimationFrame(draw);
-      const interval = 1000 / (t - lastAction < 1200 ? 60 : 30);
+      const interval =
+        1000 / (player.active || t - lastAction < 1200 ? 60 : player.action === "sleep" ? 12 : 30);
       if (t - last < interval - 0.7) return;
       last = Math.max(last + interval, t - interval * 0.5);
-      key.position.set(Math.sin(t / 1250) * 3, 2, 2 + Math.cos(t / 1250));
-      sphere.scale.setScalar(1 + 0.025 * Math.sin(t / 670));
-      sphere.material.color.copy(colors[hue.current % colors.length]);
-      renderer.render(scene, camera);
+      player.render(renderer, camera, previous ? Math.min(0.1, (t - previous) / 1000) : 0);
+      previous = t;
       sample.draw_calls = renderer.info.render.calls;
       frames++;
     }
@@ -185,16 +198,19 @@ export function Stage() {
       sample.fps = lost || hidden() ? 0 : Math.round((1000 * frames) / Math.max(1, now - since));
       since = now;
       frames = 0;
-      void report(sample).catch(console.error);
+      if (!hidden()) void report(sample).catch(console.error);
     }
     function visibility() {
       cancelAnimationFrame(frame);
       // Native and DOM visibility events can describe the same transition.
-      if (hidden()) {
-        if (stats === undefined) return;
+      if (hidden() || lost) {
+        window.clearInterval(timer);
+        timer = undefined;
+        start = point = null;
         window.clearInterval(stats);
         stats = undefined;
       } else {
+        timer ??= window.setInterval(poll, 60);
         stats ??= window.setInterval(publish, 1000);
       }
       if (lost || hidden()) {
@@ -202,6 +218,7 @@ export function Stage() {
         publish();
         return;
       }
+      previous = last = 0;
       since = performance.now();
       frames = 0;
       resize();
@@ -212,14 +229,17 @@ export function Stage() {
       lost = true;
       sample.webgl_context_losses++;
       sample.error = "WebGL 上下文丢失";
+      setProblem(sample.error);
       visibility();
+      // Dispose before Three installs a new GL context. Old handles are invalid there.
+      player.dispose();
     }
     function restore() {
       // Three restores internal GL state first. Recreate the GPU resources.
-      sphere.geometry.dispose();
-      sphere.material.dispose();
-      sphere.geometry = new SphereGeometry(1, 64, 40);
-      sphere.material = new MeshStandardMaterial({ roughness: 0.22, metalness: 0.16 });
+      const { action, face, charge, reduced } = player;
+      const id = player.rig.petId === "maple" ? "maple" : "pikachu";
+      player = active.current = new Player(createRig(id));
+      Object.assign(player, { action, face, charge, reduced });
       lost = false;
       sample.error = null;
       setProblem("");
@@ -236,13 +256,12 @@ export function Stage() {
     window.addEventListener("stage-shown", onShow);
     window.addEventListener("resize", resize);
     document.addEventListener("visibilitychange", visibility);
-    const timer = setInterval(poll, 60);
-    let stats: number | undefined = window.setInterval(publish, 1000);
+    let timer: number | undefined, stats: number | undefined;
     visibility();
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
-      clearInterval(timer);
+      window.clearInterval(timer);
       window.clearInterval(stats);
       window.removeEventListener("pointermove", move);
       document.documentElement.removeEventListener("pointerleave", leave);
@@ -255,24 +274,99 @@ export function Stage() {
       window.removeEventListener("stage-shown", onShow);
       window.removeEventListener("resize", resize);
       document.removeEventListener("visibilitychange", visibility);
-      sphere.geometry.dispose();
-      sphere.material.dispose();
+      if (!lost) player.dispose();
+      active.current = null;
       renderer.dispose();
     };
   }, []);
   return (
     <div className="stage">
-      <canvas ref={ref} aria-label="三维测试球" />
+      <canvas ref={ref} aria-label={petLabels[pet] + " · 左键摸头，右键菜单"} data-pet={pet} />
       {menu && (
-        <button
+        <div
+          ref={popup}
           className="mesh-menu"
-          onClick={() => {
-            hue.current++;
-            setMenu(false);
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setMenu(false);
           }}
         >
-          切换球体颜色
-        </button>
+          <label>
+            角色{" "}
+            <select
+              aria-label="角色"
+              value={pet}
+              onChange={(e) => {
+                const id = e.target.value as PetId;
+                active.current?.switchPet(id);
+                setPet(id);
+              }}
+            >
+              {pets.map((id) => (
+                <option key={id} value={id}>
+                  {petLabels[id]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            动作{" "}
+            <select
+              value={action}
+              onChange={(e) => {
+                const a = e.target.value as PetAnimationState;
+                const f = defaultFace[a] ?? "neutral";
+                setAction(a);
+                setFace(f);
+                Object.assign(active.current!, { action: a, face: f, charge: a === "charge" ? 1 : 0 });
+              }}
+            >
+              {actions.map((a) => (
+                <option key={a} value={a}>
+                  {actionLabels[a]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            表情{" "}
+            <select
+              value={face}
+              onChange={(e) => {
+                const f = e.target.value as PetExpression;
+                setFace(f);
+                active.current!.face = f;
+              }}
+            >
+              {expressions.map((f) => (
+                <option key={f} value={f}>
+                  {faceLabels[f]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={reduced}
+              onChange={(e) => {
+                setReduced(e.target.checked);
+                active.current!.reduced = e.target.checked;
+              }}
+            />
+            减弱闪烁并关闭震动
+          </label>
+          <div>
+            <button
+              onClick={() => {
+                active.current?.cast();
+                setMenu(false);
+              }}
+            >
+              释放闪电
+            </button>
+            <button onClick={() => setMenu(false)}>关闭</button>
+          </div>
+        </div>
       )}
       {problem && <span role="alert">{problem}</span>}
     </div>

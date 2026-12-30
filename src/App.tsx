@@ -37,7 +37,7 @@ export default function App() {
   const preview = platform === null;
   const disabled = !platform || busy;
   const metrics = [
-    ["FPS", telemetry?.fps],
+    ["FPS", status?.hidden ? 0 : telemetry?.fps],
     ["Draw calls", telemetry?.draw_calls],
     ["射线命中", telemetry && (telemetry.hit_test_state === "mesh" ? "实体" : "背景")],
     ["鼠标穿透", telemetry && (telemetry.ignore_cursor_events ? "开启" : "关闭")],
@@ -129,7 +129,8 @@ export default function App() {
         {preview && (
           <aside>
             预览仅展示渲染效果，原生检测需启动桌面应用。
-            <a href="?window=pet-stage">测试球</a>
+            <a href="?window=pet-stage">透明舞台</a>
+            <a href="?window=preview3d">皮卡丘 3D 预览</a>
             <a href="?window=vfx-overlay&mode=vfx">电弧</a>
             <a href="?window=vfx-overlay&mode=rest_mask">休息遮罩</a>
           </aside>
