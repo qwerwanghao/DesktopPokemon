@@ -812,3 +812,81 @@ async fn reviewed_stdio_mcp_via_runtime() {
         .starts_with("<untrusted_tool_output>"));
     client.lock().await.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn startup_rollback_ignores_intervention_ceiling_but_honors_explicit_denials() {
+    use pet_core::InterventionMode::*;
+    for (mode, focus, deny) in [
+        (Gentle, false, false),
+        (Dnd, false, false),
+        (Custom, false, false),
+        (Strict, true, false),
+        (Strict, false, true),
+    ] {
+        let (_dir, db, platform, mut rt) = fixture();
+        let original = platform.get_master_volume().await.unwrap();
+        platform.set_master_volume(0.1, true).await.unwrap();
+        let window = platform.minimize_foreground_window().await.unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        for (id, action_type, before_state_json) in [
+            ("vol", ActionType::VolumeAdjust, json!(original)),
+            ("win", ActionType::WindowMinimize, json!(window)),
+            ("ovr", ActionType::RestOverlay, json!({"visible":false})),
+        ] {
+            db.save_snapshot(&InterventionSnapshot {
+                id: id.into(),
+                task_run_id: None,
+                action_type,
+                before_state_json,
+                restored: false,
+                restored_at_ms: None,
+                restore_reason: None,
+                created_at_ms: now,
+            })
+            .unwrap();
+        }
+        if deny {
+            db.save_grant(&PermissionGrantRecord {
+                id: "deny-vol-restore".into(),
+                scope_type: GrantScope::Tool,
+                scope_pattern: "volume_restore".into(),
+                risk_level: RiskLevel::L0,
+                decision: GrantDecision::Deny,
+                note: None,
+                expires_at_ms: None,
+                created_at_ms: 0,
+            })
+            .unwrap();
+        }
+        rt.config.mode = mode;
+        rt.config.focus = focus;
+        let report = rt.reconcile_on_startup().await.unwrap();
+        // Per docs/03 §5.3, restart NEVER calls restore_window on stale post-crash HWNDs.
+        assert!(platform.is_minimized());
+        for cleanup_id in ["win", "ovr"] {
+            let snap = db.snapshot(cleanup_id).unwrap();
+            assert!(snap.restored && snap.restored_at_ms.is_some());
+            assert_eq!(
+                snap.restore_reason.as_deref(),
+                Some("app_restarted_cleanup")
+            );
+        }
+        if deny {
+            assert_eq!(report.manual_review, ["vol"]);
+            assert!(!db.snapshot("vol").unwrap().restored);
+            assert!(platform.get_master_volume().await.unwrap().muted);
+        } else {
+            assert!(
+                report.manual_review.is_empty(),
+                "{mode:?} focus={focus}: {report:?}"
+            );
+            assert_eq!(platform.get_master_volume().await.unwrap(), original);
+            let vol = db.snapshot("vol").unwrap();
+            assert!(vol.restored && vol.restored_at_ms.is_some());
+            assert_eq!(vol.restore_reason.as_deref(), Some("app_restarted_restore"));
+        }
+    }
+}
