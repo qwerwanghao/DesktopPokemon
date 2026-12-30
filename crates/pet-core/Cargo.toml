@@ -1,0 +1,20 @@
+[package]
+name = "pet-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+async-trait = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
+
+[features]
+default = []
+sidecar-ext = ["dep:async-trait", "dep:serde_json", "dep:tokio-util"]
+
+[dev-dependencies]
+serde_json.workspace = true

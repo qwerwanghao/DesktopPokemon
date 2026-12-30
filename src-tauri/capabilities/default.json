@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "M0 status window. No plugin or system permissions required.",
+  "windows": ["main"],
+  "permissions": []
+}

@@ -1,0 +1,18 @@
+[package]
+name = "pet-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+pet-core.workspace = true
+pet-platform.workspace = true
+pet-security.workspace = true
+pet-memory.workspace = true
+pet-presence.workspace = true
+pet-behavior.workspace = true
+pet-providers.workspace = true
+pet-mcp.workspace = true
+pet-skills.workspace = true
+pet-voice.workspace = true

@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "src-tauri"]
+default-members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+rust-version = "1.97"
+
+[workspace.dependencies]
+pet-core = { path = "crates/pet-core" }
+pet-platform = { path = "crates/pet-platform" }
+pet-security = { path = "crates/pet-security" }
+pet-memory = { path = "crates/pet-memory" }
+pet-presence = { path = "crates/pet-presence" }
+pet-behavior = { path = "crates/pet-behavior" }
+pet-providers = { path = "crates/pet-providers" }
+pet-mcp = { path = "crates/pet-mcp" }
+pet-skills = { path = "crates/pet-skills" }
+pet-voice = { path = "crates/pet-voice" }
+pet-agent = { path = "crates/pet-agent" }
+
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio-util = "0.7"
+tauri = "2"
+tauri-build = "2"

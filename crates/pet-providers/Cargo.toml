@@ -1,0 +1,11 @@
+[package]
+name = "pet-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+pet-core.workspace = true
+pet-security.workspace = true
+pet-platform.workspace = true

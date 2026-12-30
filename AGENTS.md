@@ -1,0 +1,72 @@
+# DesktopPokemonPet 工程指南
+
+## 先读规格
+
+以 [docs/README.md](docs/README.md) 为权威索引，首次开工先读 00、06、05。按 05 逐个里程碑交付，标明 `[V1-Must]`、`[V1-Optional]` 或 `[Future]`。生产代码禁止空桩、伪成功和未实现宏，可选能力未启用时明确告知。M1 Windows 真机、M2 人工视觉验收均为硬门禁。
+
+| docs 编号 | 权威范围 |
+| --- | --- |
+| 00 | 架构、依赖、生命周期与跨平台边界 |
+| 01 | Agent、Provider、MCP、语音 |
+| 02 | SQLite、记忆、审计、soul.md |
+| 03 | 在席、提醒核验、干预与恢复 |
+| 04 | 3D、特效、音频、窗口体验 |
+| 05 | 里程碑、依赖顺序、验收标准 |
+| 06 | 权限、安全、凭据、隐私与预算 |
+| 07 | 性能、测试、发布和恢复 |
+| 08 | Skills 信任与自主行为 |
+
+## 九项不变量
+
+1. 业务在纯 Rust 领域层，Tauri 仅做宿主。Sidecar 只留契约，默认关闭且不打包运行时。
+2. V1 正式 3D 用 Three.js 程序化曲面、骨骼、表情与 Toon Shader，零外部模型依赖，统一接口支持 GLB 热替换。
+3. Windows 普通用户运行，不请求 UAC。
+4. 权限不足只能停止或降级到已授权操作，禁止自动升级。锁屏默认关闭且需独立授权。
+5. 工具执行必须经过 VerificationGate，记录核验分类，未核验不得宣称成功。
+6. 键鼠静默不能证明离席或完成健康任务。在席保留 Unknown 和 0 到 1 的置信度。
+7. 所有工具和副作用经过 PermissionGateway。CLI 默认纯推理，禁用原生工具，使用空目录、环境白名单和 Job Object。
+8. `allow_paid_fallback` 默认 false。失败或超预算退回本地台词并告警，未经授权不得转付费。
+9. Linux Mock 和 CI 不能替代 Windows 11 真机验收。
+
+## 内部直接依赖白名单（省略 pet- 前缀）
+
+| 来源 | 可依赖 |
+| --- | --- |
+| core | 无，另禁 rusqlite |
+| platform | core |
+| security | core、platform（系统密钥） |
+| memory | core、security（脱敏） |
+| presence | core、platform |
+| behavior | 仅 core，禁 Provider 和 HTTP 客户端 |
+| providers、mcp、voice | core、security、platform |
+| skills | core、security |
+| agent | 上述全部 Layer 0–2 |
+| src-tauri | 全部领域 crate，禁止业务规则和 SQL |
+
+Win32 调用集中在 pet-platform。领域层禁止直接或间接引入 Tauri。DAG 脚本检查清单和全特性解析图、默认 sidecar 隔离、HTTP 客户端分类和常用库名单。扫描 Rust 源码中的未实现宏，跳过注释和字符串，不展开宏。引入新网络库时审查传递依赖并维护名单。
+
+## 本地验证
+
+Rust stable（至少 1.97，含 rustfmt、clippy）、Node 24、npm，保留两份锁文件。仓库根目录无头 Linux 执行以下命令，默认构建 11 个领域 crate。
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo check -p pet-core --features sidecar-ext
+cargo metadata --no-deps --format-version 1 > /dev/null
+node scripts/check-crate-dag.mjs
+npm ci
+npm run typecheck && npm test && npm run build
+```
+
+浏览器预览用 `npm run dev`。具备 GTK 3、WebKitGTK 4.1 等依赖的 Linux 或 Windows 开发机另跑以下命令，依赖清单见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
+
+```sh
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+npx tauri build --no-bundle
+```
+
+用 `npm run tauri dev` 调试桌面窗口。交付时列出改动、实际命令与结果、未测风险和真机待验项。M0 需在 Windows 11 普通用户下验证 CI 产物启动和退出。

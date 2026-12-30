@@ -1,0 +1,17 @@
+target/
+node_modules/
+dist/
+coverage/
+.vite/
+src-tauri/gen/
+*.tsbuildinfo
+*.log
+.env*
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
