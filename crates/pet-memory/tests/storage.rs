@@ -1,0 +1,179 @@
+use pet_memory::*;
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use std::{fs, sync::Arc, thread};
+
+type Test = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn migration_history_backup_and_rollback() -> Test {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("memory.db");
+    Connection::open(&path)?.execute_batch("CREATE TABLE old(x); INSERT INTO old VALUES(42);")?;
+    drop(MemoryDb::open(&path)?);
+    let prev = dir.path().join("backups/pre-migrate-v1.db");
+    assert!(prev.is_file() && prev.with_extension("db.sha256").is_file());
+    let previous = Connection::open(prev)?;
+    assert!(!previous.table_exists(None, "schema_migrations")?);
+    assert_eq!(
+        previous.query_row("SELECT x FROM old", [], |r| r.get::<_, i64>(0))?,
+        42
+    );
+    drop(MemoryDb::open(&path)?);
+    let c = Connection::open(&path)?;
+    let count = |sql| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+    assert_eq!(count("SELECT count(*) FROM schema_migrations")?, 1);
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_schema WHERE type='trigger'")?,
+        6
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_schema WHERE type='view'")?,
+        2
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name GLOB 'idx_*'")?,
+        16
+    );
+    let check: String = c.query_row("SELECT checksum_sha256 FROM schema_migrations", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(
+        check,
+        hex::encode(Sha256::digest(
+            include_str!("../../../migrations/0001_init.sql").replace("\r\n", "\n")
+        ))
+    );
+    c.execute_batch("INSERT INTO schema_migrations VALUES(99,'unknown','no',0)")?;
+    assert!(matches!(
+        MemoryDb::open(&path),
+        Err(MemoryError::SchemaTooNew(99))
+    ));
+    c.execute_batch("DELETE FROM schema_migrations WHERE version=99; UPDATE schema_migrations SET checksum_sha256='wrong'")?;
+    assert!(matches!(
+        MemoryDb::open(&path),
+        Err(MemoryError::MigrationMismatch(1))
+    ));
+    let bad = dir.path().join("other.db");
+    let c = Connection::open(&bad)?;
+    c.execute_batch("CREATE TABLE tasks(x)")?;
+    assert!(MemoryDb::open(&bad).is_err());
+    assert!(!c.table_exists(None, "pets")?);
+    Ok(())
+}
+
+#[test]
+fn unicode_wal_reads_see_only_committed_state() -> Test {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("中文路径/小 王/data/memory.db");
+    let db = Arc::new(MemoryDb::open(&path)?);
+    let c = Connection::open(&path)?;
+    assert_eq!(
+        c.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))?,
+        "wal"
+    );
+    c.execute_batch("BEGIN IMMEDIATE")?;
+    let db2 = db.clone();
+    let worker = thread::spawn(move || {
+        db2.remember(
+            MemoryInput::new(Category::Fact, "喝水测试"),
+            Source::UserExplicit,
+            None,
+            0,
+        )
+    });
+    assert!(db
+        .memory_search("喝水", Visibility::NormalOnly, None, 2)?
+        .is_empty());
+    c.execute_batch("COMMIT")?;
+    let id = worker.join().unwrap()?;
+    c.execute_batch("BEGIN IMMEDIATE; UPDATE memories SET content='uncommitted'")?;
+    assert_eq!(db.memory(&id)?.data.content, "喝水测试");
+    assert_eq!(
+        db.execute_readonly_sql(
+            "SELECT content FROM v_agent_memories_normal",
+            SandboxCallerScope::RemoteLlm
+        )?
+        .rows[0][0],
+        "喝水测试"
+    );
+    c.execute_batch("ROLLBACK")?;
+    Ok(())
+}
+
+#[test]
+fn restore_checks_integrity_before_replacing_current_and_keeps_snapshot() -> Test {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("memory.db");
+    let backup = dir.path().join("测试'备份.db");
+    let db = MemoryDb::open(&path)?;
+    let id = db.remember(
+        MemoryInput::new(Category::Fact, "喝水测试"),
+        Source::UserExplicit,
+        None,
+        0,
+    )?;
+    db.backup_database(&backup)?;
+    assert!(db.backup_database(&backup).is_err());
+    let bytes = fs::read(&backup)?;
+    let sidecar = backup.with_extension("db.sha256");
+    let hash = hex::encode(Sha256::digest(&bytes));
+    assert_eq!(fs::read_to_string(&sidecar)?.trim(), hash);
+    db.purge_memory(&id)?;
+    drop(db);
+    fs::write(&sidecar, "wrong")?;
+    assert!(matches!(
+        restore_database(&backup, &path),
+        Err(MemoryError::InvalidBackup)
+    ));
+    let mut corrupt = bytes.clone();
+    corrupt[100] = 0xff;
+    fs::write(&backup, &corrupt)?;
+    fs::write(&sidecar, hex::encode(Sha256::digest(&corrupt)))?;
+    assert!(restore_database(&backup, &path).is_err());
+    assert!(MemoryDb::open(&path)?.memory(&id).is_err());
+    fs::write(&backup, &bytes)?;
+    fs::write(&sidecar, hash)?;
+    restore_database(&backup, &path)?;
+    let db = MemoryDb::open(&path)?;
+    assert_eq!(
+        db.memory_search("喝水测试", Visibility::NormalOnly, None, 2)?[0].id,
+        id
+    );
+    assert_eq!(fs::read_dir(dir.path().join("backups"))?.count(), 2);
+    let oldest = db.rolling_backup(u64::MAX)?;
+    for _ in 0..10 {
+        db.rolling_backup(u64::MAX)?;
+    }
+    assert!(!oldest.exists());
+    assert!(db.rolling_backup(1).is_err());
+    assert_eq!(fs::read_dir(dir.path().join("backups"))?.count(), 22);
+    Ok(())
+}
+
+#[test]
+fn restore_never_replays_an_external_wal() -> Test {
+    let dir = tempfile::tempdir()?;
+    let backup = dir.path().join("copy.db");
+    let db = MemoryDb::open(dir.path().join("db"))?;
+    let id = db.remember(
+        MemoryInput::new(Category::Fact, "original"),
+        Source::UserExplicit,
+        None,
+        0,
+    )?;
+    db.backup_database(&backup)?;
+    let external = Connection::open(&backup)?;
+    external.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")?;
+    let hash = hex::encode(Sha256::digest(fs::read(&backup)?));
+    fs::write(backup.with_extension("db.sha256"), hash)?;
+    external.execute_batch("UPDATE memories SET content='not checksummed'")?;
+    assert!(backup.with_extension("db-wal").metadata()?.len() > 0);
+    let target = dir.path().join("restored.db");
+    restore_database(&backup, &target)?;
+    assert_eq!(
+        MemoryDb::open(target)?.memory(&id)?.data.content,
+        "original"
+    );
+    Ok(())
+}
