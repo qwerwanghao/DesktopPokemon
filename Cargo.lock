@@ -2240,6 +2240,7 @@ dependencies = [
  "tokio-util",
  "windows",
  "winreg",
+ "zeroize",
 ]
 
 [[package]]
@@ -2263,8 +2264,17 @@ dependencies = [
 name = "pet-security"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "pet-core",
  "pet-platform",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.27",
+ "time",
+ "zeroize",
 ]
 
 [[package]]
@@ -4322,6 +4332,12 @@ dependencies = [
  "syn 3.0.12",
  "synstructure",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zerotrie"

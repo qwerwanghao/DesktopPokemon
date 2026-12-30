@@ -12,13 +12,14 @@ use windows::{
     Win32::{
         Foundation::*,
         Media::Audio::Endpoints::IAudioEndpointVolume,
-        Security::{Credentials::*, *},
+        Security::*,
         System::{Com::*, Shutdown::LockWorkStation, Threading::*},
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     UI::Notifications::{ToastNotification, ToastNotificationManager},
 };
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+mod credentials;
 pub(crate) mod job;
 mod sensors;
 pub use job::JobProbe;
@@ -173,65 +174,6 @@ fn autostart_value() -> std::io::Result<String> {
     Ok(format!("\"{}\"", std::env::current_exe()?.display()))
 }
 
-fn smoke() -> Result<DpapiSmokeResult, PlatformError> {
-    static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = GUARD
-        .lock()
-        .map_err(|e| PlatformError::OsFailure(e.to_string()))?;
-    const TARGET: &str = "DesktopPokemonPet/m1_smoke_probe";
-    let mut target: Vec<u16> = TARGET.encode_utf16().chain([0]).collect();
-    let name = windows::core::PCWSTR(target.as_ptr());
-    // Only a non-secret per-run marker, scoped to the current logon session.
-    let mut marker = format!(
-        "m1-{}-{:?}",
-        std::process::id(),
-        std::time::SystemTime::now()
-    )
-    .into_bytes();
-    unsafe {
-        let mut existing = ptr::null_mut();
-        match CredReadW(name, CRED_TYPE_GENERIC, None, &mut existing) {
-            Ok(()) => {
-                CredFree(existing.cast());
-                return Err(PlatformError::OsFailure(
-                    "smoke target already exists".into(),
-                ));
-            }
-            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => {}
-            Err(e) => return Err(e.into()),
-        }
-        let credential = CREDENTIALW {
-            Type: CRED_TYPE_GENERIC,
-            TargetName: PWSTR(target.as_mut_ptr()),
-            CredentialBlob: marker.as_mut_ptr(),
-            CredentialBlobSize: marker.len() as u32,
-            Persist: CRED_PERSIST_SESSION,
-            ..Default::default()
-        };
-        CredWriteW(&credential, 0)?;
-        let mut found = ptr::null_mut();
-        let read = CredReadW(name, CRED_TYPE_GENERIC, None, &mut found).map(|_| {
-            let c = &*found;
-            let matched = c.CredentialBlobSize as usize == marker.len()
-                && !c.CredentialBlob.is_null()
-                && std::slice::from_raw_parts(c.CredentialBlob, marker.len()) == marker;
-            CredFree(found.cast());
-            matched
-        });
-        // Delete even after failed reads or mismatched data. Surface cleanup failures.
-        CredDeleteW(name, CRED_TYPE_GENERIC, None)
-            .map_err(|e| PlatformError::OsFailure(format!("CredDeleteW: {e}")))?;
-        if !read? {
-            return Err(PlatformError::OsFailure("credential mismatch".into()));
-        }
-    }
-    Ok(DpapiSmokeResult {
-        target: TARGET,
-        matched: true,
-        deleted: true,
-    })
-}
-
 #[async_trait]
 impl PlatformAdapter for Win32PlatformAdapter {
     fn platform_kind(&self) -> &'static str {
@@ -349,7 +291,7 @@ impl PlatformAdapter for Win32PlatformAdapter {
         }
     }
     async fn dpapi_smoke_probe(&self) -> Result<DpapiSmokeResult, PlatformError> {
-        smoke()
+        credentials::smoke(self)
     }
     async fn run_sandboxed_command(
         &self,

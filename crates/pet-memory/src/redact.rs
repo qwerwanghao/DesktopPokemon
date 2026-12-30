@@ -1,51 +1,25 @@
-use regex::Regex;
+use pet_security::Redactor;
 use serde_json::Value;
-use std::sync::LazyLock;
 
 pub trait TextRedactor: Send + Sync {
     fn redact(&self, input: &str) -> String;
 }
 
-pub struct DefaultSecretRedactor;
-
-impl TextRedactor for DefaultSecretRedactor {
+impl TextRedactor for Redactor {
     fn redact(&self, input: &str) -> String {
-        static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)(?-u:\b)(?:sk-|AIza|ghp_|xoxb-|AKIA|bearer\s+)[a-z0-9_./+=~-]+")
-                .unwrap()
-        });
-        static PARAM: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r#"(?i)(\b(?:key|token|password|secret|api_key)=)[^&\s#"'<>]+"#).unwrap()
-        });
-        static USER: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r#"(?i)([a-z]:[\\/]+users[\\/]+)[^\\/\r\n"<>:|?*]+"#).unwrap()
-        });
-        let s = SECRET.replace_all(input, "[REDACTED_SECRET]");
-        let s = PARAM.replace_all(&s, "$1[REDACTED]");
-        USER.replace_all(&s, "$1<USER>").into_owned()
+        Redactor::redact(self, input)
     }
 }
 
-// Redact values before JSON encoding so quoting, escapes and field names
-// cannot turn a secret into a malformed or partially redacted JSON string.
-pub(crate) fn json(value: &Value, r: &dyn TextRedactor) -> Value {
-    match value {
-        Value::Object(o) => Value::Object(
-            o.iter()
-                .map(|(k, v)| {
-                    let sanitized = match k.to_ascii_lowercase().as_str() {
-                        "authorization" | "key" | "api_key" | "token" | "password" | "secret"
-                        | "access_token" => Value::from("[REDACTED]"),
-                        _ => json(v, r),
-                    };
-                    (r.redact(k), sanitized)
-                })
-                .collect(),
-        ),
-        Value::Array(a) => Value::Array(a.iter().map(|v| json(v, r)).collect()),
-        Value::String(s) => Value::String(r.redact(s)),
-        other => other.clone(),
+pub struct DefaultSecretRedactor;
+impl TextRedactor for DefaultSecretRedactor {
+    fn redact(&self, input: &str) -> String {
+        Redactor::default().redact(input)
     }
+}
+
+pub(crate) fn json(value: &Value, r: &dyn TextRedactor) -> Value {
+    Redactor::json_with(value, &|s| r.redact(s))
 }
 
 #[cfg(test)]

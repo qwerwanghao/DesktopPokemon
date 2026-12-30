@@ -585,14 +585,16 @@ impl MemoryDb {
             data.sanitize(&*self.redactor)?;
             items.push(data);
         }
-        Ok(match format {
+        let text = match format {
             PortableFormat::Json => serde_json::to_string(&items)?,
             PortableFormat::JsonLines => items
                 .iter()
                 .map(serde_json::to_string)
                 .collect::<serde_json::Result<Vec<_>>>()?
                 .join("\n"),
-        })
+        };
+        pet_security::validate_export_bundle_clean(&text).map_err(MemoryError::Invalid)?;
+        Ok(text)
     }
 
     pub fn import_memories(

@@ -7,6 +7,8 @@ mod memory;
 mod redact;
 mod repositories;
 mod sandbox;
+mod security;
+pub use security::PruneReport;
 pub mod semantic;
 pub mod soul;
 

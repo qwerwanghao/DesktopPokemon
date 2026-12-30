@@ -5,6 +5,8 @@ pub const DOMAIN_DEPENDENCIES: &[&str] = &[pet_core::CRATE_NAME];
 mod adapter;
 pub mod mock;
 mod sandbox;
+mod secrets;
+pub use secrets::*;
 #[cfg(windows)]
 mod win32;
 pub use adapter::*;
