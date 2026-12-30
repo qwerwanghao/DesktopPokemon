@@ -1,5 +1,26 @@
 import { createRoot } from "react-dom/client";
-import App from "./App";
 import "./style.css";
 
-createRoot(document.getElementById("root")!).render(<App />);
+const route = new URLSearchParams(location.search);
+const root = createRoot(document.getElementById("root")!);
+
+async function mount() {
+  switch (route.get("window")) {
+    case "pet-stage": {
+      const { Stage } = await import("./windows/pet-stage/Stage");
+      root.render(<Stage />);
+      break;
+    }
+    case "vfx-overlay": {
+      const { Overlay } = await import("./windows/vfx-overlay/Overlay");
+      root.render(<Overlay mask={route.get("mode") === "rest_mask"} />);
+      break;
+    }
+    default: {
+      const { default: App } = await import("./App");
+      root.render(<App />);
+    }
+  }
+}
+
+void mount();

@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "M0 status window. No plugin or system permissions required.",
-  "windows": ["main"],
+  "description": "M1 local windows use label-checked application commands only.",
+  "windows": ["main", "pet-stage", "vfx-overlay"],
   "permissions": []
 }
