@@ -67,7 +67,10 @@ function Lab({ initial }: { initial: PetId }) {
     orbit.target.copy(target);
     orbit.addEventListener("start", () => setAngle(""));
     const reset = (key: string) => {
-      camera.position.copy(target).add(offset(angles[key], 6.4 / Math.min(1, camera.aspect)));
+      // The swept-back plate projects widest from the front-left.
+      // Allow for it when a desktop-size canvas is square or narrow.
+      const span = player.rig.petId === "pikachu" && key !== "正面" ? 8.3 : 6.4;
+      camera.position.copy(target).add(offset(angles[key], Math.max(6.4, span / camera.aspect)));
       orbit.update();
     };
     const player = new Player(createRig(initial));

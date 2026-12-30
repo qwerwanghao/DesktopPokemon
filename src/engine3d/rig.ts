@@ -1,7 +1,7 @@
 import * as T from "three";
 import { faceAtlas } from "./face";
 import { mapleJoints, mapleGeometry } from "./mapleGeometry";
-import { pikachuJoints, pikachuGeometry } from "./pikachuGeometry";
+import { pikachuJoints, pikachuGeometry, tailTip } from "./pikachuGeometry";
 import { names, skeleton, type Joint } from "./geometry";
 import { toon } from "./toon";
 import {
@@ -142,11 +142,11 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
   }
   const anchors: Record<Socket, [Joint, T.Vector3]> = pika
     ? {
-        head: ["head", new T.Vector3(0, 1.986, 0.063)],
-        mouth: ["head", new T.Vector3(0, 1.345, 0.653)],
-        cheek_l: ["head", new T.Vector3(0.425, 1.32, 0.454)],
-        cheek_r: ["head", new T.Vector3(-0.425, 1.32, 0.454)],
-        tail: ["tail_3", new T.Vector3(1.736, 1.655, -0.529)],
+        head: ["head", new T.Vector3(0, 1.982, 0.133)],
+        mouth: ["head", new T.Vector3(0, 1.286, 0.712)],
+        cheek_l: ["head", new T.Vector3(0.44, 1.277, 0.507)],
+        cheek_r: ["head", new T.Vector3(-0.44, 1.277, 0.507)],
+        tail: ["tail_3", new T.Vector3(...tailTip)],
         core: ["chest", new T.Vector3(0, 0.8, 0)],
       }
     : {
@@ -204,9 +204,18 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
       if (disposed) return;
       pose(bones, action, t);
       if (pika) {
-        for (const tail of [bones.tail_1, bones.tail_2, bones.tail_3]) tail.rotation.z *= 0.41;
+        for (const tail of [bones.tail_1, bones.tail_2, bones.tail_3]) tail.rotation.z *= 0.16;
+        bones.tail_0.rotation.y *= 0.5;
+        if (action === "idle") {
+          bones.head.rotation.z *= 0.32;
+          bones.ear_L.rotation.z *= 0.45;
+          bones.ear_R.rotation.z *= 0.45;
+        }
         if (action === "angry") bones.leg_L.rotation.z = 0.61;
-        if (action === "sleepy") bones.arm_L.rotation.z = -0.4;
+        if (action === "sleepy") {
+          bones.head.rotation.x *= 0.63;
+          bones.arm_L.rotation.set(-1.079 - 0.087 * sin(2 * t), -0.134, -0.134);
+        }
         if (action === "bounce_happy") {
           bones.arm_L.rotation.z += 0.34;
           bones.arm_R.rotation.z -= 0.34;
