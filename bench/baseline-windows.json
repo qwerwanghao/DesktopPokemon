@@ -1,0 +1,16 @@
+{
+  "calibrated": true,
+  "note": "M1 实测校准（2026-12-30，Windows 11 IoT 企业版 LTSC 26100 / i9-10900K / RTX 3090 / 3840×2160 150% / WebView2 159.0.4402.78，Administrator 单屏开发环境）。原始证据：bench/results/2026-12-30-m1-win11/。仅将 hidden-tray-15m 与 fullscreen-dnd-15m 的 GPU 3D 目标由未校准模板的 0 校准为 0.05%：诊断台每秒刷新在席信号产生 0.038–0.042% 的 3D 引擎底噪（见 gpu-investigation.json，挂起诊断台渲染进程后 GPU 忙碌时间为 0），取上整 0.05%，叠加既有 +15% 容差后判定阈值 0.0575%。其余目标与 bench/baseline-windows.template.json 相同，本轮实测值均在目标内。M7 接入托盘/自动隐藏后应复测；若诊断台不再每秒刷新，应把该目标收紧回 0%。",
+  "regression_pct": 15,
+  "idle_hard_mb": 300,
+  "soak_ram_slope_mb_per_hr": 0.5,
+  "handle_drift_pct": 5,
+  "calibration_evidence": "bench/results/2026-12-30-m1-win11/",
+  "scenarios": {
+    "idle-spike":         { "private_ws_mb": 220, "cpu_pct": 2.0, "gpu_3d_pct": 5 },
+    "vfx-burst-10x":      { "private_ws_mb": 380, "cpu_pct": 12,  "gpu_3d_pct": 25 },
+    "hidden-tray-15m":    { "private_ws_mb": 120, "cpu_pct": 0.5, "gpu_3d_pct": 0.05 },
+    "fullscreen-dnd-15m": { "private_ws_mb": 160, "cpu_pct": 0.5, "gpu_3d_pct": 0.05 },
+    "soak-72h":           { "private_ws_mb": 220, "cpu_pct": 2.0, "gpu_3d_pct": 5 }
+  }
+}
