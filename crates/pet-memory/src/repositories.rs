@@ -221,3 +221,290 @@ impl MemoryDb {
         rows
     }
 }
+
+choices! {
+    SkillSource{Builtin,UserLocal}
+    SkillTrust{Untrusted,Reviewed,Trusted}
+}
+repository!(SkillRecord,skills_registry,save_skill_record,skill_record,update,skill_id,{
+    source:SkillSource,path:LocalPath,version:String,content_sha256:String,enabled:bool,
+    trust_level:SkillTrust,declared_perms_json:Value,reviewed_at_ms:Option<i64>,updated_at_ms:i64
+});
+
+// Commit a state change and its evidence in one transaction. Keep using the
+// repository Field encoders, including host redaction of strings and JSON.
+macro_rules! checkpoint_row {
+    ($tx:expr, $r:expr, $value:ident, $table:ident, $mode:ident, $($col:ident),+) => {{
+        if $value.id.trim().is_empty() || $r.redact(&$value.id) != $value.id {
+            return Err(MemoryError::Invalid("record key"));
+        }
+        let sql=concat!("INSERT INTO ", stringify!($table), "(id", $(",",stringify!($col)),+,
+            ") VALUES (?", $(repository!(@bind $col)),+, ")", conflict!($mode,id,$($col),+));
+        $tx.execute(sql,params![$value.id,$($value.$col.encode($r)?),+])?;
+    }};
+}
+
+impl MemoryDb {
+    pub fn save_agent_checkpoint(
+        &self,
+        task: &Task,
+        run: &TaskRun,
+        event: &AuditEvent,
+    ) -> Result<()> {
+        if task.id != run.task_id {
+            return Err(MemoryError::Invalid("task/run mismatch"));
+        }
+        let mut conn = self.write()?;
+        let tx = crate::engine::write_tx(&mut conn)?;
+        let r = &*self.redactor;
+        checkpoint_row!(
+            tx,
+            r,
+            task,
+            tasks,
+            update,
+            idempotency_key,
+            origin,
+            rule_id,
+            pet_id,
+            goal,
+            status,
+            verification_class,
+            created_at_ms,
+            updated_at_ms
+        );
+        checkpoint_row!(
+            tx,
+            r,
+            run,
+            task_runs,
+            update,
+            task_id,
+            attempt_no,
+            plan_json,
+            status,
+            verification_class,
+            verification_detail,
+            escalation_rung,
+            error_code,
+            error_message,
+            started_at_ms,
+            finished_at_ms
+        );
+        checkpoint_row!(
+            tx,
+            r,
+            event,
+            audit_events,
+            append,
+            category,
+            severity,
+            actor,
+            summary_redacted,
+            metadata_json,
+            created_at_ms
+        );
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn save_call_checkpoint(&self, call: &ToolCall, event: &AuditEvent) -> Result<()> {
+        let mut conn = self.write()?;
+        let tx = crate::engine::write_tx(&mut conn)?;
+        let r = &*self.redactor;
+        checkpoint_row!(
+            tx,
+            r,
+            call,
+            tool_calls,
+            update,
+            task_run_id,
+            step_id,
+            idempotency_key,
+            tool_id,
+            risk_level,
+            args_redacted_json,
+            permission_decision,
+            status,
+            output_summary_json,
+            verified,
+            verification_class,
+            verification_note,
+            duration_ms,
+            error_code,
+            started_at_ms,
+            finished_at_ms
+        );
+        checkpoint_row!(
+            tx,
+            r,
+            event,
+            audit_events,
+            append,
+            category,
+            severity,
+            actor,
+            summary_redacted,
+            metadata_json,
+            created_at_ms
+        );
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+impl MemoryDb {
+    pub fn recent_audit_events(&self, category: &str, limit: usize) -> Result<Vec<AuditEvent>> {
+        let conn = self.read()?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM audit_events WHERE category=?1 ORDER BY created_at_ms DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query(params![category, limit.min(200) as i64])?
+            .and_then(AuditEvent::decode)
+            .collect();
+        rows
+    }
+
+    pub fn list_skill_records(&self) -> Result<Vec<SkillRecord>> {
+        let conn = self.read()?;
+        let mut stmt = conn.prepare("SELECT * FROM skills_registry ORDER BY skill_id")?;
+        let rows = stmt.query([])?.and_then(SkillRecord::decode).collect();
+        rows
+    }
+
+    pub fn task_by_idempotency_key(&self, key: &str) -> Result<Option<Task>> {
+        let conn = self.read()?;
+        let mut stmt = conn.prepare("SELECT * FROM tasks WHERE idempotency_key=?1")?;
+        let mut rows = stmt.query([key])?;
+        rows.next()?.map(Task::decode).transpose()
+    }
+
+    pub fn tool_call_by_idempotency_key(&self, key: &str) -> Result<Option<ToolCall>> {
+        let conn = self.read()?;
+        let mut stmt = conn.prepare("SELECT * FROM tool_calls WHERE idempotency_key=?1")?;
+        let mut rows = stmt.query([key])?;
+        rows.next()?.map(ToolCall::decode).transpose()
+    }
+
+    pub fn unfinished_task_runs(&self) -> Result<Vec<TaskRun>> {
+        let conn = self.read()?;
+        let mut stmt=conn.prepare("SELECT * FROM task_runs WHERE status IN ('running','verifying','awaiting_permission') ORDER BY started_at_ms ASC")?;
+        let rows = stmt.query([])?.and_then(TaskRun::decode).collect();
+        rows
+    }
+
+    pub fn tool_calls_for_run(&self, task_run_id: &str) -> Result<Vec<ToolCall>> {
+        let conn = self.read()?;
+        let mut stmt = conn
+            .prepare("SELECT * FROM tool_calls WHERE task_run_id=?1 ORDER BY started_at_ms ASC")?;
+        let rows = stmt
+            .query([task_run_id])?
+            .and_then(ToolCall::decode)
+            .collect();
+        rows
+    }
+
+    pub fn list_rules(&self, enabled_only: bool) -> Result<Vec<Rule>> {
+        let conn = self.read()?;
+        let mut stmt = conn.prepare("SELECT * FROM rules WHERE NOT ?1 OR enabled=1 ORDER BY id")?;
+        let rows = stmt.query([enabled_only])?.and_then(Rule::decode).collect();
+        rows
+    }
+
+    /// A missing or disabled target must leave the previous pet active.
+    pub fn activate_pet(&self, id: &str, now: i64) -> Result<()> {
+        let mut conn = self.write()?;
+        let tx = crate::engine::write_tx(&mut conn)?;
+        tx.execute(
+            "UPDATE pets SET is_active=0,updated_at_ms=?1 WHERE is_active=1",
+            [now],
+        )?;
+        crate::changed(tx.execute(
+            "UPDATE pets SET is_active=1,updated_at_ms=?2 WHERE pet_id=?1 AND enabled=1",
+            params![id, now],
+        )?)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+impl MemoryDb {
+    pub fn set_reminders_enabled(&self, enabled: bool, now: i64) -> Result<Vec<String>> {
+        let mut conn = self.write()?;
+        let tx = crate::engine::write_tx(&mut conn)?;
+        let ids=tx.prepare("UPDATE rules SET enabled=?1,updated_at_ms=?2 WHERE rule_type IN ('drink_water','stand_up','look_away') RETURNING id")?
+            .query_map(params![enabled,now],|row|row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.commit()?;
+        Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod m6_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn skill_registry_checks_and_roundtrip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = MemoryDb::open(dir.path().join("memory.db"))?;
+        for (source, trust_level) in [
+            (SkillSource::Builtin, SkillTrust::Trusted),
+            (SkillSource::UserLocal, SkillTrust::Untrusted),
+            (SkillSource::UserLocal, SkillTrust::Reviewed),
+        ] {
+            let r = SkillRecord {
+                skill_id: "skill".into(),
+                source,
+                path: LocalPath("file".into()),
+                version: "1.0.0".into(),
+                content_sha256: "abc".into(),
+                enabled: false,
+                trust_level,
+                declared_perms_json: json!(["L0"]),
+                reviewed_at_ms: None,
+                updated_at_ms: 1,
+            };
+            db.save_skill_record(&r)?;
+            assert_eq!(db.skill_record("skill")?, r);
+            assert_eq!(db.list_skill_records()?, vec![r]);
+        }
+        assert!(db
+            .write()?
+            .execute("UPDATE skills_registry SET trust_level='other'", [])
+            .is_err());
+        assert!(db
+            .write()?
+            .execute("UPDATE skills_registry SET source='other'", [])
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ordered_checkpoint_queries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = MemoryDb::open(dir.path().join("memory.db"))?;
+        db.write()?.execute_batch("
+        INSERT INTO tasks(id,idempotency_key,origin,goal,status,created_at_ms,updated_at_ms) VALUES('t','k','user_prompt','goal','running',1,1);
+        INSERT INTO task_runs(id,task_id,status,started_at_ms) VALUES ('v','t','verifying',2),('r','t','running',1),('a','t','awaiting_permission',3),('c','t','completed',4);
+        INSERT INTO tool_calls(id,task_run_id,step_id,idempotency_key,tool_id,risk_level,args_redacted_json,permission_decision,status,started_at_ms) VALUES ('two','r','2','k2','read','L0','{}','allowed','running',2),('one','r','1','k1','read','L0','{}','allowed','running',1);
+        INSERT INTO rules(id,rule_type,title,schedule_json,verification_json,enabled,created_at_ms,updated_at_ms) VALUES ('a','drink_water','x','{}','{}',0,1,1),('b','stand_up','y','{}','{}',1,2,2);")?;
+        assert_eq!(db.task_by_idempotency_key("k")?, Some(db.task("t")?));
+        assert!(db.task_by_idempotency_key("none")?.is_none());
+        assert_eq!(
+            db.tool_call_by_idempotency_key("k2")?,
+            Some(db.tool_call("two")?)
+        );
+        assert_eq!(
+            db.tool_calls_for_run("r")?,
+            [db.tool_call("one")?, db.tool_call("two")?]
+        );
+        assert_eq!(
+            db.unfinished_task_runs()?,
+            [db.task_run("r")?, db.task_run("v")?, db.task_run("a")?]
+        );
+        assert_eq!(db.list_rules(true)?, [db.rule("b")?]);
+        assert_eq!(db.list_rules(false)?.len(), 2);
+        Ok(())
+    }
+}

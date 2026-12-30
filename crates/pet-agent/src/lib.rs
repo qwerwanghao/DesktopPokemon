@@ -13,6 +13,55 @@ pub const DOMAIN_DEPENDENCIES: &[&str] = &[
     pet_voice::CRATE_NAME,
 ];
 
+mod contracts;
+mod planning;
+mod recovery;
+mod runtime;
+mod skills;
+mod tools;
+pub use contracts::*;
+pub use planning::*;
+pub use recovery::RecoveryReport;
+pub use runtime::*;
+pub use skills::MemorySkillRegistryStore;
+pub use tools::McpToolHandler;
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+fn uid() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+fn audit(
+    db: &pet_memory::MemoryDb,
+    category: &str,
+    severity: pet_memory::Severity,
+    summary: &str,
+    data: serde_json::Value,
+) -> Result<(), pet_memory::MemoryError> {
+    db.append_audit_event(&event(category, severity, summary, data))
+}
+fn event(
+    category: &str,
+    severity: pet_memory::Severity,
+    summary: &str,
+    data: serde_json::Value,
+) -> pet_memory::AuditEvent {
+    let r = pet_security::Redactor::default();
+    pet_memory::AuditEvent {
+        id: uid(),
+        category: category.into(),
+        severity,
+        actor: "agent".into(),
+        summary_redacted: r.redact(summary),
+        metadata_json: r.redact_json(&data),
+        created_at_ms: now(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
