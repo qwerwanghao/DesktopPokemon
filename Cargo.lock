@@ -2564,7 +2564,10 @@ dependencies = [
 name = "pet-behavior"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "pet-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2640,6 +2643,8 @@ version = "0.1.0"
 dependencies = [
  "pet-core",
  "pet-platform",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
