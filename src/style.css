@@ -249,12 +249,274 @@ canvas {
   overflow: hidden;
   user-select: none;
 }
+
+.sheet {
+  background: #e5ede9;
+  padding: 22px;
+  width: max-content;
+}
+.sheet header {
+  margin: 0 0 18px;
+}
+.sheet header a {
+  margin-left: auto;
+}
+.shot-label {
+  text-align: center;
+  background: #fff;
+  color: #15463b;
+  padding: 7px;
+  font-weight: 600;
+}
+.lab {
+  background: #eef3f0;
+  min-height: 100vh;
+  padding: 0 clamp(14px, 3vw, 54px) 24px;
+}
+.lab header {
+  height: 76px;
+  margin: 0;
+}
+.lab header span {
+  font: bold 12px monospace;
+  letter-spacing: 0.1em;
+  color: #52706c;
+}
+.lab header a {
+  margin-left: auto;
+  font-size: 13px;
+  text-decoration: none;
+}
+.lab-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 346px;
+  gap: 18px;
+  min-height: max(714px, calc(100vh - 100px));
+}
+.lab-left {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 14px;
+}
+.studio,
+.readings,
+.inspector {
+  border-radius: 18px;
+  border: 1px solid #d7e1db;
+  background: #fff;
+}
+.studio {
+  display: grid;
+  grid-template-rows: auto minmax(410px, 1fr) auto;
+  justify-items: center;
+  padding: 18px;
+  overflow: hidden;
+}
+.light {
+  background:
+    radial-gradient(circle, #8ea99943 0.8px, transparent 1px) 0 0/19px 19px,
+    radial-gradient(ellipse at 50% 36%, #fffcf1, #d8e9e3);
+}
+.dark {
+  background: radial-gradient(ellipse at 50% 40%, #31455f, #111525);
+}
+.pattern {
+  background: repeating-radial-gradient(
+    ellipse at 16% 80%,
+    #405388 0 42px,
+    #70c1bb 43px 104px,
+    #f9e4a5 105px 138px,
+    #f28b77 139px 180px,
+    #a75066 181px 214px
+  );
+}
+.black {
+  background: white;
+}
+.orbit-frame {
+  position: relative;
+  width: 100%;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+}
+.orbit-frame canvas {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+.orbit-frame canvas:active {
+  cursor: grabbing;
+}
+.paper-picker,
+.views {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px;
+  background: #ffffffef;
+  box-shadow: 0 2px 10px #21352a10;
+  border: 1px solid #264c3b20;
+  border-radius: 12px;
+}
+.lab button {
+  padding: 7px 10px;
+  font-weight: 500;
+}
+.paper-picker button,
+.views button {
+  border-color: transparent;
+  background: transparent;
+}
+.paper-picker i {
+  width: 14px;
+  height: 14px;
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 6px;
+  border: 1px solid #8aa5a3;
+  border-radius: 50%;
+}
+.paper-picker i.pattern {
+  background: linear-gradient(45deg, #fda484 50%, #73bca8 50%);
+}
+.paper-picker i.black {
+  background: linear-gradient(90deg, #111 50%, white 50%);
+}
+.lab button[aria-pressed="true"] {
+  background: #176053;
+  color: white;
+  border-color: #176053;
+}
+.inspector {
+  padding: 22px;
+  align-content: center;
+}
+.inspector h2 {
+  font-size: 21px;
+}
+.inspector h3 {
+  font-size: 14px;
+  margin: 19px 0 9px;
+}
+.inspector p {
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+.inspector small {
+  font-weight: 400;
+  margin-left: 5px;
+}
+.picks {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.picks button {
+  padding: 7px 3px;
+}
+.pet-choice {
+  grid-template-columns: repeat(2, 1fr);
+}
+.pet-choice button {
+  font-size: 16px;
+  font-weight: 600;
+}
+.dpi {
+  grid-template-columns: repeat(3, 1fr);
+  margin-top: 6px;
+}
+.lab-line {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  margin: 12px 0;
+  font-variant-numeric: tabular-nums;
+}
+.lab-line input[type="range"] {
+  flex: 1;
+  margin: 0 12px;
+}
+.lab .fire {
+  width: 100%;
+  padding: 10px;
+  background: #ffbd60;
+  color: #392514;
+  border: 0;
+  font-weight: 700;
+  font-size: 15px;
+}
+.lab .fire:hover:enabled {
+  background: #ffce87;
+}
+.readings {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 10px;
+  color: #58716e;
+  font-size: 12px;
+  padding: 17px 8px;
+  flex-wrap: wrap;
+}
+.readings b {
+  display: block;
+  font: 600 20px/1.5 monospace;
+  color: #1d3432;
+}
+.readings strong {
+  background: #fff2e1;
+  color: #ad411f;
+  border-radius: 9px;
+  padding: 5px 10px;
+  text-align: center;
+}
+.readings .pass {
+  background: #e2f6ea;
+  color: #166447;
+}
+@media (max-width: 960px) {
+  .lab-work {
+    grid-template-columns: 1fr;
+  }
+  .lab header span {
+    display: none;
+  }
+  .studio {
+    padding: 8px;
+  }
+  .lab button {
+    padding: 7px;
+  }
+  .readings b {
+    font-size: 16px;
+  }
+}
 .stage canvas {
   cursor: grab;
   touch-action: none;
 }
 .stage canvas:active {
   cursor: grabbing;
+}
+.mesh-menu {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background: #fffcf3;
+  box-shadow: 0 2px 14px #16262836;
+  white-space: nowrap;
+}
+.mesh-menu select {
+  float: right;
+  width: 106px;
+}
+.mesh-menu button + button {
+  margin-left: 6px;
 }
 .mesh-menu,
 .stage [role="alert"] {

@@ -1,0 +1,300 @@
+import { angles, offset } from "./angles";
+import { useEffect, useRef, useState } from "react";
+import { WebGLRenderer } from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { createRig } from "../../engine3d/rig";
+import { Sheets } from "./Sheets";
+import mark from "../../mark.svg";
+import {
+  Player,
+  framingCenter as target,
+  actionLabels,
+  cameraForPet,
+  defaultFace,
+  faceLabels,
+} from "../../engine3d/player";
+import {
+  pets,
+  petLabels,
+  type PetId,
+  actions,
+  expressions,
+  type PetAnimationState,
+  type PetExpression,
+} from "../../engine3d/types";
+
+const wallpapers = { light: "浅色", dark: "深色", pattern: "花哨", black: "剪影" };
+type Paper = keyof typeof wallpapers;
+const sizes = [160, 200, 240];
+const scales = [100, 125, 150];
+
+export function Preview() {
+  const sheet = new URLSearchParams(location.search).get("sheet");
+  const pet = new URLSearchParams(location.search).get("pet") === "maple" ? "maple" : "pikachu";
+  return sheet ? <Sheets sheet={sheet} pet={pet} /> : <Lab initial={pet} />;
+}
+function Lab({ initial }: { initial: PetId }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [pet, setPet] = useState<PetId>(initial);
+  const [angle, setAngle] = useState("正面");
+  const [wall, setWall] = useState<Paper>("light");
+  const [action, setAction] = useState<PetAnimationState>("idle");
+  const [face, setFace] = useState<PetExpression>("neutral");
+  const [tracking, setTracking] = useState(false);
+  const [reduced, setReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const [charge, setCharge] = useState(0);
+  const [size, setSize] = useState(0);
+  const [dpi, setDpi] = useState(100);
+  const [error, setError] = useState("");
+  const [stats, setStats] = useState({ fps: 0, triangles: 0, calls: 0, geometries: 0, textures: 0 });
+  const options = useRef({ action, face, tracking, reduced, wall, charge });
+  options.current = { action, face, tracking, reduced, wall, charge };
+  const view = useRef<{ player: Player; reset: (a: string) => void } | null>(null);
+
+  useEffect(() => {
+    const el = canvas.current!;
+    const context = el.getContext("webgl2", { alpha: true, antialias: true });
+    if (!context) {
+      setError("WebGL 2 不可用");
+      return;
+    }
+    const renderer = new WebGLRenderer({ canvas: el, context, antialias: true, alpha: true });
+    const camera = cameraForPet(),
+      orbit = new OrbitControls(camera, el);
+    orbit.enablePan = false;
+    orbit.minDistance = 2.4;
+    orbit.maxDistance = 11;
+    orbit.target.copy(target);
+    orbit.addEventListener("start", () => setAngle(""));
+    const reset = (key: string) => {
+      camera.position.copy(target).add(offset(angles[key], 6.4 / Math.min(1, camera.aspect)));
+      orbit.update();
+    };
+    const player = new Player(createRig(initial));
+    view.current = { player, reset };
+    const resize = new ResizeObserver(() => {
+      const w = el.clientWidth,
+        h = el.clientHeight;
+      if (!w || !h) return;
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      reset("正面");
+      setAngle("正面");
+    });
+    resize.observe(el);
+    function move(e: PointerEvent) {
+      const rect = el.getBoundingClientRect();
+      player.rig.setLookAtTarget(
+        (2 * (e.clientX - rect.x)) / rect.width - 1,
+        (2 * (e.clientY - rect.y)) / rect.height - 1,
+      );
+    }
+    let id = 0,
+      frames = 0,
+      last = performance.now(),
+      start = last;
+    function frame(now: number) {
+      const o = options.current;
+      if (!o.tracking) player.rig.setLookAtTarget(0, 0);
+      player.action = o.action;
+      player.face = o.face;
+      player.reduced = o.reduced;
+      player.charge = o.charge;
+      player.render(renderer, camera, Math.max(0, Math.min(0.1, (now - last) / 1000)), o.wall === "black");
+      last = now;
+      frames++;
+      if (now - start >= 750) {
+        const {
+          render: { calls, triangles },
+          memory: { geometries, textures },
+        } = renderer.info;
+        setStats({
+          fps: Math.round((frames * 1000) / (now - start)),
+          calls,
+          triangles,
+          geometries,
+          textures,
+        });
+        start = now;
+        frames = 0;
+      }
+      id = requestAnimationFrame(frame);
+    }
+    id = requestAnimationFrame(frame);
+    window.addEventListener("pointermove", move);
+    return () => {
+      cancelAnimationFrame(id);
+      window.removeEventListener("pointermove", move);
+      resize.disconnect();
+      orbit.dispose();
+      player.dispose();
+      renderer.dispose();
+      view.current = null;
+    };
+  }, [initial]);
+  const pass = stats.triangles >= 8000 && stats.triangles <= 50000 && stats.calls <= 12;
+  const box = size
+    ? Math.round(((size * dpi) / 100) * (pet === "pikachu" ? 1.38 : 1.47)) / devicePixelRatio
+    : undefined;
+  return (
+    <div className="lab">
+      <header>
+        <img src={mark} alt="" width="38" height="38" />
+        <h1>3D 预览室</h1>
+        <span>QA LAB　/　M2</span>
+        <a href="?">返回诊断台 ↗</a>
+      </header>
+      <div className="lab-work">
+        <div className="lab-left">
+          <div className={"studio " + wall}>
+            <div className="paper-picker">
+              {(Object.keys(wallpapers) as Paper[]).map((id) => (
+                <button key={id} aria-pressed={wall === id} onClick={() => setWall(id)}>
+                  <i className={id} />
+                  {wallpapers[id]}
+                </button>
+              ))}
+            </div>
+            <div className="orbit-frame">
+              <canvas
+                ref={canvas}
+                style={{ width: box, height: box }}
+                aria-label={petLabels[pet] + "的三维预览"}
+                data-pet={pet}
+              />
+              {error && <span role="alert">{error}</span>}
+            </div>
+            <div className="views">
+              {Object.keys(angles).map((key) => (
+                <button
+                  key={key}
+                  aria-pressed={angle === key}
+                  onClick={() => {
+                    setAngle(key);
+                    view.current?.reset(key);
+                  }}
+                >
+                  {key}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="readings" data-stats={JSON.stringify(stats)}>
+            <strong className={pass ? "pass" : ""}>
+              面数与绘制
+              <br />
+              {!stats.calls ? "采样中" : pass ? "PASS" : "FAIL"}
+            </strong>
+            {Object.entries({
+              Triangles: stats.triangles,
+              "Draw Calls": stats.calls,
+              Geometries: stats.geometries,
+              Textures: stats.textures,
+              FPS: stats.fps,
+            }).map(([k, n]) => (
+              <div key={k}>
+                {k}
+                <b>{n.toLocaleString("en-US")}</b>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="inspector">
+          <div className="picks pet-choice" aria-label="内置角色">
+            {pets.map((id) => (
+              <button
+                key={id}
+                data-choice={id}
+                aria-pressed={pet === id}
+                onClick={() => {
+                  view.current?.player.switchPet(id);
+                  setPet(id);
+                }}
+              >
+                {petLabels[id]}
+              </button>
+            ))}
+          </div>
+          <p>拖动旋转，滚轮缩放。选择机位可重置视角。</p>
+          <h3>表情</h3>
+          <div className="picks">
+            {expressions.map((e) => (
+              <button key={e} aria-pressed={e === face} onClick={() => setFace(e)}>
+                {faceLabels[e]}
+              </button>
+            ))}
+          </div>
+          <h3>动作</h3>
+          <div className="picks">
+            {actions.map((a) => (
+              <button
+                key={a}
+                aria-pressed={action === a}
+                onClick={() => {
+                  setAction(a);
+                  setFace(defaultFace[a] ?? "neutral");
+                  setCharge(a === "charge" ? 1 : 0);
+                }}
+              >
+                {actionLabels[a]}
+              </button>
+            ))}
+          </div>
+          <label className="lab-line">
+            <input type="checkbox" checked={tracking} onChange={(e) => setTracking(e.target.checked)} />
+            视线跟随鼠标
+          </label>
+          <h3>
+            桌面尺寸{" "}
+            <small>
+              <a href={"?window=preview3d&sheet=desktop-sizes&pet=" + pet}>查看 1:1 对照 ↗</a>
+            </small>
+          </h3>
+          <div className="picks">
+            {[0, ...sizes].map((n) => (
+              <button key={n} aria-pressed={size === n} onClick={() => setSize(n)}>
+                {n ? n + " px" : "适应"}
+              </button>
+            ))}
+          </div>
+          <div className="picks dpi">
+            {scales.map((n) => (
+              <button
+                key={n}
+                aria-pressed={dpi === n}
+                onClick={() => {
+                  setSize(size || 200);
+                  setDpi(n);
+                }}
+              >
+                {n}%
+              </button>
+            ))}
+          </div>
+          <h3>闪电演示</h3>
+          <label className="lab-line">
+            蓄力
+            <input
+              type="range"
+              value={charge}
+              min="0"
+              max="1"
+              step=".01"
+              onChange={(e) => setCharge(Number(e.target.value))}
+            />
+            {Math.round(charge * 100)}%
+          </label>
+          <label className="lab-line">
+            <input type="checkbox" checked={reduced} onChange={(e) => setReduced(e.target.checked)} />
+            减弱闪烁并关闭震动
+          </label>
+          <button className="fire" disabled={wall === "black"} onClick={() => view.current?.player.cast()}>
+            ϟ　释放闪电
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
