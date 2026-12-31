@@ -77,6 +77,19 @@ function Editor({ id }: { id: ipc.SoulId }) {
             fail("");
           }}
         />
+        <div className="actions">
+          <button className="primary" disabled={disabled || !dirty} onClick={() => save(false)}>
+            {busy ? "正在校验…" : "保存并热重载"}
+          </button>
+          <Confirm
+            label="恢复默认"
+            title={"恢复" + petLabels[id] + "的默认人格？"}
+            disabled={disabled || !soul}
+            confirm={() => save(true)}
+          >
+            <p>将覆盖当前文件和未保存的草稿。</p>
+          </Confirm>
+        </div>
         <Disclosure title="校验与元数据详情">
           <div>
             <label>
@@ -106,19 +119,6 @@ function Editor({ id }: { id: ipc.SoulId }) {
             <p>保存时由桌面端校验 YAML 和正文，失败会保留上一份有效人格。</p>
           </div>
         </Disclosure>
-      </div>
-      <div className="actions">
-        <button className="primary" disabled={disabled || !dirty} onClick={() => save(false)}>
-          {busy ? "正在校验…" : "保存并热重载"}
-        </button>
-        <Confirm
-          label="恢复默认"
-          title={"恢复" + petLabels[id] + "的默认人格？"}
-          disabled={disabled || !soul}
-          confirm={() => save(true)}
-        >
-          <p>将覆盖当前文件和未保存的草稿。</p>
-        </Confirm>
       </div>
     </>
   );

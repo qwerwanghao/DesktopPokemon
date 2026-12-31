@@ -79,12 +79,13 @@ it.skipIf(!existsSync(chrome))(
         await delay(320);
         expect(errors, name).toEqual([]);
         const cls = await evaluate("cls");
+        const shifts = await evaluate("shifts");
         if (output)
           await writeFile(
             join(output, name + ".json"),
             JSON.stringify({
               cls,
-              shifts: await evaluate("shifts"),
+              shifts,
               errors,
               losses: await evaluate("losses"),
               width: await evaluate("innerWidth"),
@@ -94,7 +95,7 @@ it.skipIf(!existsSync(chrome))(
               ),
             }),
           );
-        expect(cls, name).toBeLessThanOrEqual(0.01);
+        expect(cls, name + " " + JSON.stringify(shifts)).toBeLessThanOrEqual(0.01);
         expect(
           await evaluate("document.documentElement.scrollWidth-document.documentElement.clientWidth"),
           name,
@@ -274,7 +275,7 @@ it.skipIf(!existsSync(chrome))(
       await send("Animation.enable", {});
       await send("Animation.setPlaybackRate", { playbackRate: 0.1 });
       await click(".disclosure button");
-      await delay(300);
+      await delay(120);
       expect(
         await evaluate('document.querySelector(".collapse").getBoundingClientRect().height'),
       ).toBeGreaterThan(0);
@@ -305,6 +306,7 @@ it.skipIf(!existsSync(chrome))(
       await evaluate('document.querySelector("#provider .disclosure").scrollIntoView()');
       await shot("advanced");
       await go(4);
+      await until('document.body.innerText.includes("我喜欢喝温水")');
       await shot("memory");
       await click(".editor .disclosure > button");
       await delay(240);
