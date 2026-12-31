@@ -273,14 +273,11 @@ it.skipIf(!existsSync(chrome))(
       await until('losses>n&&!document.querySelector("canvas")');
       await shot("reminders");
       await send("Animation.enable", {});
-      await send("Animation.setPlaybackRate", { playbackRate: 0.1 });
+      await send("Animation.setPlaybackRate", { playbackRate: 0.25 });
       await click(".disclosure button");
-      await delay(120);
-      expect(
-        await evaluate('document.querySelector(".collapse").getBoundingClientRect().height'),
-      ).toBeGreaterThan(0);
+      await until('document.querySelector(".collapse").getBoundingClientRect().height > 0');
       await send("Animation.setPlaybackRate", { playbackRate: 1 });
-      await delay(300);
+      await until('document.querySelector(".collapse").getAnimations().length === 0');
       await click(".extra label.check input");
       await until(
         '!!document.querySelector("dialog[open]")&&!operations.includes("director_set_lock_opt_in")',
@@ -302,14 +299,18 @@ it.skipIf(!existsSync(chrome))(
       await until('operations.includes("tts_stop")');
       expect(await evaluate('!!document.querySelector("[role=alert]")')).toBe(false);
       await click("#provider .disclosure > button");
-      await delay(250);
+      await until(
+        '(()=>{const c=document.querySelector("#provider .collapse");return c.getAttribute("aria-hidden")==="false"&&c.getBoundingClientRect().height>0&&c.getAnimations().length===0})()',
+      );
       await evaluate('document.querySelector("#provider .disclosure").scrollIntoView()');
       await shot("advanced");
       await go(4);
       await until('document.body.innerText.includes("我喜欢喝温水")');
       await shot("memory");
       await click(".editor .disclosure > button");
-      await delay(240);
+      await until(
+        '(()=>{const c=document.querySelector(".editor .collapse");return c.getAttribute("aria-hidden")==="false"&&c.getBoundingClientRect().height>0&&c.getAnimations().length===0})()',
+      );
       await evaluate('document.querySelector(".editor .disclosure").scrollIntoView()');
       await shot("soul");
       await go(5);
