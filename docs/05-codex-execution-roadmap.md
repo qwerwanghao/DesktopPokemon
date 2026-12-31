@@ -167,6 +167,9 @@
 - **Windows 真机测试**：实测双宠无缝热切（含耿鬼吐槽皮卡丘历史记录）、全量技能穿透特效、按住热键说话转文字并执行提醒、全屏特效结束后 60s 内存回落至预算内。
 - **人工验收点**：耿鬼通过同 `M2` 标准的 6 维视觉验收；完整体验 Dashboard 全部 8 个页面无占位 UI。
 - **完成定义（DoD）**：所有 `[V1-Must]` 页面与功能真实接通后端，未启用的 `[V1-Optional]` 明确显示 `Disabled` / `Not Configured`。
+- **当前验收状态（2026-12-31）**：
+  - `M8-A`（耿鬼程序化 3D、双宠全量 6 大技能特效、Web Audio 合成音效、Rust 三宠种子与无损升级）已于 `2026-12-31` 通过六维人工视觉签核（`6/6 PASS`，见 [bench/m8-gengar-visual-report.md](../bench/m8-gengar-visual-report.md)）；双平台 CI `dev/m8a-gengar-vfx-audio-ci` Run `52901513760` 全绿（Windows 制品 `18304742270`）。
+  - 接下来按串行两阶段推进 `M8-B`：`M8-B1`（纯 Rust 工作区控制门面、薄 Tauri IPC、Spotlight 悬浮窗与 PTT/ASR/Windows 原生 TTS 接线）与 `M8-B2`（完整 8 页 Dashboard UI 与端到端烟测）。Windows 11 真机核显/内存/物理音频/60s 回落待实测补录。
 
 ---
 
