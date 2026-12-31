@@ -110,10 +110,10 @@ void main(){
   col*=.79+.21*smoothstep(.02,.62,y);
   if(part<.5&&rest.z>.28){
     vec2 q=vec2(rest.x,1.31-y)*338.;
-    if(q.y< -11. && abs(q.x)>21.){
-      q-=gaze*vec2(6.,4.);
+    if(q.y< -8. && abs(q.x)>18.){
+      q-=gaze*vec2(4.5,3.);
       // Do not sample the grin through a compressed eyelid.
-      q.y=min(-11.,(q.y+66.)/max(.105,1.-blink*.895)-66.);
+      q.y=min(-8.,(q.y+66.)/max(.105,1.-blink*.895)-66.);
     }
     vec2 local=q/vec2(512.,320.)+.5;
     if(max(abs(local.x-.5),abs(local.y-.5))<.49){

@@ -85,17 +85,17 @@ function torso() {
     p.setXYZ(i, point.x, point.y, point.z);
   }
   return skinPart(g, 0, (_, y, x, z) => {
-    if (y > 1.78 && abs(x) > 0.32)
-      return ["head", x > 0 ? "ear_L" : "ear_R", smooth(y + abs(x) * 0.44, 2.21, 2.76)];
+    if (y > 1.9 && abs(x) > 0.42)
+      return ["head", x > 0 ? "ear_L" : "ear_R", smooth(y + abs(x) * 0.46, 2.38, 2.86)];
     if (y < 0.72 && z < -0.63) {
       const links: Joint[] = ["pelvis", "tail_0", "tail_1", "tail_2", "tail_3"];
       const s = 4 * smooth(-z, 0.7, 1.32) * (1 - smooth(y, 0.42, 0.72));
       const i = Math.min(3, Math.floor(s));
       return [links[i], links[i + 1], s - i];
     }
-    if (y < 0.65) return ["pelvis", "spine", smooth(y, 0.34, 0.65)];
-    if (y < 0.98) return ["spine", "chest", smooth(y, 0.65, 0.98)];
-    return ["chest", "head", smooth(y, 0.98, 1.47)];
+    if (y < 0.5) return ["pelvis", "spine", smooth(y, 0.24, 0.5)];
+    if (y < 0.78) return ["spine", "chest", smooth(y, 0.5, 0.78)];
+    return ["chest"];
   });
 }
 
@@ -180,7 +180,9 @@ export function gengarGeometry() {
       );
     }
   }
-  return mergeGeometries(parts);
+  const merged = mergeGeometries(parts);
+  for (const part of parts) part.dispose();
+  return merged;
 }
 
 export function groundAura() {

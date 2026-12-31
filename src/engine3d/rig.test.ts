@@ -75,8 +75,17 @@ describe.each(pets)("procedural IPetRig %s", (pet) => {
       rig.setLookAtTarget(sign * 99, -sign * 20);
       rig.update(2, 0);
       const head = skeleton.getBoneByName("head")!;
-      expect(head.rotation.y).toBeCloseTo((sign * Math.PI) / 15);
-      expect(head.rotation.x).toBeCloseTo((-sign * Math.PI) / 15);
+      if (pet === "gengar") {
+        expect(head.rotation.x).toBe(0);
+        expect(head.rotation.y).toBe(0);
+        expect(head.rotation.z).toBe(0);
+        const world = new T.Euler().setFromQuaternion(head.getWorldQuaternion(new T.Quaternion()), "YXZ");
+        expect(world.y).toBeCloseTo((sign * Math.PI) / 15, 2);
+        expect(world.x).toBeCloseTo((-sign * Math.PI * 0.8) / 15, 2);
+      } else {
+        expect(head.rotation.y).toBeCloseTo((sign * Math.PI) / 15);
+        expect(head.rotation.x).toBeCloseTo((-sign * Math.PI) / 15);
+      }
     }
   });
   it("tracks six sockets across transforms and pose changes", () => {
@@ -228,6 +237,62 @@ describe("procedural motion", () => {
       }
     },
   );
+  it("keeps Gengar upper torso and face rigid without shear during petted, all actions, and extreme mouse look-at", () => {
+    const { rig, skeleton, mesh, geometry } = setup("gengar");
+    const { position, region } = geometry.attributes;
+    const candidates: number[] = [];
+    for (let i = 0; i < position.count; i++) {
+      const y = position.getY(i);
+      if (region.getX(i) === 0 && y >= 0.82 && y <= 1.86 && Math.abs(position.getX(i)) <= 0.88) {
+        candidates.push(i);
+      }
+    }
+    expect(candidates.length).toBeGreaterThan(12);
+    const step = Math.floor(candidates.length / 12);
+    const sample = Array.from({ length: 12 }, (_, k) => candidates[k * step]);
+    const read = () => sample.map((i) => mesh.getVertexPosition(i, new T.Vector3()));
+    rig.update(0, 0);
+    const rest = read();
+    const restDist: number[] = [];
+    for (let i = 0; i < rest.length; i++)
+      for (let j = i + 1; j < rest.length; j++) restDist.push(rest[i].distanceTo(rest[j]));
+    const check = (label: string) => {
+      const head = skeleton.getBoneByName("head")!;
+      expect(head.rotation.x, label + " head.rx").toBe(0);
+      expect(head.rotation.y, label + " head.ry").toBe(0);
+      expect(head.rotation.z, label + " head.rz").toBe(0);
+      const pts = read();
+      let idx = 0;
+      for (let i = 0; i < pts.length; i++)
+        for (let j = i + 1; j < pts.length; j++)
+          expect(Math.abs(pts[i].distanceTo(pts[j]) - restDist[idx++]), label).toBeLessThan(0.002);
+      const p = new T.Vector3();
+      let min = Infinity;
+      for (let v = 0; v < position.count; v++) min = Math.min(min, mesh.getVertexPosition(v, p).y);
+      expect(min, label + " minY").toBeGreaterThan(-1e-6);
+    };
+    rig.playAnimation("petted");
+    for (const t of [0.2, 0.45, 0.75, 1.1]) {
+      rig.update(0.25, t);
+      check("petted@" + t);
+    }
+    for (const action of actions) {
+      rig.playAnimation(action);
+      rig.update(0.45, 0.45);
+      check("action:" + action);
+    }
+    rig.playAnimation("idle");
+    for (const [x, y] of [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ]) {
+      rig.setLookAtTarget(x, y);
+      rig.update(2, 0);
+      check(`look@${x},${y}`);
+    }
+  });
   it("Gengar crest follows an impulse, then settles with the ear and tail springs", () => {
     const a = setup("gengar"),
       b = setup("gengar");
