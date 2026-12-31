@@ -639,7 +639,11 @@ pub(super) async fn director_behavior_event(
     window: WebviewWindow,
     event: Interaction,
 ) -> Result<Value> {
-    require(&window, STAGE)?;
+    if window.label() != STAGE && matches!(event, Interaction::SwitchPet(_)) {
+        require(&window, "main")?;
+    } else {
+        require(&window, STAGE)?;
+    }
     request(window.app_handle(), Control::Behavior(event)).await
 }
 #[tauri::command]

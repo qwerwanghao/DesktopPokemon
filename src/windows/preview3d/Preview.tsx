@@ -46,7 +46,7 @@ export function Preview() {
   const pet = pets.find((id) => id === new URLSearchParams(location.search).get("pet")) ?? "pikachu";
   return sheet ? <Sheets sheet={sheet} pet={pet} /> : <Lab initial={pet} />;
 }
-function Lab({ initial }: { initial: PetId }) {
+export function Lab({ initial, embedded = false }: { initial: PetId; embedded?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [pet, setPet] = useState<PetId>(initial);
   const [external, setExternal] = useState("");
@@ -237,21 +237,24 @@ function Lab({ initial }: { initial: PetId }) {
       orbit.dispose();
       player.dispose();
       renderer.dispose();
+      if (embedded) renderer.forceContextLoss();
       view.current = null;
     };
-  }, [initial]);
+  }, [initial, embedded]);
   const pass = stats.triangles >= (external ? 1 : 8000) && stats.triangles <= 50000 && stats.calls <= 12;
   const box = size
     ? Math.round(((size * dpi) / 100) * (pet === "pikachu" ? 1.38 : 1.47)) / devicePixelRatio
     : undefined;
   return (
     <div className="lab">
-      <header>
-        <img src={mark} alt="" width="38" height="38" />
-        <h1>3D 预览室</h1>
-        <span>QA LAB　/　M8-A</span>
-        <a href="?">返回诊断台 ↗</a>
-      </header>
+      {!embedded && (
+        <header>
+          <img src={mark} alt="" width="38" height="38" />
+          <h1>3D 预览室</h1>
+          <span>QA LAB　/　M8-A</span>
+          <a href="?">返回诊断台 ↗</a>
+        </header>
+      )}
       <div className="lab-work">
         <div className="lab-left">
           <div className={"studio " + wall}>
