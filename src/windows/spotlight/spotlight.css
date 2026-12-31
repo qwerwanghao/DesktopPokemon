@@ -1,104 +1,197 @@
-.spotlight {
-  width: min(600px, 100%);
-  margin: auto;
-  color: #183934;
-  background: #fcfffe;
-  border: 1px solid #a5c8bf;
-  border-radius: 18px;
-  overflow: auto;
-  max-height: 540px;
-  overflow-wrap: anywhere;
-  box-shadow: 0 8px 30px #11383120;
+@import "../shared/sunlit.css";
+html:has(.spotlight) {
+  overflow: hidden;
 }
-.spot-bar,
-.spot-actions {
+.spotlight {
+  margin: auto;
+  width: min(100%, 600px);
+  min-height: 72px;
+  max-height: 540px;
+  padding: 12px;
+  background: var(--surface);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+}
+.spotlight :is(.spot-bar, .spot-actions, .suggestions, .recording, .reply, .audio-bars) {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.spot-bar {
-  height: 70px;
-  padding: 0 14px;
+.spotlight .spot-bar {
+  flex: none;
+  border-radius: 999px;
+  padding: 4px 5px 4px 14px;
+  background: var(--subtle);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
-.spot-bar input {
+.spotlight .spot-bar:has(input:focus-visible) {
+  outline: 2px solid var(--quiet);
+}
+.spotlight .spot-bar input {
   flex: 1;
-  min-width: 0;
-  padding: 6px;
-  font-size: 16px;
+  margin: 0;
+  outline: none;
+  border: none;
   background: transparent;
-  border: 0;
-  outline: 0;
-  color: inherit;
+  font-size: 16px;
 }
-.spot-bar:focus-within .spot-mark {
-  color: #007969;
+.spotlight .pet-crest {
+  color: var(--quiet);
+  transition-property: color;
+  transition-duration: 210ms;
+  transition-timing-function: var(--ease);
 }
-.spot-mark {
-  font-size: 24px;
-  color: #86aaa4;
+.spotlight .spot-bar:has(input:focus) .pet-crest {
+  color: var(--crest);
 }
-.spot-mic {
+.spotlight .spot-mic {
   touch-action: none;
   user-select: none;
+  padding: 0;
+  width: 40px;
+  background: transparent;
 }
-.spot-send,
-.spot-actions button:first-child {
-  background: #086c5e;
+.spotlight .spot-send,
+.spotlight .spot-send:disabled {
+  border-radius: 999px;
+  background: var(--primary);
   color: white;
-  border-color: transparent;
+  padding-inline: 18px;
 }
-.spotlight .spot-send:enabled:hover,
-.spot-actions button:first-child:hover {
-  background: #075447;
+.spotlight .spot-send:disabled {
+  color: var(--ground);
 }
-.spot-card,
-.spot-line {
-  padding: 14px 20px;
-  border-top: 1px solid #dceae6;
-}
-.spot-card p {
-  white-space: pre-wrap;
-  margin: 10px 0;
-}
-.spot-card pre {
-  background: #eef5f2;
-  max-height: 200px;
-  overflow: auto;
-  white-space: pre-wrap;
-  padding: 12px;
-  border-radius: 8px;
-}
-.spot-card code {
-  background: #daf4e8;
-  color: #075947;
-  border-radius: 5px;
-  padding: 3px 7px;
-}
-.spot-card small {
-  color: #526860;
-}
-.spot-actions {
+.spotlight .suggestions {
   flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
 }
-.spot-actions button:last-child {
+.spotlight .suggestions button {
+  background: white;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--quiet) 24%, white);
+  border-radius: 999px;
+  font-weight: 500;
+  font-size: 14px;
+  padding-inline: 12px;
+}
+.spotlight .conversation {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.spotlight .conversation:not(:empty) {
+  padding: 4px;
+  margin-bottom: 12px;
+}
+.spotlight .conversation > * + * {
+  margin-top: 14px;
+}
+.spotlight .reply {
+  align-items: flex-start;
+}
+.spotlight .reply > div {
+  flex: 1;
+}
+.spotlight .bubble {
+  padding: 10px 14px;
+  background: var(--habitat);
+  border-radius: 12px;
+  white-space: pre-wrap;
+  width: fit-content;
+  max-width: 92%;
+  animation: bubble 200ms var(--ease);
+}
+.spotlight .user {
+  background: var(--primary);
+  color: white;
   margin-left: auto;
+  border-radius: 12px;
 }
-.spotlight .notice,
-.spotlight .approval strong {
-  color: #924109;
+@keyframes bubble {
+  from {
+    opacity: 0.55;
+    transform: translateY(5px);
+  }
 }
-.spotlight meter {
-  width: 100px;
+.spotlight .history-tools {
+  text-align: right;
 }
-@media (max-width: 430px) {
-  .spot-bar {
-    padding: 0 6px;
+.spotlight .spot-actions {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.spotlight :is(.history-tools, .reply) button,
+.spotlight summary {
+  min-height: 40px;
+  padding: 5px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--quiet);
+  font-weight: 500;
+}
+.spotlight details[open] {
+  flex-basis: 100%;
+}
+.spotlight pre {
+  white-space: pre-wrap;
+  font: inherit;
+  background: var(--subtle);
+  border-radius: 12px;
+  padding: 10px;
+  overflow: auto;
+}
+.spotlight .approval {
+  padding: 14px;
+  background: color-mix(in srgb, var(--warn) 4%, white);
+  border: 0;
+  border-radius: 12px;
+}
+.spotlight .approval p {
+  margin: 6px 0;
+  color: var(--ink);
+}
+.spotlight .approval .spot-actions {
+  margin-top: 6px;
+}
+.spotlight .approval button:not(.primary) {
+  background: white;
+}
+.spotlight .notice {
+  color: var(--accent-text);
+}
+.spotlight .recording {
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.spotlight .audio-bars {
+  gap: 3px;
+  flex: none;
+}
+.spotlight .audio-bars i {
+  width: 3px;
+  height: 24px;
+  background: var(--accent-text);
+  border-radius: 999px;
+  transition-property: transform;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease);
+}
+@media (max-width: 440px) {
+  .spotlight {
+    max-height: min(540px, 100dvh);
+  }
+  .spotlight .suggestions button {
+    padding-inline: 9px;
+    font-size: 12px;
+  }
+  .spotlight .spot-bar {
     gap: 3px;
+    padding-left: 10px;
   }
-  .spot-bar button {
-    padding: 8px;
-  }
-  .spot-mark {
-    display: none;
+  .spotlight .spot-send,
+  .spotlight .spot-send:disabled {
+    padding-inline: 12px;
   }
 }

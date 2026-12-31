@@ -42,48 +42,51 @@ async function render(page: number, preview = false, visible = true) {
   return (await new Response(stream).text()).replaceAll("<!-- -->", "");
 }
 
-it.each([true, false])("renders all eight pages with preview=%s and isolates lazy QA", async (preview) => {
-  const markers = [
-    "输入静默无法证明离席",
+it.each([true, false])("isolates everyday screens and developer tools (preview=%s)", async (preview) => {
+  expect(pages.map(([label]) => label)).toEqual(["伙伴", "提醒", "AI 与语音", "记忆与性格", "设置"]);
+  for (const [i, marker] of [
+    "键鼠静默不等于已休息",
+    "高级干预选项",
     "Whisper HTTP",
-    "soul_sha256",
-    "FTS5",
-    "L1-OptIn",
-    "MCP 服务器",
-    "data-embedded",
-    "Win32 原生探针",
-  ];
-  expect(pages).toHaveLength(8);
-  for (const [index, marker] of markers.entries()) {
-    const html = await render(index, preview);
-    expect(html).toContain(preview ? "浏览器预览模式" : "Linux Mock");
+    "伙伴性格",
+    "备份与数据迁移",
+  ].entries()) {
+    const html = await render(i, preview);
+    expect(html).toContain(preview ? "预览模式" : "已连接");
     expect(html).toContain(marker);
-    expect(html.includes("<canvas")).toBe(index === 6);
-    if (preview) expect(html).toMatch(/class="urgent" disabled=""/);
+    expect(html).not.toMatch(
+      /只读 SQL 沙箱|彻底清除本机数据|data-embedded|MCP 服务器|auth_mode|billing_source|tos_compliance_note|has_secret/,
+    );
+    expect(html.includes("<canvas")).toBe(i === 0);
+    if (i === 0) {
+      expect(html).toContain("brand-mark");
+      expect(html).toContain("nav-ball");
+      expect(html).not.toMatch(/AI 助手|快捷对话/);
+      expect(html.includes("确认已完成")).toBe(!preview);
+      for (const max of [100, 1000]) expect(html).toContain('aria-valuemax="' + max + '"');
+    }
+    if (i === 4) {
+      expect(html).toContain("AI 助手");
+      expect(html).toContain("快捷对话");
+    }
   }
-  expect(await render(6, preview, false)).not.toContain("<canvas");
+  expect(await render(0, preview, false)).not.toContain("<canvas");
 });
-
-it("advertises only write-only credentials and explicit disabled features", async () => {
-  const models = await render(1);
-  expect(models).toContain("allow_paid_fallback · false");
+it("keeps keys write-only, optional features honest and lock consent separate", async () => {
+  const models = await render(2);
+  expect(models).toContain("付费回退已关闭");
   expect(models).not.toMatch(/name="allow_paid_fallback"[^>]*checked/);
-  expect(models).toContain("cloud_tts · NotConfigured");
-  expect(models).toContain("local_whisper_cpp · Disabled");
+  expect(models).toContain("云端朗读 · 未配置");
+  expect(models).toContain("本地离线识别 · 未启用");
   expect(models).toContain("接近上限");
-  expect(await render(4)).toContain("干预剧本拖拽编辑器 · Disabled");
-  const trust = await render(5);
-  expect(trust).toContain("远程技能仓库导入 · Disabled");
-  for (const html of [models, trust]) {
-    expect(html).toContain("has_secret · true");
-    expect(html).toContain('type="password"');
-    expect(html).not.toMatch(/<input[^>]*type="password"[^>]*value=/);
-  }
-  expect(await render(7)).toMatch(/disabled="">永久清除并退出/);
-  expect(await render(4)).toContain('aria-label="锁屏独立授权"');
+  expect(models).toContain("已暂存于内存");
+  expect(models).toContain('type="password"');
+  expect(models).not.toMatch(/<input[^>]*type="password"[^>]*value=/);
+  const reminders = await render(1);
+  expect(reminders).toContain("干预剧本拖拽编辑器 · 已停用");
+  expect(reminders).toContain('aria-label="锁屏独立授权"');
   expect(() => required(null)).toThrow("未连接");
 });
-
 it("keeps zero budgets distinct from unlimited and accepts fractional USD", () => {
   const f = new FormData();
   f.set("daily_tokens", "0");

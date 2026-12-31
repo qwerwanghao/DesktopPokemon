@@ -115,7 +115,7 @@ function Skills() {
           />
         </div>
       </div>
-      <Tag>[V1-Optional] 远程技能仓库导入 · Disabled</Tag>
+      <Tag>[V1-Optional] 远程技能仓库 · 已停用</Tag>
       {error && <p role="alert">{error}</p>}
       {data?.length === 0 && <p>未发现本地技能。</p>}
       {data?.map((s) => (
@@ -271,7 +271,7 @@ function ServerEditor({ item, select }: { item?: Server; select: (id: string) =>
           {s.auth ? (
             <Secret target={{ server: s.id }} has={item.has_secret} />
           ) : (
-            <Tag>has_secret · {String(item.has_secret)}</Tag>
+            <Tag>{item.has_secret ? "已有凭据" : "未配置密钥"}</Tag>
           )}
           <Review server={s} />
         </>

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { petLabels } from "../../engine3d/types";
 import * as ipc from "../../ipc";
 import { failure, required, useAction, useDashboard, useRead } from "./session";
-import { Confirm, Tag } from "./shared";
+import { Confirm, Tag, Disclosure, Segments } from "./shared";
 
 const metadata = [
   "pet_id",
@@ -31,6 +31,8 @@ function Editor({ id }: { id: ipc.SoulId }) {
   const soul = resource.data;
   const text = draft ?? soul?.markdown ?? "";
   const dirty = draft !== undefined && draft !== soul?.markdown;
+  // Preserve the exact header (including CRLF and BOM) while editing the prose.
+  const header = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(text)?.[0] ?? "";
   const meta = dirty ? preview(text) : soul?.metadata;
   function save(restore: boolean) {
     void run(async () => {
@@ -46,11 +48,19 @@ function Editor({ id }: { id: ipc.SoulId }) {
     });
   }
   return (
-    <section>
+    <>
       <div className="spread">
-        <h2>Markdown</h2>
+        <strong>Markdown</strong>
         <Tag tone={error || soul?.valid === false ? "bad" : dirty ? "warn" : soul ? "good" : ""}>
-          {error ? "保存失败" : dirty ? "草稿待校验" : soul ? "valid · " + String(soul.valid) : "未读取"}
+          {error
+            ? "保存失败"
+            : dirty
+              ? "草稿待校验"
+              : soul
+                ? soul.valid
+                  ? "校验通过"
+                  : "校验未通过"
+                : "未读取"}
         </Tag>
       </div>
       {(error || resource.error || soul?.error) && (
@@ -60,27 +70,42 @@ function Editor({ id }: { id: ipc.SoulId }) {
         <textarea
           aria-label="soul.md Markdown"
           spellCheck={false}
-          value={text}
+          value={text.slice(header.length)}
           disabled={disabled || !soul}
           onChange={(e) => {
-            setDraft(e.target.value);
+            setDraft(header + e.target.value);
             fail("");
           }}
         />
-        <div>
-          <h3>{dirty ? "草稿字段预览" : "当前生效的元数据"}</h3>
-          <dl className="facts">
-            {metadata.map((k) => (
-              <div key={k}>
-                <dt>{k}</dt>
-                <dd>{meta?.[k] ?? "—"}</dd>
-              </div>
-            ))}
-          </dl>
-          <h3>生效版本 · soul_sha256</h3>
-          <code>{soul?.soul_sha256 ?? "—"}</code>
-          <p>保存时由桌面端校验 YAML 和正文，失败会保留上一份有效人格。</p>
-        </div>
+        <Disclosure title="校验与元数据详情">
+          <div>
+            <label>
+              完整文件（含 YAML）
+              <textarea
+                aria-label="完整性格文件"
+                value={text}
+                disabled={disabled || !soul}
+                spellCheck={false}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  fail("");
+                }}
+              />
+            </label>
+            <h3>{dirty ? "草稿字段预览" : "当前生效的元数据"}</h3>
+            <dl className="facts">
+              {metadata.map((k) => (
+                <div key={k}>
+                  <dt>{k}</dt>
+                  <dd>{meta?.[k] ?? "—"}</dd>
+                </div>
+              ))}
+            </dl>
+            <h3>生效版本 · soul_sha256</h3>
+            <code>{soul?.soul_sha256 ?? "—"}</code>
+            <p>保存时由桌面端校验 YAML 和正文，失败会保留上一份有效人格。</p>
+          </div>
+        </Disclosure>
       </div>
       <div className="actions">
         <button className="primary" disabled={disabled || !dirty} onClick={() => save(false)}>
@@ -95,23 +120,25 @@ function Editor({ id }: { id: ipc.SoulId }) {
           <p>将覆盖当前文件和未保存的草稿。</p>
         </Confirm>
       </div>
-    </section>
+    </>
   );
 }
 export function SoulEditor() {
   const { director } = useDashboard();
   const [id, select] = useState<ipc.SoulId>(director?.pet_id === "gengar" ? "gengar" : "pikachu");
   return (
-    <div className="stack">
-      <div className="actions">
-        {(["pikachu", "gengar"] as const).map((k) => (
-          <button key={k} aria-pressed={id === k} onClick={() => select(k)}>
-            {petLabels[k]}
-          </button>
-        ))}
-        <small>枫糖（maple）仅使用程序化角色，没有 soul.md。</small>
+    <section>
+      <div className="spread">
+        <h2>伙伴性格</h2>
+        <Segments
+          names={["皮卡丘", "耿鬼"]}
+          current={id === "pikachu" ? 0 : 1}
+          label="编辑伙伴"
+          select={(i) => select(i ? "gengar" : "pikachu")}
+        />
       </div>
+      <p>枫糖没有独立的性格文件（soul.md）。</p>
       <Editor key={id} id={id} />
-    </div>
+    </section>
   );
 }

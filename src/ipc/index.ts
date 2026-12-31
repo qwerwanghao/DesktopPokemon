@@ -325,6 +325,7 @@ export interface VoiceSettings {
 }
 export type Availability = "NotConfigured" | "Ready" | "Disabled";
 export interface VoiceStatus {
+  active_pet_id?: PetId;
   asr: Availability;
   remote: boolean;
   tts: Availability;

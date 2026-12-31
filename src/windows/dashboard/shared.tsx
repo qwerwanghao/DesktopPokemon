@@ -1,3 +1,6 @@
+import { Collapse } from "../shared/Collapse";
+import { Icon } from "../shared/icons";
+import { verification } from "../shared/labels";
 import { useRef, useState, type ReactNode, type InputHTMLAttributes } from "react";
 import * as ipc from "../../ipc";
 import { required, useAction, useDashboard } from "./session";
@@ -18,7 +21,7 @@ export function Check({
 }) {
   return (
     <label className="check">
-      <input type="checkbox" name={name} defaultChecked={value} disabled={disabled} />
+      <input type="checkbox" role="switch" name={name} defaultChecked={value} disabled={disabled} />
       {label}
     </label>
   );
@@ -137,9 +140,11 @@ export function Secret({ target, has }: { target: ipc.SecretTarget; has: boolean
         submit(false);
       }}
     >
-      <Tag tone={has ? "good" : ""}>has_secret · {String(has)}</Tag>
+      <Tag tone={has ? "good" : ""}>
+        {has ? (platform === "linux_mock" ? "已暂存于内存" : "已安全加密保存") : "未配置密钥"}
+      </Tag>
       <label>
-        {platform === "linux_mock" ? "仅内存" : "DPAPI"} · 只写凭据
+        密钥（仅写入）
         <input
           ref={input}
           type="password"
@@ -194,14 +199,15 @@ export function ImportFile({ label, load }: { label: string; load: (text: string
   );
 }
 
-export function Emergency() {
+export function Emergency({ compact = false }: { compact?: boolean }) {
   const { run, disabled } = useAction();
   const { announce } = useDashboard();
   return (
     <button
-      className="urgent"
+      className={compact ? "stop-icon" : "danger"}
+      aria-label="紧急恢复"
       disabled={disabled}
-      title="Ctrl+Alt+Shift+Esc"
+      title="紧急恢复 · Ctrl+Alt+Shift+Esc"
       onClick={() =>
         run(async () => {
           const r = required(await ipc.emergencyRecover());
@@ -211,7 +217,7 @@ export function Emergency() {
         })
       }
     >
-      紧急恢复 <kbd>Ctrl+Alt+Shift+Esc</kbd>
+      {compact ? <Icon name="shield" /> : "立即恢复"}
     </button>
   );
 }
@@ -239,12 +245,10 @@ export function Reminder() {
   if (!active) return null;
   return (
     <div className="actions banner">
-      <strong>
-        {active.title} · R{active.rung}
-      </strong>
+      <strong>{active.title}</strong>
       {active.verification_class === "system_inferred"
         ? "系统推测已休息，待你确认"
-        : active.verification_class}
+        : active.verification_class && verification[active.verification_class]}
       <button
         disabled={disabled}
         className="primary"
@@ -308,6 +312,61 @@ export function StageControls({ full = false }: { full?: boolean }) {
           {control("close_overlay", "关闭覆盖层", !status?.overlay)}
         </>
       )}
+    </div>
+  );
+}
+
+export function Disclosure({
+  title,
+  children,
+  initial = false,
+}: {
+  title: string;
+  initial?: boolean;
+  children: ReactNode;
+}) {
+  const [open, set] = useState(initial);
+  return (
+    <div className="disclosure" onInvalidCapture={() => set(true)}>
+      <button type="button" aria-expanded={open} onClick={() => set(!open)}>
+        {title}
+        <Icon name="down" size={18} />
+      </button>
+      <Collapse open={open}>
+        <div className="extra">{children}</div>
+      </Collapse>
+    </div>
+  );
+}
+export function Segments({
+  names,
+  current,
+  select,
+  disabled,
+  label,
+}: {
+  names: string[];
+  current: number;
+  select: (i: number) => void;
+  disabled?: boolean;
+  label: string;
+}) {
+  return (
+    <div role="group" aria-label={label} className="segments">
+      {current >= 0 && (
+        <i style={{ width: 100 / names.length + "%", transform: "translateX(" + current * 100 + "%)" }} />
+      )}
+      {names.map((name, i) => (
+        <button
+          type="button"
+          key={name}
+          aria-pressed={current === i}
+          disabled={disabled}
+          onClick={() => select(i)}
+        >
+          {name}
+        </button>
+      ))}
     </div>
   );
 }

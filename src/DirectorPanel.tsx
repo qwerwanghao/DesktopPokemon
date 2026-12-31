@@ -1,9 +1,8 @@
-import { useState } from "react";
-import { pets, petLabels } from "./engine3d/types";
-import * as ipc from "./ipc";
-import { failure } from "./windows/dashboard/session";
-import { Gauge } from "./windows/dashboard/Budget";
-
+import type { ReactNode } from "react";
+import { petLabels, type PetId } from "./engine3d/types";
+import { Icon } from "./windows/shared/icons";
+import { Tag } from "./windows/dashboard/shared";
+import type * as ipc from "./ipc";
 export const modes: [ipc.Preset, string][] = [
   ["gentle", "温柔"],
   ["standard", "标准"],
@@ -23,7 +22,7 @@ export const presence = {
   Away: "推测离席",
   Locked: "已锁屏",
   Suspended: "已挂起",
-  Unknown: "未知 · Unknown",
+  Unknown: "未知",
 };
 const emotions = {
   happy: "开心",
@@ -36,52 +35,55 @@ const emotions = {
   annoyed: "烦躁",
   proud: "得意",
 };
+function Metric({ label, value, max }: { label: string; value?: number; max: number }) {
+  return (
+    <div className="meter">
+      <div className="spread">
+        <span className="actions">
+          <Icon name={max === 100 ? "bolt" : "heart"} size={18} />
+          {label}
+        </span>
+        <span>
+          <strong>{value ?? "—"}</strong> / {max}
+        </span>
+      </div>
+      <div role="meter" aria-label={label} aria-valuemin={0} aria-valuenow={value} aria-valuemax={max}>
+        <i style={{ transform: "scaleX(" + Math.min(1, Math.max(0, (value ?? 0) / max)) + ")" }} />
+      </div>
+    </div>
+  );
+}
 
 export function DirectorPanel({
   state: s,
-  connected,
+  pet,
+  children,
 }: {
   state: ipc.DirectorSnapshot | null;
-  connected: boolean;
+  pet: PetId;
+  children: ReactNode;
 }) {
-  const [error, fail] = useState("");
-  const [switching, setSwitching] = useState(false);
-  const b = s?.behavior;
   return (
     <section className="companion">
-      <div className="spread">
-        <h2>桌面伙伴</h2>
-        {connected && s && <a href={"?window=preview3d&pet=" + s.pet_id}>独立预览 · {petLabels[s.pet_id]}</a>}
+      <div className="actions">
+        <h1>{petLabels[pet]}</h1>
+        <Tag>{s ? emotions[s.behavior.primary_emotion] : "心情未知"}</Tag>
       </div>
-      <div className="actions" role="group" aria-label="切换桌面宠物">
-        {pets.map((id) => (
-          <button
-            key={id}
-            disabled={!connected || !s || switching}
-            aria-pressed={id === s?.pet_id}
-            onClick={async () => {
-              fail("");
-              setSwitching(true);
-              try {
-                await ipc.behaviorEvent({ switch_pet: id });
-              } catch (e) {
-                fail(failure(e));
-              } finally {
-                setSwitching(false);
-              }
-            }}
-          >
-            {petLabels[id]}
-          </button>
-        ))}
+      <div>
+        <div className="spread">
+          <strong>
+            {s ? presence[s.presence] : "在席未知"}{" "}
+            <small>置信度 {s ? Math.round(s.confidence * 100) + "%" : "—"}</small>
+          </strong>
+          <span>
+            累计久坐 <strong>{s ? Math.floor(s.sitting_ms / 60000) + " 分钟" : "—"}</strong>
+          </span>
+        </div>
+        <small>键鼠静默不等于已休息</small>
       </div>
-      <div className="spread">
-        {s ? petLabels[s.pet_id] + "的心情" : "心情"}
-        <strong>{b ? emotions[b.primary_emotion] : "—"}</strong>
-      </div>
-      <Gauge label="精力" value={b?.energy} max={100} />
-      <Gauge label="亲密度" value={b?.bond_score} max={1000} />
-      {error && <p role="alert">{error}</p>}
+      <Metric label="精力" max={100} value={s?.behavior.energy} />
+      <Metric label="亲密度" max={1000} value={s?.behavior.bond_score} />
+      {children}
     </section>
   );
 }

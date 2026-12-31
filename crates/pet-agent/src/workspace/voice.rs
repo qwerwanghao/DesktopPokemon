@@ -73,6 +73,7 @@ impl Workspace {
         let v = self.current().voice;
         let asr = self.asr(&v);
         Ok(json!({"asr":if asr.is_ok(){"Ready"}else{"NotConfigured"},
+          "active_pet_id": self.db.active_pet().map(|p| p.pet_id).unwrap_or_else(|_| "pikachu".into()),
           "remote":asr.as_ref().is_ok_and(|a|!a.descriptor().is_local),
           "tts":if !v.tts_enabled{"Disabled".into()}else{format!("{:?}",self.native.availability())},
           "cloud_tts":"NotConfigured","local_whisper_cpp":"Disabled"}))
