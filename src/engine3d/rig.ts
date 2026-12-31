@@ -224,7 +224,7 @@ function springs(b: Record<Joint, T.Bone>, ghost: boolean) {
           ear = i < 2;
         // Opposite signs fan the ears out on landing. Tail links trail at lower frequencies.
         const drive = ear
-          ? (i === 0 ? head : -head) + 0.31 * b.head.rotation.z
+          ? (i === 0 ? head : -head) + 0.31 * (b.head.rotation.z + (ghost ? b.chest.rotation.z : 0))
           : hip + 0.37 * b.pelvis.position.x;
         if (dt > 0) {
           const velocity = clamp((drive - s.last) / dt, -2, 2);
@@ -238,7 +238,7 @@ function springs(b: Record<Joint, T.Bone>, ghost: boolean) {
             h = span / steps;
           for (let j = 0; j < steps; j++) {
             s.speed += h * (force - freq * freq * s.offset - 1.02 * freq * s.speed);
-            const limit = ear ? 0.15 : 0.045;
+            const limit = ear ? (ghost ? 0.075 : 0.15) : 0.045;
             s.offset = clamp(s.offset + h * s.speed, -limit, limit);
           }
         }
@@ -254,6 +254,40 @@ function springs(b: Record<Joint, T.Bone>, ghost: boolean) {
 
 function ghostPose(b: Record<Joint, T.Bone>, action: PetAnimationState, t: number) {
   if (action === "idle") b.root.position.y = 0.014 * (1 + sin(t * 2.35));
+  const hx = b.head.rotation.x,
+    hy = b.head.rotation.y,
+    hz = b.head.rotation.z;
+  // Gengar is a neckless egg torso: route head motion into spine + chest so
+  // the face and shoulders always move as one solid volume.
+  b.head.rotation.set(0, 0, 0);
+  if (action === "petted") {
+    b.spine.rotation.x += hx * 0.25;
+    b.chest.rotation.x += hx * 0.35;
+    b.spine.rotation.y += hy * 0.22;
+    b.chest.rotation.y += hy * 0.28;
+    b.spine.rotation.z += hz * 0.22;
+    b.chest.rotation.z += hz * 0.28;
+    b.arm_L.rotation.z += 0.12 * sin(4.42 * t);
+    b.arm_R.rotation.z += 0.12 * sin(4.42 * t);
+  } else if (action === "cast_secondary") {
+    const yaw = b.chest.rotation.y;
+    b.spine.rotation.y += yaw * 0.35;
+    b.chest.rotation.y = yaw * 0.48;
+  } else if (action === "sleep") {
+    b.spine.rotation.x *= 0.82;
+    b.chest.rotation.x *= 0.68;
+    b.spine.position.y -= 0.09;
+    b.chest.rotation.z += 0.03;
+  } else {
+    b.spine.rotation.x += hx * 0.25;
+    b.chest.rotation.x += hx * 0.35;
+    b.spine.rotation.y += hy * 0.28;
+    b.chest.rotation.y += hy * 0.34;
+    b.spine.rotation.z += hz * 0.24;
+    b.chest.rotation.z += hz * 0.3;
+  }
+  b.ear_L.rotation.z *= 0.34;
+  b.ear_R.rotation.z *= 0.34;
   for (const s of [-1, 1]) {
     const arm = s > 0 ? b.arm_L : b.arm_R;
     arm.rotation.z *= 0.61;
@@ -266,11 +300,6 @@ function ghostPose(b: Record<Joint, T.Bone>, action: PetAnimationState, t: numbe
     if (action === "cast_primary") arm.rotation.y -= s * 0.63;
   }
   b.tail_0.rotation.y *= 2.3;
-  if (action === "sleep") {
-    b.chest.rotation.x *= 0.48;
-    b.head.rotation.x = -0.27;
-    b.spine.position.y -= 0.075;
-  }
 }
 
 export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas(petId)): IPetRig {
@@ -373,8 +402,17 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
         aura.material.uniforms.power.value = 0.87 + 0.08 * sin(3 * t) + flicker + 0.4 * uniforms.charge.value;
       }
       const gaze = uniforms.gaze.value.lerp(aim, 1 - Math.exp(-dt * 9));
-      bones.head.rotation.y += (gaze.x * PI) / 15;
-      bones.head.rotation.x += (gaze.y * PI) / 15;
+      if (ghost) {
+        const yaw = (gaze.x * PI) / 15;
+        const pitch = (gaze.y * PI) / 15;
+        bones.spine.rotation.y += yaw * 0.42;
+        bones.chest.rotation.y += yaw * 0.58;
+        bones.spine.rotation.x += pitch * 0.35;
+        bones.chest.rotation.x += pitch * 0.45;
+      } else {
+        bones.head.rotation.y += (gaze.x * PI) / 15;
+        bones.head.rotation.x += (gaze.y * PI) / 15;
+      }
       blend = Math.min(1, blend + dt / duration);
       if (blend < 1) {
         const weight = 1 - T.MathUtils.smoothstep(blend, 0, 1);
