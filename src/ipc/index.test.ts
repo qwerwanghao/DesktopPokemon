@@ -76,7 +76,7 @@ it("preserves director IPC names, per-run identifiers, and typed host edits", as
   await ipc.skipReminder("run");
   await ipc.overlayReady("run");
   await ipc.emergencyRecover();
-  await ipc.behaviorEvent({ switch_pet: "maple" });
+  for (const id of ["pikachu", "gengar", "maple"] as const) await ipc.behaviorEvent({ switch_pet: id });
   await ipc.listRules();
   await ipc.saveRule(edit);
   await ipc.deleteRule("rule");
@@ -88,7 +88,10 @@ it("preserves director IPC names, per-run identifiers, and typed host edits", as
     ["director_skip_reminder", { runId: "run" }],
     ["director_overlay_ready", { runId: "run" }],
     ["director_emergency_recover", {}],
-    ["director_behavior_event", { event: { switch_pet: "maple" } }],
+    ...["pikachu", "gengar", "maple"].map((switch_pet) => [
+      "director_behavior_event",
+      { event: { switch_pet } },
+    ]),
     ["director_list_rules", {}],
     ["director_save_rule", { edit }],
     ["director_delete_rule", { id: "rule" }],

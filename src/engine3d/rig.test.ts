@@ -139,7 +139,7 @@ describe.each(pets)("procedural IPetRig %s", (pet) => {
         calls += Math.max(1, o.geometry.groups.length);
       }
     });
-    expect(tris).toBe(2 * base);
+    expect(tris).toBe(2 * base + (pet === "gengar" ? 2 : 0));
     expect(tris).toBeLessThanOrEqual(50000);
     expect(calls).toBeLessThanOrEqual(12);
   });
@@ -148,12 +148,13 @@ describe.each(pets)("procedural IPetRig %s", (pet) => {
     const bolt = new Thunderbolt();
     skeleton.computeBoneTexture();
     const materials = rig.root.children.filter((o) => o instanceof T.Mesh).map((o) => o.material);
-    expect(materials).toHaveLength(2);
+    expect(materials).toHaveLength(pet === "gengar" ? 3 : 2);
     const counters = [
       geometry,
       atlas,
       skeleton.boneTexture!,
       ...materials,
+      ...(pet === "gengar" ? [(rig.root.getObjectByName("ground-aura") as T.Mesh).geometry] : []),
       bolt.mesh.geometry,
       bolt.mesh.material,
     ].map((r) => {
@@ -196,32 +197,59 @@ it("keeps a horizontal crown tangent and a graduated shoulder bind", () => {
   expect(weights.size).toBeGreaterThan(6);
 });
 
-describe("M2 motion", () => {
-  it("animates every clip without changing bone proportions", () => {
-    const { rig, skeleton, mesh, geometry } = setup("pikachu");
-    const point = new T.Vector3();
-    for (const action of actions) {
-      rig.playAnimation(action);
-      const poses = new Set<string>();
-      for (let i = 0; i < 80; i++) {
-        rig.update(0.025, i * 0.025);
-        expect(
-          skeleton.bones.every((b) => b.scale.y >= 0.96 && b.matrixWorld.elements.every(Number.isFinite)),
-        ).toBe(true);
-        if (i % 8 === 0) {
-          let min = Infinity;
-          for (let v = 0; v < geometry.attributes.position.count; v++)
-            min = Math.min(min, mesh.getVertexPosition(v, point).y);
-          expect(min, action + " " + i).toBeGreaterThan(-1e-6);
+describe("procedural motion", () => {
+  it.each(["pikachu", "gengar"] as const)(
+    "animates every %s clip without changing bone proportions",
+    (pet) => {
+      const { rig, skeleton, mesh, geometry } = setup(pet);
+      const point = new T.Vector3();
+      for (const action of actions) {
+        rig.playAnimation(action);
+        const poses = new Set<string>();
+        for (let i = 0; i < 80; i++) {
+          rig.update(0.025, i * 0.025);
+          expect(
+            skeleton.bones.every((b) => b.scale.y >= 0.96 && b.matrixWorld.elements.every(Number.isFinite)),
+          ).toBe(true);
+          if (i % 8 === 0) {
+            let min = Infinity;
+            for (let v = 0; v < geometry.attributes.position.count; v++)
+              min = Math.min(min, mesh.getVertexPosition(v, point).y);
+            expect(min, action + " " + i).toBeGreaterThan(-1e-6);
+          }
+          if (i >= 15)
+            poses.add(
+              ["head", "pelvis", "chest", "arm_R"]
+                .map((n) => skeleton.getBoneByName(n)!.matrixWorld.elements.map((v) => v.toFixed(4)))
+                .join(),
+            );
         }
-        if (i >= 15)
-          poses.add(
-            ["head", "pelvis", "chest", "arm_R"]
-              .map((n) => skeleton.getBoneByName(n)!.matrixWorld.elements.map((v) => v.toFixed(4)))
-              .join(),
-          );
+        expect(poses.size, action).toBeGreaterThan(45);
       }
-      expect(poses.size, action).toBeGreaterThan(45);
+    },
+  );
+  it("Gengar crest follows an impulse, then settles with the ear and tail springs", () => {
+    const a = setup("gengar"),
+      b = setup("gengar");
+    a.rig.playAnimation("bounce_happy");
+    for (let i = 0; i < 20; i++) for (const r of [a, b]) r.rig.update(0.015, i * 0.015);
+    a.rig.playAnimation("idle", 0.15);
+    const traces: number[][] = [[], [], []];
+    for (let i = 0; i < 160; i++) {
+      for (const r of [a, b]) r.rig.update(0.015, 1);
+      if (i < 11) continue;
+      const read = (r: typeof a) => [
+        r.material.uniforms.crest.value,
+        r.skeleton.getBoneByName("ear_L")!.rotation.z,
+        r.skeleton.getBoneByName("tail_2")!.rotation.x,
+      ];
+      const control = read(b);
+      read(a).forEach((n, j) => traces[j].push(n - control[j]));
+    }
+    for (const trace of traces) {
+      expect(Math.max(...trace)).toBeGreaterThan(0.0001);
+      expect(Math.min(...trace)).toBeLessThan(-0.0001);
+      expect(Math.abs(trace.at(-1)!)).toBeLessThan(0.0001);
     }
   });
   it.each(["walk", "angry"] as const)(

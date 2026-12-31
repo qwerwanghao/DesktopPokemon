@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { WebGLRenderer } from "three";
+import { Player, cameraForPet } from "../../engine3d/player";
+import { createRig } from "../../engine3d/rig";
+import { skills, lifetime, skillLabels, type Skill } from "../../engine3d/skills";
+import { readReduced } from "../reduced";
 import { isTauri } from "@tauri-apps/api/core";
 import { countdown, maskParams } from "./countdown";
 import { changeWindow, overlayReady, skipReminder } from "../../ipc";
@@ -11,8 +16,78 @@ function dismiss() {
   void changeWindow("close_overlay").catch(console.error);
 }
 
-export function Overlay({ mask }: { mask: boolean }) {
+function Effect({ skill, mask }: { skill: Skill; mask: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const el = canvas.current!;
+    const context = el.getContext("webgl2", { alpha: true, antialias: true });
+    if (!context) {
+      if (!mask) dismiss();
+      return;
+    }
+    const renderer = new WebGLRenderer({ canvas: el, context, alpha: true, antialias: true });
+    const camera = cameraForPet();
+    const player = new Player(createRig(skill === "shadow_ball" ? "gengar" : "pikachu"));
+    player.reduced = readReduced();
+    // The stage owns the pet. Only Quick Attack needs its mesh in this
+    // scene to project the dash and the four transparent echoes.
+    player.rig.root.visible = skill === "quick_attack";
+    function resize() {
+      renderer.setSize(innerWidth, innerHeight, false);
+      camera.aspect = innerWidth / innerHeight;
+      camera.position.z = skill === "quick_attack" ? 10 : 6.15;
+      camera.updateProjectionMatrix();
+    }
+    const move = (e: PointerEvent) =>
+      player.setPointer((2 * e.clientX) / innerWidth - 1, (2 * e.clientY) / innerHeight - 1, false);
+    resize();
+    const aim = (window as Window & { petAim?: [number, number] }).petAim;
+    if (aim) player.setPointer(2 * aim[0] - 1, 2 * aim[1] - 1, false);
+    player.cast(skill);
+    let frame = 0,
+      previous = performance.now(),
+      done = false;
+    function close() {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("pointermove", move);
+      player.dispose();
+      renderer.dispose();
+      el.hidden = true;
+      el.style.display = "none";
+    }
+    function end() {
+      close();
+      if (!mask) dismiss();
+    }
+    const timer = setTimeout(end, lifetime(skill) * 1000 + 250);
+    function draw(now: number) {
+      player.render(renderer, camera, Math.max(0, (now - previous) / 1000));
+      previous = now;
+      if (player.active) frame = requestAnimationFrame(draw);
+      else end();
+    }
+    window.addEventListener("resize", resize);
+    window.addEventListener("pointermove", move);
+    frame = requestAnimationFrame(draw);
+    return close;
+  }, [mask, skill]);
+  return (
+    <canvas
+      ref={canvas}
+      style={{ position: "fixed", inset: 0, pointerEvents: "none" }}
+      aria-label={skillLabels[skill]}
+      data-skill={skill}
+    />
+  );
+}
+
+export function Overlay({ mask }: { mask: boolean }) {
+  const skill =
+    skills.find((id) => id === new URLSearchParams(location.search).get("skill")) ?? "thunderbolt";
   const [params] = useState(() => maskParams(location.search));
   const [remaining, setRemaining] = useState(Math.ceil(params.duration / 1000));
   const skip = useRef<() => void>(() => {});
@@ -44,53 +119,10 @@ export function Overlay({ mask }: { mask: boolean }) {
         window.removeEventListener("keydown", key);
       };
     }
-    const node = canvas.current!;
-    const ctx = node.getContext("2d");
-    if (!ctx) {
-      dismiss();
-      return;
-    }
-    let frame = 0;
-    function resize() {
-      node.width = innerWidth * devicePixelRatio;
-      node.height = innerHeight * devicePixelRatio;
-      ctx!.scale(devicePixelRatio, devicePixelRatio);
-    }
-    resize();
-    window.addEventListener("resize", resize);
-    const start = performance.now();
-    const timer = setTimeout(dismiss, 4500);
-    const draw = (now: number) => {
-      const t = (now - start) / 1000;
-      ctx.clearRect(0, 0, innerWidth, innerHeight);
-      ctx.lineJoin = "round";
-      ctx.globalAlpha = Math.max(0, Math.min(t * 3, 1, (4.5 - t) * 2));
-      for (let j = 0; j < 4; j++) {
-        ctx.beginPath();
-        for (let i = 0; i <= 96; i++) {
-          const x = i / 96;
-          const wave = Math.sin(x * 7 + t * 2 + j) * 0.15 + Math.sin(x * 38 + t * 3 + j * 8) * 0.025;
-          const y = 0.5 + wave + Math.sin(i * 87 + j + t * 4) * 0.018;
-          ctx.lineTo(x * innerWidth, y * innerHeight);
-        }
-        ctx.strokeStyle = "#51c9ff40";
-        ctx.lineWidth = 10;
-        ctx.stroke();
-        ctx.strokeStyle = j % 2 ? "#bbfbff" : "#90a4ff";
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
-      frame = requestAnimationFrame(draw);
-    };
-    frame = requestAnimationFrame(draw);
-    return () => {
-      clearTimeout(timer);
-      cancelAnimationFrame(frame);
-      window.removeEventListener("resize", resize);
-    };
   }, [mask, params]);
   return mask ? (
     <div className="mask">
+      {skill === "hypnosis_night_shade" && <Effect skill={skill} mask />}
       <p>放松双眼，望向远处</p>
       <strong>{remaining}s</strong>
       <button autoFocus onClick={() => skip.current()}>
@@ -98,6 +130,6 @@ export function Overlay({ mask }: { mask: boolean }) {
       </button>
     </div>
   ) : (
-    <canvas ref={canvas} aria-label="电弧特效" />
+    <Effect skill={skill} mask={false} />
   );
 }

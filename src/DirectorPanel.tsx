@@ -82,6 +82,9 @@ export function DirectorPanel({
     <section className="director">
       <div className="row">
         <h2>M7 在席、提醒与干预控制</h2>
+        {connected && s && (
+          <a href={"?window=preview3d&pet=" + s.pet_id}>预览{petLabels[s.pet_id]}与技能</a>
+        )}
         <button
           disabled={!connected}
           className="emergency"

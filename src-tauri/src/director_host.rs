@@ -271,7 +271,7 @@ impl Actor<'_> {
         // Wait for the first presence sample so a fullscreen app never sees
         // the stage flash during startup.
         if !dnd && !self.manual_hidden && self.app.get_webview_window(STAGE).is_none() {
-            if let Err(e) = open_window(&self.app, Action::OpenStage, "", None).await {
+            if let Err(e) = open_window(&self.app, Action::OpenStage, "", None, None).await {
                 // Avoid repeatedly creating a broken webview every second.
                 self.manual_hidden = true;
                 return Err(e);
@@ -299,6 +299,8 @@ impl Actor<'_> {
             }
             let update = json!({
                 "pet_id": self.director.pet_id(),
+                "mode": self.director.policy().mode,
+                "skill": self.director.signature_skill(),
                 "directive": self.tick.as_ref().map(|t|&t.directive),
                 "active": self.director.active_summary(),
                 "actions": actions
@@ -320,9 +322,14 @@ impl Actor<'_> {
                         .ok_or_else(|| failure("missing run"))?
                         .id
                         .clone();
-                    if let Err(e) =
-                        open_window(&self.app, Action::RestMask, "", Some((&id, *duration_ms)))
-                            .await
+                    if let Err(e) = open_window(
+                        &self.app,
+                        Action::RestMask,
+                        "",
+                        Some((&id, *duration_ms)),
+                        Some(self.director.signature_skill()),
+                    )
+                    .await
                     {
                         let result = self.director.overlay_failed(&id, now()).await;
                         clear_intervention(&self.app)?;
@@ -332,7 +339,14 @@ impl Actor<'_> {
                     self.overlay_run = Some((id, Some(*duration_ms)));
                 }
                 DirectorAction::ClickThroughVfx => {
-                    open_window(&self.app, Action::Vfx, "", None).await?
+                    open_window(
+                        &self.app,
+                        Action::Vfx,
+                        "",
+                        None,
+                        Some(self.director.signature_skill()),
+                    )
+                    .await?
                 }
                 DirectorAction::ClearIntervention => {
                     self.overlay_run = None;
@@ -400,7 +414,7 @@ impl Actor<'_> {
                     return Err(failure("全屏或专注期间暂停显示"));
                 }
                 if matches!(action, OpenStage) || self.app.get_webview_window(STAGE).is_none() {
-                    open_window(&self.app, OpenStage, monitor, None).await?;
+                    open_window(&self.app, OpenStage, monitor, None, None).await?;
                 } else {
                     stage_visibility(&self.app, false)?;
                 }
@@ -432,7 +446,16 @@ impl Actor<'_> {
             Vfx | RestMask if self.auto_hidden_for_dnd => {
                 return Err(failure("全屏或专注期间暂停覆盖层"))
             }
-            _ => open_window(&self.app, action, monitor, None).await?,
+            _ => {
+                open_window(
+                    &self.app,
+                    action,
+                    monitor,
+                    None,
+                    Some(self.director.signature_skill()),
+                )
+                .await?
+            }
         }
         Ok(Value::Null)
     }

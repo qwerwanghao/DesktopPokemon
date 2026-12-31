@@ -62,7 +62,7 @@ type Weights = [Joint, Joint?, number?];
 export function skinPart(
   g: T.BufferGeometry,
   part: number,
-  weights: (t: number, y: number, x: number) => Weights,
+  weights: (t: number, y: number, x: number, z: number) => Weights,
 ) {
   const p = g.getAttribute("position"),
     uv = g.getAttribute("uv");
@@ -70,7 +70,7 @@ export function skinPart(
     w = [],
     regions = [];
   for (let i = 0; i < p.count; i++) {
-    const [a, b = a, mix = 0] = weights(uv.getY(i), p.getY(i), p.getX(i));
+    const [a, b = a, mix = 0] = weights(uv.getY(i), p.getY(i), p.getX(i), p.getZ(i));
     ids.push(names.indexOf(a), names.indexOf(b), 0, 0);
     w.push(1 - mix, mix, 0, 0);
     regions.push(part);

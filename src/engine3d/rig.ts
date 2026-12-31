@@ -1,5 +1,6 @@
 import * as T from "three";
 import { faceAtlas } from "./face";
+import { gengarJoints, gengarGeometry, groundAura } from "./gengarGeometry";
 import { mapleJoints, mapleGeometry } from "./mapleGeometry";
 import { pikachuJoints, pikachuGeometry, tailTip } from "./pikachuGeometry";
 import { names, skeleton, type Joint } from "./geometry";
@@ -28,7 +29,7 @@ function curve(phase: number, ...keys: [number, number][]) {
 }
 function pose(b: Record<Joint, T.Bone>, rest: T.Vector3[], action: PetAnimationState, t: number) {
   names.forEach((name, i) => {
-    b[name].rotation.set(0, 0, 0);
+    b[name].rotation.set(0, 0, 0, "XYZ");
     b[name].position.copy(rest[i]);
   });
   const phase = (period: number) => (t % period) / period;
@@ -209,7 +210,7 @@ function pose(b: Record<Joint, T.Bone>, rest: T.Vector3[], action: PetAnimationS
 }
 
 const secondary = ["ear_L", "ear_R", "tail_0", "tail_1", "tail_2", "tail_3"] as const;
-function springs(b: Record<Joint, T.Bone>) {
+function springs(b: Record<Joint, T.Bone>, ghost: boolean) {
   const initialHip = b.pelvis.position.y;
   const states = secondary.map(() => ({ offset: 0, speed: 0, last: 0, velocity: 0 }));
   const base = secondary.map((n) => b[n].quaternion.clone());
@@ -242,22 +243,49 @@ function springs(b: Record<Joint, T.Bone>) {
           }
         }
         base[i].copy(b[name].quaternion);
-        b[name].rotation.z += s.offset;
+        if (ghost && !ear) b[name].rotation.x += s.offset;
+        else b[name].rotation.z += s.offset;
       });
+      // Common-mode landing impulse filtered by the two ear resonances.
+      return (states[0].offset - states[1].offset) * 0.32;
     },
   };
+}
+
+function ghostPose(b: Record<Joint, T.Bone>, action: PetAnimationState, t: number) {
+  if (action === "idle") b.root.position.y = 0.014 * (1 + sin(t * 2.35));
+  for (const s of [-1, 1]) {
+    const arm = s > 0 ? b.arm_L : b.arm_R;
+    arm.rotation.z *= 0.61;
+    if (action === "charge") {
+      // Sweep short claws forward and inward around the orb.
+      arm.rotation.set(-1.01, -s * 1.01, -s * 0.18, "YXZ");
+      arm.position.z += 0.218;
+      arm.position.y -= 0.081;
+    }
+    if (action === "cast_primary") arm.rotation.y -= s * 0.63;
+  }
+  b.tail_0.rotation.y *= 2.3;
+  if (action === "sleep") {
+    b.chest.rotation.x *= 0.48;
+    b.head.rotation.x = -0.27;
+    b.spine.position.y -= 0.075;
+  }
 }
 
 export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas(petId)): IPetRig {
   const root = new T.Group();
   const pika = petId === "pikachu";
-  const joints = pika ? pikachuJoints : mapleJoints;
+  const ghost = petId === "gengar";
+  const joints = ghost ? gengarJoints : pika ? pikachuJoints : mapleJoints;
   const { bones, skin } = skeleton(joints);
-  const geometry = pika ? pikachuGeometry() : mapleGeometry();
+  const geometry = ghost ? gengarGeometry() : pika ? pikachuGeometry() : mapleGeometry();
   const { fill, outline, uniforms } = toon(atlas, petId);
   const body = new T.SkinnedMesh(geometry, fill);
   const hull = new T.SkinnedMesh(geometry, outline);
   root.add(bones.root, body, hull);
+  const aura = ghost ? groundAura() : null;
+  if (aura) root.add(aura);
   for (const mesh of [body, hull]) {
     mesh.bind(skin, new T.Matrix4());
     // Conservative bounds enclose the complete animated pose envelope.
@@ -272,17 +300,26 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
         tail: ["tail_3", new T.Vector3(...tailTip)],
         core: ["chest", new T.Vector3(0, 0.8, 0)],
       }
-    : {
-        head: ["head", new T.Vector3(0, 2.06, 0)],
-        mouth: ["head", new T.Vector3(0, 1.284, 0.729)],
-        cheek_l: ["head", new T.Vector3(0.53, 1.303, 0.516)],
-        cheek_r: ["head", new T.Vector3(-0.53, 1.303, 0.516)],
-        tail: ["tail_3", new T.Vector3(1.12, 1.61, -0.26)],
-        core: ["chest", new T.Vector3(0, 0.8, 0)],
-      };
+    : ghost
+      ? {
+          head: ["head", new T.Vector3(0, 2.19, 0)],
+          mouth: ["head", new T.Vector3(0, 1.14, 0.933)],
+          cheek_l: ["head", new T.Vector3(0.49, 1.35, 0.76)],
+          cheek_r: ["head", new T.Vector3(-0.49, 1.35, 0.76)],
+          tail: ["tail_3", new T.Vector3(0, 0.37, -1.36)],
+          core: ["chest", new T.Vector3(0, 0.93, 0.11)],
+        }
+      : {
+          head: ["head", new T.Vector3(0, 2.06, 0)],
+          mouth: ["head", new T.Vector3(0, 1.284, 0.729)],
+          cheek_l: ["head", new T.Vector3(0.53, 1.303, 0.516)],
+          cheek_r: ["head", new T.Vector3(-0.53, 1.303, 0.516)],
+          tail: ["tail_3", new T.Vector3(1.12, 1.61, -0.26)],
+          core: ["chest", new T.Vector3(0, 0.8, 0)],
+        };
   for (const [name, point] of Object.values(anchors)) point.sub(new T.Vector3(...joints[name]));
   const rest = skin.bones.map((b) => b.position.clone());
-  const follow = springs(bones);
+  const follow = springs(bones, ghost);
   let localTime = 0;
   const from = skin.bones.map((b) => ({
     q: b.quaternion.clone(),
@@ -330,6 +367,11 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
       if (disposed) return;
       localTime += dt;
       pose(bones, rest, action, action === "idle" ? t : localTime);
+      if (aura) {
+        ghostPose(bones, action, t);
+        const flicker = action === "peek_cursor" ? 0.23 * sin(10 * localTime) : 0.05 * cos(9 * t);
+        aura.material.uniforms.power.value = 0.87 + 0.08 * sin(3 * t) + flicker + 0.4 * uniforms.charge.value;
+      }
       const gaze = uniforms.gaze.value.lerp(aim, 1 - Math.exp(-dt * 9));
       bones.head.rotation.y += (gaze.x * PI) / 15;
       bones.head.rotation.x += (gaze.y * PI) / 15;
@@ -341,7 +383,7 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
           b.position.lerp(from[i].p, weight);
         });
       }
-      follow.update(dt);
+      uniforms.crest.value = follow.update(dt);
       blinkAt -= dt;
       if (blinkAt <= 0) blinkAt = nextBlink();
       uniforms.blink.value = max(0, 1 - Math.abs(blinkAt - 0.085) / 0.085);
@@ -356,6 +398,8 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
       geometry.dispose();
       fill.dispose();
       outline.dispose();
+      aura?.geometry.dispose();
+      aura?.material.dispose();
       atlas.dispose();
     },
   };

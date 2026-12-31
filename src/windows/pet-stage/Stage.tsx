@@ -1,3 +1,6 @@
+import { SkillSelect, SoundControls, useSound } from "../../audio/controls";
+import { primarySkill, skillLabels, type Skill } from "../../engine3d/skills";
+import { useReduced } from "../reduced";
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { createRig } from "../../engine3d/rig";
@@ -5,6 +8,7 @@ import { Raycaster, Vector2, WebGLRenderer } from "three";
 import {
   Player,
   stageDistance,
+  framingCenter,
   cameraForPet,
   actionLabels,
   faceLabels,
@@ -46,6 +50,7 @@ const animations: Record<string, PetAnimationState> = {
   taskbar_wander: "walk",
   peek_cursor: "peek_cursor",
   late_night_concern: "sleepy",
+  species_shadow_flicker: "peek_cursor",
   species_spark_sneeze: "surprised",
   pet_head: "petted",
   drag_start: "surprised",
@@ -63,7 +68,7 @@ const faces: Record<Emotion, PetExpression> = {
 };
 
 export function Stage() {
-  const [bubble, setBubble] = useState<{ text: string; runId?: string } | null>(null);
+  const [bubble, setBubble] = useState<{ text: string; runId?: string; drink?: boolean } | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const localUntil = useRef(0);
   const ref = useRef<HTMLCanvasElement>(null);
@@ -105,9 +110,14 @@ export function Stage() {
   }
   const [action, setAction] = useState<PetAnimationState>("idle");
   const [face, setFace] = useState<PetExpression>("neutral");
-  const [reduced, setReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const [reduced, setReduced] = useReduced();
+  const [skill, selectSkill] = useState<Skill>(() => primarySkill(pet));
+  const audio = useSound();
+  const { synth } = audio;
   useEffect(() => {
     const canvas = ref.current!;
+    let dnd = false;
+    const syncAudio = () => synth.setEnvironment(hidden() || lost, dnd, !!document.fullscreenElement);
     const native = isTauri();
     let hostHidden = false;
     let targetFps = 30;
@@ -202,7 +212,7 @@ export function Stage() {
           );
         });
       state = hitState(state, p && !lost && !hidden() ? overMenu || !!start || hit(p) : null);
-      player.rig.setLookAtTarget(p ? 2 * p[0] - 1 : 0, p ? 2 * p[1] - 1 : 0);
+      player.setPointer(p ? 2 * p[0] - 1 : 0, p ? 2 * p[1] - 1 : 0);
       sample.hit_test_state = state ? "mesh" : "background";
       if (!state) setMenu(false);
       void syncCursor();
@@ -251,6 +261,7 @@ export function Stage() {
     function release(e: PointerEvent) {
       if (start && hit(xy(e))) {
         player.pet();
+        void synth.play("pet_head");
         void behaviorEvent("pet_head").catch(fail);
       }
       start = null;
@@ -278,6 +289,7 @@ export function Stage() {
               : 30);
       if (t - last < interval - 0.7) return;
       last = Math.max(last + interval, t - interval * 0.5);
+      camera.position.x = player.rig.petId === "gengar" ? 0 : framingCenter.x;
       player.render(renderer, camera, previous ? Math.min(0.1, (t - previous) / 1000) : 0);
       previous = t;
       sample.draw_calls = renderer.info.render.calls;
@@ -291,6 +303,7 @@ export function Stage() {
       if (!hidden()) void report(sample).catch(console.error);
     }
     function visibility() {
+      syncAudio();
       cancelAnimationFrame(frame);
       // Native and DOM visibility events can describe the same transition.
       if (hidden() || lost) {
@@ -350,6 +363,7 @@ export function Stage() {
     canvas.addEventListener("webglcontextrestored", restore);
     let bubbleTimer: number | undefined;
     function clear() {
+      synth.stopAll();
       window.clearTimeout(bubbleTimer);
       setBubble(null);
       localUntil.current = 0;
@@ -357,14 +371,20 @@ export function Stage() {
       setAction("idle");
       setFace("neutral");
     }
-    function update({ pet_id, directive, active, actions }: StageUpdate) {
+    function update({ pet_id, directive, active, actions, mode, skill }: StageUpdate) {
       if (disposed || lost) return;
       // GLB is a local visual override. Director ticks still drive behavior.
+      if (builtin.current !== pet_id) {
+        selectSkill(primarySkill(pet_id));
+        synth.stopAll();
+      }
+      dnd = mode === "dnd";
       builtin.current = pet_id;
       setPet(pet_id);
       if (player.rig.renderMode === "procedural" && player.rig.petId !== pet_id) player.switchPet(pet_id);
       const paused = targetFps === 0;
       targetFps = fps[directive.target_fps_tier];
+      syncAudio();
       if (paused !== (targetFps === 0)) {
         if (!targetFps) {
           clear();
@@ -388,11 +408,19 @@ export function Stage() {
       let text = directive.bubble_text;
       for (const item of actions) {
         if (item.kind === "bubble") text = item.data;
-        if (item.kind === "click_through_vfx") player.cast();
+        if (item.kind === "cheat_caught") void synth.play("cheat_caught");
+        if (
+          item.kind === "click_through_vfx" ||
+          item.kind === "rest_overlay" ||
+          item.kind === "volume_adjusted"
+        ) {
+          const id = skill ?? primarySkill(pet_id);
+          if (player.cast(id)) void synth.play(id);
+        }
       }
       if (text) {
         window.clearTimeout(bubbleTimer);
-        setBubble({ text, runId: active?.run_id });
+        setBubble({ text, runId: active?.run_id, drink: active?.rule_type === "drink_water" });
         bubbleTimer = window.setTimeout(() => setBubble(null), active ? 15000 : 5000);
       }
     }
@@ -404,6 +432,7 @@ export function Stage() {
     ];
     window.addEventListener("resize", resize);
     document.addEventListener("visibilitychange", visibility);
+    document.addEventListener("fullscreenchange", syncAudio);
     let timer: number | undefined, stats: number | undefined;
     visibility();
     return () => {
@@ -422,11 +451,15 @@ export function Stage() {
       listeners.forEach((stop) => stop());
       window.removeEventListener("resize", resize);
       document.removeEventListener("visibilitychange", visibility);
+      document.removeEventListener("fullscreenchange", syncAudio);
       if (!lost) player.dispose();
       active.current = null;
       renderer.dispose();
     };
-  }, []);
+  }, [synth]);
+  useEffect(() => {
+    if (active.current) active.current.reduced = reduced;
+  }, [reduced]);
   return (
     <div className="stage">
       <canvas
@@ -441,7 +474,11 @@ export function Stage() {
             <div>
               <button
                 onClick={() =>
-                  void confirmReminder(bubble.runId!).catch((e) => setProblem(JSON.stringify(e)))
+                  void confirmReminder(bubble.runId!)
+                    .then(() => {
+                      if (isTauri() && bubble.drink) void synth.play("drink_water");
+                    })
+                    .catch((e) => setProblem(JSON.stringify(e)))
                 }
               >
                 确认
@@ -475,11 +512,13 @@ export function Stage() {
                   return;
                 }
                 const id = value as PetId;
+                synth.stopAll();
                 active.current?.switchPet(id);
                 setPack(null);
                 setPackError("");
                 setPackStatus("");
                 setPet(id);
+                selectSkill(primarySkill(id));
                 builtin.current = id;
                 if (isTauri())
                   void behaviorEvent({ switch_pet: id }).catch((e) => setProblem(JSON.stringify(e)));
@@ -559,14 +598,16 @@ export function Stage() {
             />
             减弱闪烁并关闭震动
           </label>
+          <SkillSelect skill={skill} change={selectSkill} />
+          <SoundControls audio={audio} />
           <div>
             <button
               onClick={() => {
-                active.current?.cast();
+                if (active.current?.cast(skill)) void synth.play(skill);
                 setMenu(false);
               }}
             >
-              释放闪电
+              释放{skillLabels[skill]}
             </button>
             <button onClick={() => setMenu(false)}>关闭</button>
           </div>

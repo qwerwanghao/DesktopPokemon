@@ -9,6 +9,7 @@ import {
   defaultFace,
   faceLabels,
 } from "../../engine3d/player";
+import type { Skill } from "../../engine3d/skills";
 import { faceAtlas } from "../../engine3d/face";
 import { createRig } from "../../engine3d/rig";
 import {
@@ -29,6 +30,7 @@ type Shot = {
   target?: number;
   pixelRatio?: number;
   burst?: boolean;
+  skill?: Skill;
   time?: number;
 };
 type Board = { title: string; columns: number; size: number; shots: Shot[] };
@@ -96,7 +98,31 @@ const boards: Record<string, Board> = {
   },
 };
 
-function inspect(c: CanvasRenderingContext2D, size: number, black: boolean) {
+const gengarActions: Board = {
+  title: "动作与幽灵系技能",
+  columns: 4,
+  size: 300,
+  shots: [
+    ...boards["actions-vfx"].shots.slice(0, 12),
+    { label: "暗影球 · 凝聚", wall: "dark", skill: "shadow_ball", time: 0.42 },
+    { label: "暗影球 · 收束", wall: "dark", skill: "shadow_ball", time: 0.63 },
+    { label: "暗影球 · 发射", wall: "dark", skill: "shadow_ball", time: 0.85 },
+    { label: "暗影球 · 冲击", wall: "dark", skill: "shadow_ball", time: 1.16 },
+    { label: "鬼火 · 升腾", wall: "dark", skill: "will_o_wisp", time: 0.46 },
+    { label: "鬼火 · 环绕", wall: "dark", skill: "will_o_wisp", time: 1.45 },
+    { label: "催眠术 · 起雾", wall: "light", skill: "hypnosis_night_shade", time: 0.63 },
+    { label: "黑夜魔影 · 波纹", wall: "light", skill: "hypnosis_night_shade", time: 1.86 },
+  ],
+};
+const gengarAngles: Board = {
+  ...boards.angles,
+  shots: ["正面", "前左", "左侧", "后左", "背面", "后右", "右侧", "前右"].map((label, i) => ({
+    label,
+    angle: [i * 45, i > 2 && i < 6 ? 9 : 0],
+  })),
+};
+
+function inspect(c: CanvasRenderingContext2D, size: number, black: boolean, ghost: boolean) {
   const pixels = c.getImageData(0, 0, size, size).data;
   let low = size,
     high = 0,
@@ -113,7 +139,8 @@ function inspect(c: CanvasRenderingContext2D, size: number, black: boolean) {
     left = Math.min(left, x);
     right = Math.max(right, x);
     opaque++;
-    if (pixels[i] > 150 && pixels[i + 1] > 65) colour++;
+    if (ghost ? pixels[i + 2] > 85 && pixels[i + 2] > pixels[i] + 18 : pixels[i] > 150 && pixels[i + 1] > 65)
+      colour++;
   }
   if (opaque < size * size * 0.035 || (black ? colour > 0 : colour < opaque * 0.12))
     throw Error("像素校验失败，画面空白或主体着色异常");
@@ -134,12 +161,17 @@ function renderBoard(board: Board, grid: HTMLDivElement, pet: PetId) {
       // Use a longer lens around the turntable so the rear plate keeps
       // its proportions as it swings towards the camera.
       const turntable = pet === "pikachu" && shot.angle;
-      const focus = turntable ? pivot.clone().set(0.31, 1.26, -0.29) : pivot;
+      const focus =
+        pet === "gengar"
+          ? pivot.clone().set(0, 1.29, 0)
+          : turntable
+            ? pivot.clone().set(0.31, 1.26, -0.29)
+            : pivot;
       const distance = turntable
         ? 21
         : shot.target
           ? 5.75
-          : shot.burst
+          : shot.burst || shot.skill
             ? 7.2
             : shot.angle || shot.action
               ? 6.65
@@ -160,7 +192,7 @@ function renderBoard(board: Board, grid: HTMLDivElement, pet: PetId) {
           : turntable
             ? 3
             : 1;
-        if (shot.burst) player.cast();
+        if (shot.burst || shot.skill) player.cast(shot.skill);
         const time = shot.time ?? 0.93;
         for (let step = 0; step < Math.floor(time * 60); step++) player.advance(1 / 60);
         let lower = 0,
@@ -172,7 +204,7 @@ function renderBoard(board: Board, grid: HTMLDivElement, pet: PetId) {
           if (gl.getError() !== gl.NO_ERROR) throw Error("WebGL error");
           c.clearRect(0, 0, size, size);
           c.drawImage(renderer.domElement, 0, 0);
-          const { height, margin } = inspect(c, size, black);
+          const { height, margin } = inspect(c, size, black, pet === "gengar");
           if (shot.target && height !== shot.target) {
             if (pass === 9) throw Error(`尺寸偏差 ${height}/${shot.target}`);
             // Fit the projected ink bounds, keeping a 1:1 canvas pixel grid.
@@ -182,7 +214,7 @@ function renderBoard(board: Board, grid: HTMLDivElement, pet: PetId) {
               lower && Number.isFinite(upper) ? (lower + upper) / 2 : (camera.zoom * shot.target) / height;
             continue;
           }
-          if (margin < 2) throw Error("画面裁切 " + shot.label);
+          if (margin < 2 && !shot.skill) throw Error("画面裁切 " + shot.label);
           const {
             render: { calls, triangles },
             memory: { geometries, textures },
@@ -205,7 +237,14 @@ function renderBoard(board: Board, grid: HTMLDivElement, pet: PetId) {
 }
 
 export function Sheets({ sheet, pet }: { sheet: string; pet: PetId }) {
-  const board = Object.hasOwn(boards, sheet) ? boards[sheet] : undefined;
+  const board =
+    pet === "gengar" && sheet === "angles"
+      ? gengarAngles
+      : pet === "gengar" && sheet === "actions-vfx"
+        ? gengarActions
+        : Object.hasOwn(boards, sheet)
+          ? boards[sheet]
+          : undefined;
   const ref = useRef<HTMLDivElement>(null);
   const [result, setResult] = useState("");
   useEffect(() => {
@@ -216,7 +255,9 @@ export function Sheets({ sheet, pet }: { sheet: string; pet: PetId }) {
     <div className="sheet" data-results={result}>
       <header>
         <h1>{board.title}</h1>
-        <span>{petLabels[pet]}　/　M2 · 3D 视觉验收</span>
+        <span>
+          {petLabels[pet]}　/　{pet === "gengar" ? "M8-A" : "M2"} · 3D 视觉验收
+        </span>
         <a href={"?window=preview3d&pet=" + pet}>返回预览</a>
       </header>
       <div

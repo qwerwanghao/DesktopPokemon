@@ -420,8 +420,32 @@ canvas {
 .picks button {
   padding: 6px 3px;
 }
+.sound-line,
+.sound-line label,
+.skill-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.sound-line,
+.skill-select {
+  justify-content: space-between;
+}
+.inspector .sound-line {
+  margin: 10px 0 6px;
+}
+.inspector .skill-select select {
+  flex: 1;
+  padding: 5px;
+  border-radius: 6px;
+}
+.mesh-menu .sound-line input[type="range"] {
+  width: 74px;
+}
 .pet-choice {
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
 }
 .pet-choice button {
   font-size: 16px;

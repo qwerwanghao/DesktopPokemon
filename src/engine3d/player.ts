@@ -1,7 +1,8 @@
 import * as T from "three";
 import { createRig } from "./rig";
 import type { GlbPack } from "./packManifest";
-import { Thunderbolt, release, duration } from "./thunderbolt";
+import { Thunderbolt, release } from "./thunderbolt";
+import { SkillField, lifetime, primarySkill, type Skill } from "./skills";
 import type { PetId, PetAnimationState, PetExpression, IPetRig } from "./types";
 
 export const actionLabels: Record<PetAnimationState, string> = {
@@ -52,7 +53,14 @@ export function cameraForPet() {
 
 export class Player {
   readonly scene = new T.Scene();
-  private bolt = new Thunderbolt();
+  private field?: SkillField;
+  private skill: Skill = "thunderbolt";
+  readonly cursor = new T.Vector2();
+  setPointer(x: number, y: number, track = true) {
+    this.cursor.set(x, -y).clampScalar(-1, 1);
+    if (track) this.rig.setLookAtTarget(x, y);
+  }
+  private bolt?: Thunderbolt;
   private silhouette = new T.MeshBasicMaterial({ color: 0 });
   private generation = 0;
   private disposed = false;
@@ -66,7 +74,7 @@ export class Player {
   constructor(public rig = createRig()) {
     const sun = new T.DirectionalLight(0xfff4d8, 2.2);
     sun.position.set(3, 5, 4);
-    this.scene.add(this.rig.root, this.bolt.mesh, sun, new T.HemisphereLight(0xffffff, 0xffdbc2, 1.5));
+    this.scene.add(this.rig.root, sun, new T.HemisphereLight(0xffffff, 0xffdbc2, 1.5));
   }
   switchPet(id: PetId) {
     this.generation++;
@@ -102,10 +110,7 @@ export class Player {
     }
     this.rig.dispose();
     this.rig = next;
-    this.bolt.dispose();
-    this.bolt = new Thunderbolt();
-    this.scene.add(this.bolt.mesh);
-    this.burst = -1;
+    this.endCast();
   }
   get active() {
     return this.burst >= 0 || this.petUntil > this.elapsed;
@@ -113,21 +118,39 @@ export class Player {
   pet() {
     this.petUntil = this.elapsed + 1.25;
   }
-  clearEffects() {
+  private endCast() {
     this.burst = -1;
+    this.field?.dispose();
+    this.field = undefined;
+    this.bolt?.dispose();
+    this.bolt = undefined;
+  }
+  clearEffects() {
+    this.endCast();
     this.petUntil = 0;
     this.charge = 0;
     this.face = "neutral";
     this.action = "idle";
   }
-  cast() {
-    if (this.burst < 0) this.burst = 0;
+  cast(id: Skill = primarySkill(this.rig.petId)) {
+    if (this.burst >= 0 || this.disposed) return false;
+    this.burst = 0;
+    this.skill = id;
+    if (id === "thunderbolt") {
+      this.bolt = new Thunderbolt();
+      this.scene.add(this.bolt.mesh);
+    } else {
+      this.field = new SkillField(id);
+      this.scene.add(this.field.mesh);
+    }
+    return true;
   }
   advance(dt: number) {
+    const duration = lifetime(this.skill);
     this.elapsed += dt;
     if (this.burst >= 0) {
       this.burst += dt;
-      if (this.burst >= duration) this.burst = -1;
+      if (this.burst >= duration) this.endCast();
     }
     const t = this.burst,
       casting = t >= 0,
@@ -147,15 +170,31 @@ export class Player {
     const t = this.burst;
     const impulse = (t - release) / 0.14;
     const shift =
-      !this.reduced && impulse > 0 && impulse < 1
+      this.skill === "thunderbolt" && !this.reduced && impulse > 0 && impulse < 1
         ? 0.038 * Math.sin(impulse * 2 * Math.PI) * (1 - impulse) ** 2
         : 0;
     camera.position.x += shift;
-    this.bolt.update(this.rig, camera, black ? -1 : t, this.reduced);
+    const zoom = camera.zoom;
+    // Reserve room for the projected ears and tail throughout the dash.
+    if (this.field?.id === "quick_attack" && !black) {
+      const ease =
+        T.MathUtils.smoothstep(t, 0, 0.32) * (1 - T.MathUtils.smoothstep(t, 1.18, lifetime(this.skill)));
+      camera.zoom *= 1 - ease * (this.reduced ? 0.115 : 0.34);
+      camera.updateProjectionMatrix();
+    }
+    this.bolt?.update(this.rig, camera, black ? -1 : t, this.reduced);
+    this.field?.update(this.rig, camera, black ? -1 : t, this.reduced, this.cursor);
+    const aura = this.rig.root.getObjectByName("ground-aura");
+    if (aura) aura.visible = !black;
     this.scene.overrideMaterial = black ? this.silhouette : null;
     try {
       renderer.render(this.scene, camera);
     } finally {
+      this.field?.restore(this.rig);
+      if (camera.zoom !== zoom) {
+        camera.zoom = zoom;
+        camera.updateProjectionMatrix();
+      }
       camera.position.x -= shift;
       if (shift) camera.updateMatrixWorld();
     }
@@ -165,7 +204,7 @@ export class Player {
     this.disposed = true;
     this.generation++;
     this.rig.dispose();
-    this.bolt.dispose();
+    this.endCast();
     this.silhouette.dispose();
   }
 }

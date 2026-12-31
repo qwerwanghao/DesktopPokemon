@@ -127,7 +127,7 @@ export default function App() {
       command === "spike_test_uipi"
         ? "请在 4 秒内切到待测前台窗口。"
         : command === "vfx"
-          ? "3 秒后播放电弧，可切到其他应用测试输入焦点。"
+          ? "3 秒后播放角色技能，可切到其他应用测试输入焦点。"
           : "执行中…",
     );
     try {
@@ -173,7 +173,7 @@ export default function App() {
           <aside>
             预览仅展示渲染效果，原生检测需启动桌面应用。
             <a href="?window=pet-stage">透明舞台</a>
-            <a href="?window=preview3d">皮卡丘 3D 预览</a>
+            <a href="?window=preview3d">3D 与技能预览</a>
             <a href="?window=vfx-overlay&mode=vfx">电弧</a>
             <a href="?window=vfx-overlay&mode=rest_mask">休息遮罩</a>
           </aside>
@@ -214,7 +214,7 @@ export default function App() {
               贴靠目标屏
             </button>
             <button disabled={disabled || !target || !status || status.overlay} onClick={() => run("vfx")}>
-              播放电弧 · 延时 3s
+              播放角色技能 · 延时 3s
             </button>
             <button
               disabled={disabled || !target || !status || status.overlay}

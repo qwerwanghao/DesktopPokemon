@@ -10,6 +10,9 @@ varying vec3 rest, N, viewDir;
 varying vec2 st;
 varying float part;
 uniform vec2 viewport;
+#ifdef GENGAR
+uniform float crest;
+#endif
 #if defined(PIKACHU) && !defined(HULL)
 varying vec3 shoulderL,shoulderR,palmL,palmR;
 vec3 armPoint(mat4 skin,vec3 p){
@@ -18,6 +21,13 @@ vec3 armPoint(mat4 skin,vec3 p){
 #endif
 void main(){
   vec3 transformed=position;
+  #ifdef GENGAR
+    // Spring only the tips above the crown and dorsal surface.
+    float back=1.-smoothstep(-.16,.0,position.z);
+    float radius=length((position-vec3(0.,1.18,0.))/vec3(.93,1.01,.89));
+    transformed.z+=crest*smoothstep(1.02,1.22,radius)*smoothstep(.92,1.42,position.y)
+      *(1.-smoothstep(.46,.61,abs(position.x)))*max(back,smoothstep(2.16,2.32,position.y));
+  #endif
   vec3 objectNormal=smoothNormal;
   #include <skinbase_vertex>
   #include <skinning_vertex>
@@ -35,6 +45,9 @@ void main(){
       gl_Position.xy+=dir/max(length(dir),viewport.y*.8)*3.2*gl_Position.w/viewport;
       // Sink the shell behind adjacent skin at the shoulders and soles.
       gl_Position.z+=(region>.5&&region<3.5?.105:.017)/gl_Position.w;
+    #elif defined(GENGAR)
+      gl_Position.xy+=dir/max(length(dir),viewport.y*.8)*3.3*gl_Position.w/viewport;
+      gl_Position.z+=(region>1.5?.06:.017)/gl_Position.w;
     #else
     gl_Position.xy+=dir/max(length(dir),viewport.y*.8)*4.*gl_Position.w/viewport;
     // Push the rear shell behind the surface at tight concave folds.
@@ -87,6 +100,36 @@ void main(){
   float y=rest.y,t=st.y;
   vec4 face=vec4(0.);
   float glow=0.;
+  #ifdef GENGAR
+  vec3 n=normalize(N);
+  float light=dot(n,normalize(vec3(-.425,.756,.55)));
+  vec3 col=mix(vec3(50.,36.,92.),vec3(92.,71.,148.),smoothstep(-.42,.24,light))/255.;
+  col=mix(col,vec3(138.,114.,201.)/255.,smoothstep(.48,1.,light));
+  float edge=pow(clamp(1.-dot(n,normalize(viewDir)),0.,1.),3.);
+  col+=vec3(.16,.105,.21)*edge;
+  col*=.79+.21*smoothstep(.02,.62,y);
+  if(part<.5&&rest.z>.28){
+    vec2 q=vec2(rest.x,1.31-y)*338.;
+    if(q.y< -11. && abs(q.x)>21.){
+      q-=gaze*vec2(6.,4.);
+      // Do not sample the grin through a compressed eyelid.
+      q.y=min(-11.,(q.y+66.)/max(.105,1.-blink*.895)-66.);
+    }
+    vec2 local=q/vec2(512.,320.)+.5;
+    if(max(abs(local.x-.5),abs(local.y-.5))<.49){
+      vec2 origin=vec2(mod(expression,4.),floor(expression/4.));
+      face=texture2D(atlas,(origin+local)/vec2(4.,2.),-.45);
+      float aa=clamp(length(fwidth(q))*.021,.032,.42);
+      face.a=smoothstep(.5-aa,.5+aa,face.a);
+      float red=max(0.,face.r-face.b);
+      face.rgb+=red*vec3(.065,.012,.0)+charge*red*vec3(.6,.35,.24);
+    }
+    glow=exp(-dot((p-vec2(.299,1.49))*vec2(5.,6.),(p-vec2(.299,1.49))*vec2(5.,6.)));
+    col+=charge*glow*vec3(.52,.036,.129);
+  }
+  col+=charge*edge*vec3(.26,.12,.43);
+  gl_FragColor=vec4(mix(col,face.rgb,face.a),1.);
+  #else
   #ifdef PIKACHU
   vec3 base=vec3(255.,216.,40.)/255.;
   float yellow=1.;
@@ -230,10 +273,12 @@ void main(){
   #endif
   col+=charge*(glow*vec3(.4,.38,.04)+edge*.23)*amber;
   gl_FragColor=vec4(mix(col,face.rgb,face.a),1.);
+  #endif
 }`;
 
 export function toon(atlas: T.Texture, petId: PetId) {
   const uniforms = {
+    crest: { value: 0 },
     gaze: { value: new T.Vector2() },
     expression: { value: 0 },
     blink: { value: 0 },
@@ -245,14 +290,26 @@ export function toon(atlas: T.Texture, petId: PetId) {
     fragmentShader,
     uniforms,
     defines:
-      petId === "pikachu" ? { PIKACHU: 1, ARM_L: names.indexOf("arm_L"), ARM_R: names.indexOf("arm_R") } : {},
+      petId === "pikachu"
+        ? { PIKACHU: 1, ARM_L: names.indexOf("arm_L"), ARM_R: names.indexOf("arm_R") }
+        : petId === "gengar"
+          ? { GENGAR: 1 }
+          : {},
   });
   const viewport = new T.Vector2();
   const outline = new T.ShaderMaterial({
     vertexShader,
-    defines: petId === "pikachu" ? { HULL: 1, PIKACHU: 1 } : { HULL: 1 },
-    uniforms: { viewport: { value: viewport } },
-    fragmentShader: "void main(){gl_FragColor=vec4(74./255.,43./255.,17./255.,1.);}",
+    defines:
+      petId === "pikachu"
+        ? { HULL: 1, PIKACHU: 1 }
+        : petId === "gengar"
+          ? { HULL: 1, GENGAR: 1 }
+          : { HULL: 1 },
+    uniforms: { crest: uniforms.crest, viewport: { value: viewport } },
+    fragmentShader:
+      petId === "gengar"
+        ? "void main(){gl_FragColor=vec4(27./255.,15./255.,46./255.,1.);}"
+        : "void main(){gl_FragColor=vec4(74./255.,43./255.,17./255.,1.);}",
     side: T.BackSide,
   });
   outline.onBeforeRender = (renderer) => {

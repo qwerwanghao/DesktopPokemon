@@ -293,6 +293,16 @@ async fn stand_up_escalation_and_gentle_ceiling() {
             assert_eq!(d.active_run().unwrap().escalation_rung, i - 1);
             tick(&mut d, DUE + i * grace).await;
             assert_eq!(d.active_run().unwrap().escalation_rung, i.min(max));
+            if mode == Strict && i >= 2 {
+                assert_eq!(
+                    d.signature_skill(),
+                    if i == 2 {
+                        "quick_attack"
+                    } else {
+                        "thunder_wave"
+                    }
+                );
+            }
         }
         assert_eq!(f.platform.mock.is_minimized(), mode == Strict);
     }
@@ -808,6 +818,45 @@ async fn emergency_rollback_ignores_intervention_ceiling_but_honors_explicit_den
             }
         }
     }
+}
+
+#[tokio::test]
+async fn upgrade_m7_pair_keeps_active_pet_and_switches_to_gengar() {
+    use pet_agent::ensure_default_workspace_seed;
+    let dir = tempfile::tempdir().unwrap();
+    let seed = MemoryDb::open(dir.path().join("fresh.db")).unwrap();
+    ensure_default_workspace_seed(&seed, 1).unwrap();
+    let db = Arc::new(MemoryDb::open(dir.path().join("legacy.db")).unwrap());
+    let mut pika = seed.pet("pikachu").unwrap();
+    pika.is_active = false;
+    let mut maple = seed.pet("maple").unwrap();
+    assert_eq!(maple.slot_index, 2);
+    maple.is_active = true;
+    maple.slot_index = 1;
+    maple.display_name = "保留".into();
+    db.seed_pets_if_empty(&[pika.clone(), maple.clone()])
+        .unwrap();
+    assert!(db.pet("gengar").is_err());
+
+    ensure_default_workspace_seed(&db, 1).unwrap();
+    maple.slot_index = 2;
+    assert_eq!(db.active_pet().unwrap(), maple);
+    assert_eq!(db.pet("pikachu").unwrap(), pika);
+    let ghost = db.pet("gengar").unwrap();
+    assert_eq!(ghost, seed.pet("gengar").unwrap());
+    assert_eq!(ghost.slot_index, 1);
+    assert!(!ghost.is_active);
+    assert_eq!(ghost.soul_sha256.len(), 64);
+    let runtime = AgentRuntime::new(db.clone(), Arc::new(MockPlatformAdapter::default()));
+    let mut d = PetDirector::for_workspace(&runtime, 2).unwrap();
+    d.switch_pet("gengar", 3, Default::default()).await.unwrap();
+    assert_eq!(d.pet_id(), "gengar");
+    assert_eq!(d.signature_skill(), "shadow_ball");
+    let active = db.active_pet().unwrap();
+    assert_eq!(active.pet_id, "gengar");
+    ensure_default_workspace_seed(&db, 4).unwrap();
+    assert_eq!(db.active_pet().unwrap(), active);
+    assert!(db.pet_state("maple").is_ok());
 }
 
 #[tokio::test]
