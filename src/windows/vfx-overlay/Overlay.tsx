@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { changeWindow } from "../../ipc";
+import { countdown, maskParams } from "./countdown";
+import { changeWindow, overlayReady, skipReminder } from "../../ipc";
 
 function dismiss() {
   if (!isTauri()) {
@@ -12,24 +13,34 @@ function dismiss() {
 
 export function Overlay({ mask }: { mask: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [remaining, setRemaining] = useState(20);
+  const [params] = useState(() => maskParams(location.search));
+  const [remaining, setRemaining] = useState(Math.ceil(params.duration / 1000));
+  const skip = useRef<() => void>(() => {});
   useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") dismiss();
-    };
     if (mask) {
-      const end = Date.now() + 20_000;
-      const timer = setInterval(() => {
-        const seconds = Math.max(0, Math.ceil((end - Date.now()) / 1000));
-        setRemaining(seconds);
-        if (seconds === 0) {
-          clearInterval(timer);
-          dismiss();
-        }
-      }, 200);
+      const timer = countdown(params, setRemaining, skipReminder, dismiss, !!params.runId);
+      skip.current = () => {
+        cancelAnimationFrame(frame);
+        void timer.skip().catch(console.error);
+      };
+      const key = (e: KeyboardEvent) => {
+        if (e.key === "Escape") skip.current();
+      };
       window.addEventListener("keydown", key);
+      // Only acknowledge a mounted mask. A failed page load is not evidence.
+      const frame = requestAnimationFrame(() => {
+        if (params.runId)
+          void overlayReady(params.runId)
+            .then(timer.start)
+            .catch((e) => {
+              console.error(e);
+              timer.dispose();
+              dismiss();
+            });
+      });
       return () => {
-        clearInterval(timer);
+        cancelAnimationFrame(frame);
+        timer.dispose();
         window.removeEventListener("keydown", key);
       };
     }
@@ -77,12 +88,12 @@ export function Overlay({ mask }: { mask: boolean }) {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", resize);
     };
-  }, [mask]);
+  }, [mask, params]);
   return mask ? (
     <div className="mask">
       <p>放松双眼，望向远处</p>
       <strong>{remaining}s</strong>
-      <button autoFocus onClick={dismiss}>
+      <button autoFocus onClick={() => skip.current()}>
         紧急跳过 (Esc)
       </button>
     </div>

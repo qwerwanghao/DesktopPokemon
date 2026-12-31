@@ -127,20 +127,22 @@ macro_rules! repository {
             fn decode(row:&Row<'_>)->Result<Self> {
                 Ok(Self{$key:row.get(stringify!($key))?,$($col:Field::decode(row,stringify!($col))?),+})
             }
-        }
 
-        impl MemoryDb {
-            pub fn $save(&self,value:&$ty)->Result<()> {
-                let r=&*self.redactor;
+            fn persist(value:&Self, conn:&rusqlite::Connection, r:&dyn TextRedactor)->Result<()> {
                 if value.$key.trim().is_empty() || r.redact(&value.$key)!=value.$key {
                     return Err(MemoryError::Invalid("record key"))
                 }
                 let sql=concat!("INSERT INTO ",stringify!($table),"(",stringify!($key),$(",",stringify!($col)),+,
                     ") VALUES (?",$(repository!(@bind $col)),+,")",conflict!($mode,$key,$($col),+));
-                self.write()?.execute(sql,params![value.$key,$(value.$col.encode(r)?),+])?;
+                conn.execute(sql,params![value.$key,$(value.$col.encode(r)?),+])?;
                 Ok(())
             }
 
+        }
+        impl MemoryDb {
+            pub fn $save(&self,value:&$ty)->Result<()> {
+                $ty::persist(value,&*self.write()?,&*self.redactor)
+            }
             pub fn $get(&self,id:&str)->Result<$ty> {
                 let conn=self.read()?;
                 let mut stmt=conn.prepare(concat!("SELECT * FROM ",stringify!($table)," WHERE ",stringify!($key),"=?1"))?;
@@ -403,6 +405,56 @@ impl MemoryDb {
             .and_then(ToolCall::decode)
             .collect();
         rows
+    }
+
+    pub fn seed_pets_if_empty(&self, pets: &[Pet]) -> Result<()> {
+        let mut writer = self.write()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
+        if !tx.prepare("SELECT 1 FROM pets LIMIT 1")?.exists([])? {
+            for pet in pets {
+                Pet::persist(pet, &tx, &*self.redactor)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn active_pet(&self) -> Result<Pet> {
+        let conn = self.read()?;
+        let mut stmt = conn.prepare("SELECT * FROM pets WHERE enabled=1 ORDER BY is_active DESC, slot_index, pet_id LIMIT 1")?;
+        let mut rows = stmt.query([])?;
+        Pet::decode(rows.next()?.ok_or(MemoryError::InvalidState)?)
+    }
+
+    pub fn delete_rule(&self, id: &str) -> Result<()> {
+        crate::changed(
+            self.write()?
+                .execute("DELETE FROM rules WHERE id=?1", [id])?,
+        )
+    }
+
+    // Remove all previous opt-ins, including future-dated ones. Explicit denials survive.
+    pub fn replace_lock_opt_in(&self, enabled: bool, audit: &AuditEvent) -> Result<()> {
+        use pet_security::{GrantScope, LOCK_SCREEN};
+        let mut writer = self.write()?;
+        let tx = crate::engine::write_tx(&mut writer)?;
+        let r = &*self.redactor;
+        let scope = serde_json::to_value(GrantScope::LockScreenOptIn)?;
+        tx.execute("DELETE FROM permission_grants WHERE scope_type=?1 AND scope_pattern=?2 AND decision='allow'",
+            params![scope.as_str(), LOCK_SCREEN])?;
+        if enabled {
+            tx.execute("INSERT INTO permission_grants(id,scope_type,scope_pattern,risk_level,decision,created_at_ms)
+                VALUES(?1,?2,?3,?4,'allow',?5)", params![audit.id,scope.as_str(),LOCK_SCREEN,RiskLevel::L1OptIn.encode(r)?,audit.created_at_ms])?;
+        }
+        AuditEvent::persist(audit, &tx, r)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        self.write()?
+            .execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
+        Ok(())
     }
 
     pub fn list_rules(&self, enabled_only: bool) -> Result<Vec<Rule>> {

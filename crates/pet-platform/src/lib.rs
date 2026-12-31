@@ -3,6 +3,8 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 pub const DOMAIN_DEPENDENCIES: &[&str] = &[pet_core::CRATE_NAME];
 
 mod adapter;
+mod host;
+pub use host::*;
 pub mod mock;
 mod sandbox;
 mod secrets;

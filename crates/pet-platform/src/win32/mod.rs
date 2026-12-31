@@ -240,6 +240,25 @@ impl PlatformAdapter for Win32PlatformAdapter {
         change_window(handle_token, true).await?;
         Ok(WindowSnapshot { handle_token })
     }
+    async fn minimize_for_reminder(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<WindowSnapshot, PlatformError> {
+        if cancel.is_cancelled() {
+            return Err(PlatformError::OsFailure(
+                "minimize cancelled before dispatch".into(),
+            ));
+        }
+        let handle_token = unsafe { GetForegroundWindow() }.0 as u64;
+        // change_window dispatches synchronously and can then wait 500 ms
+        // for readback. Poll it first so UIPI wins over cancellation.
+        tokio::select! {
+            biased;
+            result=change_window(handle_token,true)=>result?,
+            _=cancel.cancelled()=>{}
+        }
+        Ok(WindowSnapshot { handle_token })
+    }
     async fn restore_window(&self, snap: &WindowSnapshot) -> Result<(), PlatformError> {
         change_window(snap.handle_token, false).await
     }

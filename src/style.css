@@ -572,3 +572,97 @@ canvas {
     padding: 16px;
   }
 }
+
+.director {
+  margin-bottom: 16px;
+}
+.director .row {
+  flex-wrap: wrap;
+}
+.director .metrics div {
+  border-color: #d7e4df;
+}
+.director dt {
+  font-size: 13px;
+  color: #54716d;
+}
+.director dd {
+  font-weight: 600;
+  font-family: inherit;
+  font-size: 16px;
+}
+.director button[aria-pressed="true"] {
+  color: white;
+  background: #116957;
+  border-color: transparent;
+}
+.director .emergency {
+  background: #ac321f;
+  color: #fff;
+  border-color: transparent;
+}
+.director .emergency:hover:enabled {
+  background: #902411;
+}
+.director kbd {
+  display: inline-block;
+  font-size: 12px;
+  margin-left: 6px;
+}
+.director .controls label {
+  margin-left: 6px;
+}
+.director input[type="number"],
+.director select {
+  font: inherit;
+  color: inherit;
+  border: 1px solid #cddbd8;
+  border-radius: 7px;
+  padding: 6px;
+}
+.director input[type="number"] {
+  width: 74px;
+}
+.director .rule {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.director .reminder {
+  background: #fff4de;
+  padding: 10px;
+  border-radius: 10px;
+}
+.director dialog {
+  max-width: min(420px, 90vw);
+  border: none;
+  border-radius: 14px;
+  padding: 22px;
+  color: inherit;
+}
+.director dialog::backdrop {
+  background: #062c2c66;
+}
+.stage-bubble {
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 94vw;
+  max-height: 42vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 9px 13px;
+  border: 1px solid #bcd9d1;
+  border-radius: 15px;
+  background: #fffef7;
+  box-shadow: 0 3px 14px #112b2c26;
+  text-align: center;
+}
+.stage-bubble button {
+  padding: 4px 12px;
+  margin: 6px 3px 0;
+}
+.mesh-menu {
+  z-index: 1;
+}

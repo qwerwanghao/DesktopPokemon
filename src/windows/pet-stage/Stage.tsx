@@ -20,9 +20,45 @@ import {
   type PetExpression,
 } from "../../engine3d/types";
 import { dragPet, ignoreCursor, petPointer, report, type Telemetry } from "../../ipc";
+import {
+  onHost,
+  behaviorEvent,
+  confirmReminder,
+  skipReminder,
+  type StageUpdate,
+  type Emotion,
+} from "../../ipc";
 import { hitState } from "../../geometry";
 
+const fps = { paused_zero: 0, low_sleep: 12, idle: 30, interactive: 60 };
+const animations: Record<string, PetAnimationState> = {
+  rest: "sleep",
+  sleep: "sleep",
+  stretch_yawn: "sleepy",
+  welcome_back: "bounce_happy",
+  taskbar_wander: "walk",
+  peek_cursor: "peek_cursor",
+  late_night_concern: "sleepy",
+  species_spark_sneeze: "surprised",
+  pet_head: "petted",
+  drag_start: "surprised",
+};
+const faces: Record<Emotion, PetExpression> = {
+  happy: "happy",
+  content: "neutral",
+  playful: "happy",
+  mischievous: "proud_smug",
+  sleepy: "sleepy",
+  bored: "sulking",
+  concerned: "surprised",
+  annoyed: "angry",
+  proud: "proud_smug",
+};
+
 export function Stage() {
+  const [bubble, setBubble] = useState<{ text: string; runId?: string } | null>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const localUntil = useRef(0);
   const ref = useRef<HTMLCanvasElement>(null);
   const [menu, setMenu] = useState(false);
   const [problem, setProblem] = useState("");
@@ -36,7 +72,8 @@ export function Stage() {
     const canvas = ref.current!;
     const native = isTauri();
     let hostHidden = false;
-    const hidden = () => hostHidden || document.hidden;
+    let targetFps = 30;
+    const hidden = () => hostHidden || document.hidden || targetFps === 0;
     const sample: Telemetry = {
       fps: 0,
       draw_calls: 0,
@@ -114,14 +151,18 @@ export function Stage() {
     }
     function test(p: [number, number] | null) {
       if (disposed) return;
-      const menuRect = popup.current?.getBoundingClientRect();
       const overMenu =
         p &&
-        menuRect &&
-        menuRect.left <= p[0] * innerWidth &&
-        menuRect.right >= p[0] * innerWidth &&
-        menuRect.top <= p[1] * innerHeight &&
-        menuRect.bottom >= p[1] * innerHeight;
+        [popup.current, bubbleRef.current].some((element) => {
+          const rect = element?.getBoundingClientRect();
+          return (
+            rect &&
+            rect.left <= p[0] * innerWidth &&
+            rect.right >= p[0] * innerWidth &&
+            rect.top <= p[1] * innerHeight &&
+            rect.bottom >= p[1] * innerHeight
+          );
+        });
       state = hitState(state, p && !lost && !hidden() ? overMenu || !!start || hit(p) : null);
       player.rig.setLookAtTarget(p ? 2 * p[0] - 1 : 0, p ? 2 * p[1] - 1 : 0);
       sample.hit_test_state = state ? "mesh" : "background";
@@ -154,6 +195,7 @@ export function Stage() {
       if (state) lastAction = now;
       if (start && e.buttons & 1 && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 4) {
         start = null;
+        void behaviorEvent("drag_start").catch(fail);
         void dragPet().catch(fail);
       }
     }
@@ -169,7 +211,10 @@ export function Stage() {
       lastAction = performance.now();
     }
     function release(e: PointerEvent) {
-      if (start && hit(xy(e))) player.pet();
+      if (start && hit(xy(e))) {
+        player.pet();
+        void behaviorEvent("pet_head").catch(fail);
+      }
       start = null;
     }
     function contextMenu(e: MouseEvent) {
@@ -185,7 +230,14 @@ export function Stage() {
       if (lost || disposed || hidden()) return;
       frame = requestAnimationFrame(draw);
       const interval =
-        1000 / (player.active || t - lastAction < 1200 ? 60 : player.action === "sleep" ? 12 : 30);
+        1000 /
+        (player.active || t - lastAction < 1200
+          ? 60
+          : native
+            ? targetFps
+            : player.action === "sleep"
+              ? 12
+              : 30);
       if (t - last < interval - 0.7) return;
       last = Math.max(last + interval, t - interval * 0.5);
       player.render(renderer, camera, previous ? Math.min(0.1, (t - previous) / 1000) : 0);
@@ -252,8 +304,60 @@ export function Stage() {
     canvas.addEventListener("contextmenu", contextMenu);
     canvas.addEventListener("webglcontextlost", onLoss);
     canvas.addEventListener("webglcontextrestored", restore);
-    window.addEventListener("stage-hidden", onHide);
-    window.addEventListener("stage-shown", onShow);
+    let bubbleTimer: number | undefined;
+    function clear() {
+      window.clearTimeout(bubbleTimer);
+      setBubble(null);
+      localUntil.current = 0;
+      player.clearEffects();
+      setAction("idle");
+      setFace("neutral");
+    }
+    function update({ pet_id, directive, active, actions }: StageUpdate) {
+      if (disposed || lost) return;
+      if (player.rig.petId !== pet_id) {
+        player.switchPet(pet_id);
+        setPet(pet_id);
+      }
+      const paused = targetFps === 0;
+      targetFps = fps[directive.target_fps_tier];
+      if (paused !== (targetFps === 0)) {
+        if (!targetFps) {
+          clear();
+          if (native)
+            void ignoreCursor(true)
+              .then(() => {
+                sample.ignore_cursor_events = true;
+              })
+              .catch(fail);
+        }
+        visibility();
+      }
+      if (hidden()) return;
+      if (!popup.current && !player.active && performance.now() >= localUntil.current) {
+        const action = animations[directive.animation_state] ?? "idle";
+        const face = faces[directive.expression];
+        Object.assign(player, { action, face, charge: 0 });
+        setAction(action);
+        setFace(face);
+      }
+      let text = directive.bubble_text;
+      for (const item of actions) {
+        if (item.kind === "bubble") text = item.data;
+        if (item.kind === "click_through_vfx") player.cast();
+      }
+      if (text) {
+        window.clearTimeout(bubbleTimer);
+        setBubble({ text, runId: active?.run_id });
+        bubbleTimer = window.setTimeout(() => setBubble(null), active ? 15000 : 5000);
+      }
+    }
+    const listeners = [
+      onHost("pet-stage", "stage-hidden", onHide),
+      onHost("pet-stage", "stage-shown", onShow),
+      onHost("pet-stage", "emergency-clear", clear),
+      onHost<StageUpdate>("pet-stage", "director-update", update),
+    ];
     window.addEventListener("resize", resize);
     document.addEventListener("visibilitychange", visibility);
     let timer: number | undefined, stats: number | undefined;
@@ -270,8 +374,8 @@ export function Stage() {
       canvas.removeEventListener("contextmenu", contextMenu);
       canvas.removeEventListener("webglcontextlost", onLoss);
       canvas.removeEventListener("webglcontextrestored", restore);
-      window.removeEventListener("stage-hidden", onHide);
-      window.removeEventListener("stage-shown", onShow);
+      window.clearTimeout(bubbleTimer);
+      listeners.forEach((stop) => stop());
       window.removeEventListener("resize", resize);
       document.removeEventListener("visibilitychange", visibility);
       if (!lost) player.dispose();
@@ -282,6 +386,27 @@ export function Stage() {
   return (
     <div className="stage">
       <canvas ref={ref} aria-label={petLabels[pet] + " · 左键摸头，右键菜单"} data-pet={pet} />
+      {bubble && (
+        <div ref={bubbleRef} className="stage-bubble" role="status">
+          {bubble.text}
+          {bubble.runId && (
+            <div>
+              <button
+                onClick={() =>
+                  void confirmReminder(bubble.runId!).catch((e) => setProblem(JSON.stringify(e)))
+                }
+              >
+                确认
+              </button>
+              <button
+                onClick={() => void skipReminder(bubble.runId!).catch((e) => setProblem(JSON.stringify(e)))}
+              >
+                跳过
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {menu && (
         <div
           ref={popup}
@@ -297,8 +422,12 @@ export function Stage() {
               value={pet}
               onChange={(e) => {
                 const id = e.target.value as PetId;
-                active.current?.switchPet(id);
-                setPet(id);
+                if (isTauri()) {
+                  void behaviorEvent({ switch_pet: id }).catch((e) => setProblem(JSON.stringify(e)));
+                } else {
+                  active.current?.switchPet(id);
+                  setPet(id);
+                }
               }}
             >
               {pets.map((id) => (
@@ -315,6 +444,7 @@ export function Stage() {
               onChange={(e) => {
                 const a = e.target.value as PetAnimationState;
                 const f = defaultFace[a] ?? "neutral";
+                localUntil.current = performance.now() + 5000;
                 setAction(a);
                 setFace(f);
                 Object.assign(active.current!, { action: a, face: f, charge: a === "charge" ? 1 : 0 });
@@ -334,6 +464,7 @@ export function Stage() {
               onChange={(e) => {
                 const f = e.target.value as PetExpression;
                 setFace(f);
+                localUntil.current = performance.now() + 5000;
                 active.current!.face = f;
               }}
             >

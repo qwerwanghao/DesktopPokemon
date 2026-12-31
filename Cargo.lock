@@ -596,12 +596,18 @@ name = "desktop-pokemon-pet"
 version = "0.1.0"
 dependencies = [
  "pet-agent",
+ "pet-behavior",
  "pet-core",
+ "pet-memory",
  "pet-platform",
+ "pet-presence",
+ "pet-security",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

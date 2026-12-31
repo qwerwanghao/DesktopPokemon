@@ -1,8 +1,15 @@
+mod director_host;
+mod tray;
+use director_host::*;
 use pet_core::{AppConfig, AppInfo};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{AppHandle, Emitter};
 
 use pet_platform::{
-    create_platform_adapter, target_monitor, DpapiSmokeResult, MonitorRect, PlatformAdapter,
-    PlatformError, PresenceSignals,
+    target_monitor, DpapiSmokeResult, MonitorRect, PlatformAdapter, PlatformError, PresenceSignals,
 };
 use serde::{Deserialize, Serialize};
 use std::{sync::Mutex, time::Duration};
@@ -43,7 +50,8 @@ struct Telemetry {
 }
 
 struct Spike {
-    platform: Box<dyn PlatformAdapter>,
+    platform: Arc<dyn PlatformAdapter>,
+    stage_hidden: AtomicBool,
     telemetry: Mutex<Option<Telemetry>>,
     overlay_generation: std::sync::atomic::AtomicU64,
     #[cfg(windows)]
@@ -184,10 +192,14 @@ fn spike_status(window: WebviewWindow, state: State<'_, Spike>) -> Result<Status
 fn spike_telemetry(
     window: WebviewWindow,
     state: State<'_, Spike>,
-    sample: Telemetry,
+    mut sample: Telemetry,
 ) -> Result<()> {
     require(&window, STAGE)?;
-    *state.telemetry.lock().map_err(failure)? = Some(sample);
+    let mut slot = state.telemetry.lock().map_err(failure)?;
+    if state.stage_hidden.load(Ordering::SeqCst) {
+        sample.fps = 0.;
+    }
+    *slot = Some(sample);
     Ok(())
 }
 
@@ -236,7 +248,7 @@ fn place(window: &WebviewWindow, m: &MonitorRect, snap: bool) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     OpenStage,
@@ -250,17 +262,59 @@ enum Action {
 }
 
 #[tauri::command]
-async fn spike_window(
-    window: WebviewWindow,
-    state: State<'_, Spike>,
+async fn spike_window(window: WebviewWindow, action: Action, monitor: String) -> Result<()> {
+    let from_overlay = window.label() == OVERLAY;
+    if !from_overlay || !matches!(action, Action::CloseOverlay) {
+        require(&window, "main")?;
+    }
+    request(
+        window.app_handle(),
+        Control::Window(action, monitor, from_overlay),
+    )
+    .await?;
+    Ok(())
+}
+
+fn clear_intervention(app: &AppHandle) -> Result<()> {
+    let close = if let Some(w) = app.get_webview_window(OVERLAY) {
+        w.destroy().map_err(failure)
+    } else {
+        Ok(())
+    };
+    app.emit_to(STAGE, "emergency-clear", ()).map_err(failure)?;
+    close
+}
+
+fn stage_visibility(app: &AppHandle, hidden: bool) -> Result<()> {
+    let state = app.state::<Spike>();
+    let stage = app.get_webview_window(STAGE);
+    if hidden {
+        state.stage_hidden.store(true, Ordering::SeqCst);
+        if let Some(sample) = state.telemetry.lock().map_err(failure)?.as_mut() {
+            sample.fps = 0.;
+        }
+        let clear = clear_intervention(app);
+        if let Some(stage) = stage {
+            stage.hide().map_err(failure)?;
+            app.emit_to(STAGE, "stage-hidden", ()).map_err(failure)?;
+        }
+        clear?;
+    } else if let Some(stage) = stage {
+        stage.show().map_err(failure)?;
+        state.stage_hidden.store(false, Ordering::SeqCst);
+        app.emit_to(STAGE, "stage-shown", ()).map_err(failure)?;
+    }
+    Ok(())
+}
+
+async fn open_window(
+    app: &AppHandle,
     action: Action,
-    monitor: String,
+    monitor: &str,
+    rest: Option<(&str, u64)>,
 ) -> Result<()> {
     use Action::*;
-    if matches!(action, CloseOverlay) && window.label() == OVERLAY {
-        return window.destroy().map_err(failure);
-    }
-    require(&window, "main")?;
+    let state = app.state::<Spike>();
     let label = if matches!(
         action,
         OpenStage | SnapStage | CloseStage | HideStage | ShowStage
@@ -269,38 +323,16 @@ async fn spike_window(
     } else {
         OVERLAY
     };
-    let existing = window.get_webview_window(label);
-    if matches!(action, HideStage | ShowStage) {
-        let stage = existing.ok_or_else(|| failure("stage closed"))?;
-        if matches!(action, HideStage) {
-            if let Some(overlay) = window.get_webview_window(OVERLAY) {
-                overlay.destroy().map_err(failure)?;
-            }
-            stage.hide().map_err(failure)?;
-            return stage
-                .eval("window.dispatchEvent(new Event('stage-hidden'))")
-                .map_err(failure);
-        }
-        stage.show().map_err(failure)?;
-        return stage
-            .eval("window.dispatchEvent(new Event('stage-shown'))")
-            .map_err(failure);
-    }
-    if matches!(action, CloseStage | CloseOverlay) {
-        return existing
-            .ok_or_else(|| failure("window closed"))?
-            .destroy()
-            .map_err(failure);
-    }
+    let existing = app.get_webview_window(label);
     let monitors = state.platform.list_monitors().await?;
-    let m = target_monitor(&monitors, &monitor)?;
+    let m = target_monitor(&monitors, monitor)?;
     if matches!(action, SnapStage) {
         return place(&existing.ok_or_else(|| failure("stage closed"))?, m, true);
     }
     if existing.is_some() {
         return Err(failure("window already open"));
     }
-    let route = match action {
+    let mut route = match action {
         OpenStage => {
             *state.telemetry.lock().map_err(failure)? = None;
             "index.html?window=pet-stage"
@@ -308,23 +340,26 @@ async fn spike_window(
         Vfx => "index.html?window=vfx-overlay&mode=vfx",
         RestMask => "index.html?window=vfx-overlay&mode=rest_mask",
         _ => return Err(PlatformError::Unsupported("invalid window action")),
-    };
+    }
+    .to_owned();
+    if let Some((run_id, duration)) = rest {
+        route.push_str(&format!("&duration_ms={duration}&run_id={run_id}"));
+    }
     let mask = matches!(action, RestMask);
-    let child =
-        WebviewWindowBuilder::new(window.app_handle(), label, WebviewUrl::App(route.into()))
-            .title(label)
-            .transparent(true)
-            .decorations(false)
-            .shadow(false)
-            .always_on_top(true)
-            .visible(false)
-            .focused(false)
-            .focusable(!matches!(action, Vfx))
-            .skip_taskbar(true)
-            .resizable(false)
-            .inner_size(320., 320.)
-            .build()
-            .map_err(failure)?;
+    let child = WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
+        .title(label)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .visible(false)
+        .focused(false)
+        .focusable(!matches!(action, Vfx))
+        .skip_taskbar(true)
+        .resizable(false)
+        .inner_size(320., 320.)
+        .build()
+        .map_err(failure)?;
     let show = || -> Result<()> {
         child.set_ignore_cursor_events(!mask).map_err(failure)?;
         #[cfg(windows)]
@@ -344,29 +379,35 @@ async fn spike_window(
     show().inspect_err(|_| {
         let _ = child.destroy();
     })?;
-    if label == OVERLAY {
-        // A failed webview load must never leave a permanent input mask.
-        // Keep only the generation and the app handle after this command.
-        let generation = state
-            .overlay_generation
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(if mask { 25 } else { 10 })).await;
-            if app
-                .state::<Spike>()
-                .overlay_generation
-                .load(std::sync::atomic::Ordering::SeqCst)
-                == generation
-            {
-                if let Some(overlay) = app.get_webview_window(OVERLAY) {
-                    let _ = overlay.destroy();
-                }
-            }
-        });
+    if label == STAGE {
+        state.stage_hidden.store(false, Ordering::SeqCst);
+    } else {
+        // Bound a blank input mask separately from the displayed countdown.
+        arm_watchdog(
+            app,
+            if rest.is_some() {
+                5000
+            } else if mask {
+                25_000
+            } else {
+                10_000
+            },
+        );
     }
     Ok(())
+}
+
+fn arm_watchdog(app: &AppHandle, timeout_ms: u64) {
+    let generation = app
+        .state::<Spike>()
+        .overlay_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
+        let _ = request(&app, Control::Timeout(generation)).await;
+    });
 }
 
 // Reconcile changed work areas even when the console is minimized.
@@ -423,22 +464,13 @@ pub fn run() {
         .expect("tokio");
     tauri::async_runtime::set(runtime.handle().clone());
     tauri::Builder::default()
-        .manage(Spike {
-            platform: create_platform_adapter(),
-            telemetry: Mutex::default(),
-            overlay_generation: Default::default(),
-            #[cfg(windows)]
-            probe: Mutex::default(),
-        })
         .setup(|app| {
+            director_host::start(app.handle())?;
+            tray::install(app)?;
             tauri::async_runtime::spawn(watch_displays(app.handle().clone()));
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                window.app_handle().exit(0);
-            }
-        })
+        .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
             app_info,
             platform_kind,
@@ -453,7 +485,18 @@ pub fn run() {
             spike_window,
             set_pet_ignore_cursor_events,
             pet_pointer,
-            drag_pet
+            drag_pet,
+            director_snapshot,
+            director_set_mode,
+            director_set_lock_opt_in,
+            director_confirm_reminder,
+            director_skip_reminder,
+            director_emergency_recover,
+            director_behavior_event,
+            director_list_rules,
+            director_save_rule,
+            director_delete_rule,
+            director_overlay_ready,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run DesktopPokemonPet");

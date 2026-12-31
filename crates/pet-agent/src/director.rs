@@ -4,6 +4,8 @@
 //! verification_json.duration_ms. Custom schedules can also use next_due_ms
 //! alone for a one-shot reminder. Rule text is display data, never executable.
 mod desktop;
+mod workspace;
+pub use workspace::*;
 mod schedule;
 use desktop::Desktop;
 pub use schedule::DirectorPolicy;
@@ -46,7 +48,8 @@ pub struct DirectorContext {
 
 /// Platform effects are observations or requests, not proof of a health outcome.
 /// The host renders visual actions and clears overlay, VFX and audio together.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "data")]
 pub enum DirectorAction {
     QuietBadge,
     Bubble(String),
@@ -128,15 +131,7 @@ impl<'a> PetDirector<'a> {
     ) -> Result<Self> {
         let db = &*runtime.db;
         db.pet(pet_id)?;
-        let behavior = match db.pet_state(pet_id) {
-            Ok(row) => BehaviorEngine::from_state(
-                species,
-                serde_json::from_value(json!(row))?,
-                fastrand::u64(..),
-            ),
-            Err(MemoryError::InvalidState) => BehaviorEngine::new(species, now_ms),
-            Err(e) => return Err(e),
-        };
+        let behavior = Self::load_behavior(db, pet_id, species, now_ms)?;
         Ok(Self {
             desktop: Desktop {
                 db,
@@ -167,6 +162,59 @@ impl<'a> PetDirector<'a> {
             scheduler: Scheduler::default(),
             active: None,
             cooldown_until: i64::MIN,
+        })
+    }
+
+    fn load_behavior(
+        db: &MemoryDb,
+        pet_id: &str,
+        species: PetSpecies,
+        now_ms: i64,
+    ) -> Result<BehaviorEngine> {
+        Ok(match db.pet_state(pet_id) {
+            Ok(row) => BehaviorEngine::from_state(
+                species,
+                serde_json::from_value(json!(row))?,
+                fastrand::u64(..),
+            ),
+            Err(MemoryError::InvalidState) => BehaviorEngine::new(species, now_ms),
+            Err(e) => return Err(e),
+        })
+    }
+
+    pub fn policy(&self) -> DirectorPolicy {
+        self.desktop.policy
+    }
+
+    pub fn set_policy(&mut self, policy: DirectorPolicy) {
+        // A running reminder must not continue up a ladder authorized by a
+        // previous mode. The next tick rolls back before scheduling again.
+        if self.desktop.global.mode != policy.mode {
+            if let Some(rem) = &self.active {
+                rem.cancel.cancel();
+            }
+        }
+        self.desktop.global = policy;
+        self.desktop.policy = policy;
+    }
+
+    pub fn pet_id(&self) -> &str {
+        &self.pet_id
+    }
+
+    pub fn behavior_state(&self) -> &pet_behavior::PetBehaviorState {
+        self.behavior.state()
+    }
+
+    pub fn active_summary(&self) -> Option<ActiveReminderSummary> {
+        self.active.as_ref().map(|r| ActiveReminderSummary {
+            run_id: r.run.id.clone(),
+            rule_id: r.rule.id.clone(),
+            rule_type: r.rule.rule_type,
+            title: r.rule.title.clone(),
+            rung: r.run.escalation_rung,
+            verification_class: r.run.verification_class,
+            started_at_ms: r.run.started_at_ms,
         })
     }
 
@@ -398,23 +446,40 @@ impl<'a> PetDirector<'a> {
                 return Ok(feedback);
             }
         }
-        if rem.rule.rule_type == RuleType::LookAway
-            && rem
-                .overlay_since
-                .is_some_and(|start| now >= start.saturating_add_unsigned(rem.duration))
+        if rem
+            .overlay_since
+            .is_some_and(|start| now >= start.saturating_add_unsigned(rem.duration))
         {
-            self.settle(
-                LookAwayStatus::CountdownFinished.class(),
-                None,
-                now,
-                actions,
-            )
-            .await?;
+            if rem.rule.rule_type == RuleType::LookAway {
+                self.settle(
+                    LookAwayStatus::CountdownFinished.class(),
+                    None,
+                    now,
+                    actions,
+                )
+                .await?;
+            } else {
+                // An elapsed mask never verifies drinking or standing. Release
+                // reversible effects without promoting the reminder to success.
+                io.restore(Some(&rem.run.id), "overlay_elapsed", actions)
+                    .await?;
+                rem.overlay_since = None;
+            }
         } else if matches!(sample.state, Present | LikelyPresent) {
             io.advance(rem, sample.evidence_json["audio_active"] == true, actions)
                 .await?;
         }
         Ok(feedback)
+    }
+
+    /// A webview creation/paint failure is neither a skip nor a completed timer.
+    pub async fn overlay_failed(&mut self, run_id: &str, now: i64) -> Result<Vec<DirectorAction>> {
+        if self.active_run().is_none_or(|run| run.id != run_id) {
+            return Err(MemoryError::InvalidState);
+        }
+        let mut actions = Vec::new();
+        self.settle(Unverifiable, None, now, &mut actions).await?;
+        Ok(actions)
     }
 
     /// Only the trusted host can acknowledge a displayed overlay. An emitted
