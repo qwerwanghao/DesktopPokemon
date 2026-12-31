@@ -175,6 +175,16 @@ export function download(name: string, text: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+export function downloadBinary(name: string, bytes: Uint8Array, mime: string) {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const url = URL.createObjectURL(new Blob([copy], { type: mime }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 export function ImportFile({ label, load }: { label: string; load: (text: string) => Promise<void> }) {
   const ref = useRef<HTMLInputElement>(null);
   const { run, disabled } = useAction();

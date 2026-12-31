@@ -168,6 +168,12 @@ export function useSession() {
       refresh: () => refresh((n) => n + 1),
     });
   }, [connected, platform, attempt]);
+  const healthConfirmed = useRef(false);
+  useEffect(() => {
+    if (!connected || !director || healthConfirmed.current) return;
+    healthConfirmed.current = true;
+    void ipc.confirmStartupHealthy().catch(() => {});
+  }, [connected, director]);
   const settings = useResource(connected && visible, ipc.workspaceSettings, tick);
   const error = connectionError || pollError || settings.error;
   return {

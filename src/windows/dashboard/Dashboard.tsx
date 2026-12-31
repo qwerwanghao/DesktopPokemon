@@ -1,7 +1,8 @@
 import { useState } from "react";
+import * as ipc from "../../ipc";
 import { PokeballBrandMark, PokeballNavIcon, Icon } from "../shared/icons";
-import { useDashboard } from "./session";
-import { Emergency, Tag } from "./shared";
+import { useAction, useDashboard } from "./session";
+import { Confirm, Emergency, Tag } from "./shared";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { SoulEditor } from "./SoulEditor";
@@ -27,6 +28,7 @@ export const pages = [
 export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
   const [page, choose] = useState(initialPage);
   const { platform, director, settings, error, retry, message, announce } = useDashboard();
+  const { run, disabled } = useAction();
   const [title, , Page] = pages[page];
   const mode = error
     ? "连接失败"
@@ -73,7 +75,30 @@ export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
             </details>
           </div>
         )}
-        {settings?.config_warning && <p role="alert">配置校验失败，已使用默认值。保存前请检查配置。</p>}
+        {settings?.config_warning && (
+          <p role="alert">
+            {settings.config_warning_detail || "配置校验失败，已使用默认值。保存前请检查配置。"}
+          </p>
+        )}
+        {settings?.pending_update?.rollback_recommended && (
+          <div role="alert" className="actions banner">
+            <strong>
+              检测到更新后连续启动异常（{settings.pending_update.from_version} →{" "}
+              {settings.pending_update.to_version}，已记录 {settings.pending_update.failed_starts} 次）
+            </strong>
+            <Confirm
+              label="一键回滚并退出"
+              title="回滚到更新前备份并退出？"
+              disabled={disabled}
+              confirm={() => run(ipc.rollbackUpdate)}
+            >
+              <p>将校验并恢复更新前的数据库和配置快照，然后退出应用。请重新打开以完成回滚。</p>
+            </Confirm>
+            <button disabled={disabled} onClick={() => run(ipc.dismissRollback, true)}>
+              继续使用当前版本
+            </button>
+          </div>
+        )}
         {director?.error && (
           <details role="alert">
             <summary>伙伴运行异常，查看详情</summary>

@@ -128,7 +128,10 @@ async fn config_credentials_probe_and_route() -> Result<()> {
     for name in ["app.json", "app.json.bak"] {
         let raw = fs::read_to_string(f.root.path().join("config").join(name))?;
         assert!(!raw.contains(secret));
-        assert_eq!(serde_json::from_str::<Value>(&raw)?["config_version"], 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw)?["config_version"],
+            pet_core::CURRENT_CONFIG_VERSION
+        );
     }
     f.cmd(json!({"op":"delete_provider","id":"test"})).await?;
     assert!(f.secrets.get_secret("test", "api_key")?.is_none());

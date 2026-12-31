@@ -74,7 +74,56 @@ impl RetentionPolicy {
 
 /// Inspect text and decoded JSON/JSONL, including escaped keys and values.
 pub fn validate_export_bundle_clean(serialized_text: &str) -> Result<(), &'static str> {
-    let redactor = Redactor::default();
+    validate_with_redactor(serialized_text, Redactor::default())
+}
+
+/// Stricter check for diagnostic JSON bundles: also rejects emails, phones, user profile paths,
+/// and the active account name when formatted as a path segment.
+pub fn validate_diagnostic_bundle_clean(serialized_text: &str) -> Result<(), &'static str> {
+    validate_with_redactor(serialized_text, Redactor::diagnostic())?;
+    check_diagnostic_paths_clean(serialized_text)
+}
+
+/// Stricter check for plain-text diagnostic logs (`[timestamp] ...`), skipping JSON syntax parsing.
+pub fn validate_diagnostic_text_clean(text: &str) -> Result<(), &'static str> {
+    let redactor = Redactor::diagnostic();
+    if redactor.redact(text) != text {
+        return Err("sensitive data in diagnostic log");
+    }
+    check_diagnostic_paths_clean(text)
+}
+
+fn check_diagnostic_paths_clean(serialized_text: &str) -> Result<(), &'static str> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    static USER_PATH_FRAGMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:[a-z]:[\\/]+users[\\/]|users[\\/]|/(?:home|users)/)"#).unwrap()
+    });
+    if USER_PATH_FRAGMENT.is_match(serialized_text) {
+        return Err("user path in diagnostic bundle");
+    }
+
+    for var in ["USER", "USERNAME"] {
+        if let Ok(user) = std::env::var(var) {
+            if user.len() >= 4
+                && user
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                let pattern = format!(r#"(?i)[\\/]{}(?:[\\/\s"':]|$)"#, regex::escape(&user));
+                if let Ok(re) = Regex::new(&pattern) {
+                    if re.is_match(serialized_text) {
+                        return Err("username path segment in diagnostic bundle");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_with_redactor(serialized_text: &str, redactor: Redactor) -> Result<(), &'static str> {
     let error = "sensitive data in export";
     if redactor.redact(serialized_text) != serialized_text {
         return Err(error);

@@ -167,15 +167,18 @@
 - **Windows 真机测试**：实测双宠无缝热切（含耿鬼吐槽皮卡丘历史记录）、全量技能穿透特效、按住热键说话转文字并执行提醒、全屏特效结束后 60s 内存回落至预算内。
 - **人工验收点**：耿鬼通过同 `M2` 标准的 6 维视觉验收；完整体验 Dashboard 全部 8 个页面无占位 UI。
 - **完成定义（DoD）**：所有 `[V1-Must]` 页面与功能真实接通后端，未启用的 `[V1-Optional]` 明确显示 `Disabled` / `Not Configured`。
-- **当前验收状态（2026-12-31）**：
+- **当前验收状态（2027-01-01）**：
   - `M8-A`（耿鬼程序化 3D、双宠全量 6 大技能特效、Web Audio 合成音效、Rust 三宠种子与无损升级）已于 `2026-12-31` 通过六维人工视觉签核（`6/6 PASS`，见 [bench/m8-gengar-visual-report.md](../bench/m8-gengar-visual-report.md)）；双平台 CI `dev/m8a-gengar-vfx-audio-ci` Run `52901513760` 全绿（Windows 制品 `18304742270`）。
-  - 接下来按串行两阶段推进 `M8-B`：`M8-B1`（纯 Rust 工作区控制门面、薄 Tauri IPC、Spotlight 悬浮窗与 PTT/ASR/Windows 原生 TTS 接线）与 `M8-B2`（完整 8 页 Dashboard UI 与端到端烟测）。Windows 11 真机核显/内存/物理音频/60s 回落待实测补录。
+  - `M8-B`（纯 Rust 工作区控制门面、薄 Tauri IPC、Spotlight、PTT/ASR/TTS、8 页 Dashboard 及方案 2 UI 重构与耿鬼 v2 头像）已于 `2027-01-01` 完成 Windows 11 人工功能验收（产物 `48e86dc`），定量性能基准（特效 60s 内存回落与托盘隐藏 GPU 3D 复测）统一并入 `M9-B` 收口。
 
 ---
 
 ### `M9`（发布门禁）— 安装卸载、自动更新、迁移诊断与 72 小时 Windows 长稳验收
 
-- **范围标签与前置依赖**：`[V1-Must]`；前置：`M8`。
+- **范围标签与前置依赖**：`[V1-Must]`；前置：`M8`（已于 `2027-01-01` 通过开发阶段 Windows 11 验收）。
+- **当前验收状态（2027-01-01）**：
+  - **`M9-A` 发布工程交付完成**（本地分支 `qwerwanghao/m9-release-gate`）：完成 `config_version` v1→v2 迁移与高版本防写保护、SQLite v1→v2 失败回滚单测、Ed25519 签名验证与更新前备份/2 次启动失败回滚、Panic 日志与音量同步恢复、脱敏诊断 ZIP 导出、Dashboard「启动与更新」及回滚横幅、Per-User NSIS/MSI 安装包配置与卸载双路径（保留/彻底清除凭据与数据）、`.github/workflows/release.yml` 与 `bench/m9-release-acceptance-checklist.md`。
+  - **`M9-B` 待真机验收**：Per-User NSIS/MSI 安装卸载演练、更新/回滚演练、诊断包人工核验、`bench/measure-windows.ps1` 5 大基准场景（含托盘隐藏 GPU 3D 复测）及 6 项 `Deferred → M9` 门禁待执行（见 [bench/m9-release-acceptance-checklist.md](../bench/m9-release-acceptance-checklist.md)）；未经全部实测通过不合入远程 `master`、不发布 Release。
 - **修改范围**：`src-tauri/tauri.conf.json`（NSIS/MSI/Updater 公钥）、`crates/pet-memory/`（迁移回滚校验）、诊断包导出、`.github/workflows/release.yml`、`bench/results/soak-72h-*`。
 - **交付物**：签名可更新的 Per-User NSIS 与 MSI 安装包、自动配置/DB 迁移与失败回滚、Ed25519 验签自动更新器、一键脱敏诊断包、干净卸载器（保留/彻底清除双选项）、72 小时 Windows 连续稳定性压测报告与正式 V1 发布清单。
 - **运行命令**：

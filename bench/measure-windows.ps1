@@ -2,11 +2,11 @@
 [CmdletBinding()]
 param(
     [string]$ProcessName = 'DesktopPokemonPet',
-    [ValidateSet('idle-spike','vfx-burst-10x','hidden-tray-15m','fullscreen-dnd-15m','soak-72h')]
+    [ValidateSet('idle-spike','idle-30m','vfx-burst-10x','hidden-tray-15m','fullscreen-dnd-15m','soak-72h')]
     [string]$Scenario = 'idle-spike',
     [ValidateRange(1,10080)][int]$DurationMinutes = 10,
     [ValidateRange(1,3600)][int]$SampleIntervalSeconds = 1,
-    [string]$BaselinePath = 'bench/baseline-windows.template.json',
+    [string]$BaselinePath = 'bench/baseline-windows.json',
     [string]$OutputDir = 'bench/results',
     [switch]$CheckBudget = $true,
     [ValidateRange(0,100)][double]$RegressionPct = 15
@@ -152,7 +152,8 @@ function Get-Summary($Rows) {
 }
 
 function Test-Regression($Stats, $Baseline, $Name, $Tolerance) {
-    $limits = $Baseline.scenarios.$Name
+    $budgetKey = if ($Name -eq 'idle-30m') { 'idle-spike' } else { $Name }
+    $limits = $Baseline.scenarios.$budgetKey
     $factor = 1 + $Tolerance / 100.0
     $burst = $Name -eq 'vfx-burst-10x'
     $metric = if ($burst) { 'peak' } else { 'mean' }
@@ -163,7 +164,7 @@ function Test-Regression($Stats, $Baseline, $Name, $Tolerance) {
     if ($Stats.total_private_ws_mb[$metric] -gt $limits.private_ws_mb*$factor) { "private WS $metric" }
     if ($Stats.cpu_pct[$metric] -gt $limits.cpu_pct*$factor) { "CPU $metric" }
     if ($null -ne $Stats.gpu_3d_pct -and $Stats.gpu_3d_pct[$metric] -gt $limits.gpu_3d_pct*$factor) { "GPU $metric" }
-    if ($Name -eq 'idle-spike' -and $Stats.total_private_ws_mb.peak -gt $Baseline.idle_hard_mb) { 'idle hard limit' }
+    if (($Name -eq 'idle-spike' -or $Name -eq 'idle-30m') -and $Stats.total_private_ws_mb.peak -gt $Baseline.idle_hard_mb) { 'idle hard limit' }
     if ($burst -and $Stats.total_private_ws_mb.last -gt $Baseline.scenarios.'idle-spike'.private_ws_mb*1.15) { 'VFX recovery' }
     if ($Name -eq 'soak-72h') {
         if ($null -eq $Stats.ram_slope_mb_per_hr) { 'insufficient post-warmup samples' }

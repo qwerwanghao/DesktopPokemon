@@ -332,10 +332,28 @@ export interface VoiceStatus {
   cloud_tts: Availability;
   local_whisper_cpp: Availability;
 }
+export interface UpdateSettings {
+  auto_check: boolean;
+}
+export interface PendingUpdateStatus {
+  from_version: string;
+  to_version: string;
+  failed_starts: number;
+  rollback_recommended: boolean;
+  created_at_ms: number;
+}
+export interface UpdateCheckResult {
+  current_version: string;
+  available: boolean;
+  target_version: string | null;
+  notes: string | null;
+  pub_date: string | null;
+}
 export type RetentionDays = 30 | 90 | 180 | 365;
 export interface WorkspaceSettings {
-  config_version: 1;
+  config_version: number;
   config_warning: boolean;
+  config_warning_detail?: string | null;
   providers: {
     config: ProviderConfig;
     descriptor: ProviderDescriptor;
@@ -352,6 +370,9 @@ export interface WorkspaceSettings {
   voice: VoiceSettings;
   voice_status: VoiceStatus;
   whisper_has_secret: boolean;
+  updates: UpdateSettings;
+  autostart: boolean;
+  pending_update?: PendingUpdateStatus | null;
 }
 export type SoulId = "pikachu" | "gengar";
 export interface Soul {
@@ -489,6 +510,25 @@ export const importMemories = (bundle: string) => admin<string[]>("import_memori
 export const backupDatabase = () => admin<string>("backup");
 export const listBackups = () => admin<string[]>("backups");
 export const exportDiagnostics = () => admin<string>("diagnostics");
+export const saveUpdates = (updates: UpdateSettings) => admin("save_updates", { updates });
+export const setAutostart = (enabled: boolean) =>
+  admin<{ autostart: boolean }>("set_autostart", { enabled });
+export const dismissRollback = () => admin<{ cleared: boolean }>("dismiss_rollback");
+export const rollbackUpdate = () =>
+  call<void>("workspace_maintenance", { command: { op: "rollback_update" } }).catch(packFailure);
+export const confirmStartupHealthy = () => call<boolean>("confirm_startup_healthy").catch(packFailure);
+export const checkForUpdate = () => call<UpdateCheckResult>("check_for_update").catch(packFailure);
+export const installUpdate = () => call<string>("install_update").catch(packFailure);
+export async function exportDiagnosticZip(): Promise<{ filename: string; bytes: Uint8Array } | null> {
+  const payload = await call<ArrayBuffer>("export_diagnostic_zip").catch(packFailure);
+  if (!payload) return null;
+  const view = new DataView(payload);
+  const nameLen = view.getUint32(0, true);
+  const nameEnd = 4 + nameLen;
+  if (nameEnd > payload.byteLength) throw Error("诊断包响应格式无效");
+  const filename = new TextDecoder().decode(payload.slice(4, nameEnd));
+  return { filename, bytes: new Uint8Array(payload.slice(nameEnd)) };
+}
 export const restoreDatabase = (name: string) =>
   call<void>("workspace_maintenance", { command: { op: "restore", name } }).catch(packFailure);
 export const factoryWipe = (confirmation: string, delete_pets: boolean, delete_skills: boolean) =>

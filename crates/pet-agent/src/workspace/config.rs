@@ -102,27 +102,40 @@ pub struct Server {
     #[serde(default)]
     pub read_only: Vec<String>,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateSettings {
+    pub auto_check: bool,
+}
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { auto_check: true }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
-    config_version: u32,
+    pub config_version: u32,
     pub providers: BTreeMap<String, Provider>,
     pub routes: Routes,
     pub policy: Policy,
     pub servers: BTreeMap<String, Server>,
     pub retention: [u16; 3],
     pub voice: VoiceSettings,
+    #[serde(default)]
+    pub updates: UpdateSettings,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
-            config_version: 1,
+            config_version: pet_core::CURRENT_CONFIG_VERSION,
             providers: Default::default(),
             routes: Default::default(),
             policy: Default::default(),
             servers: Default::default(),
             retention: [90, 90, 180],
             voice: Default::default(),
+            updates: Default::default(),
         }
     }
 }
@@ -190,9 +203,80 @@ fn arguments(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+fn migrate_v1_to_v2(mut value: Value) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        obj.entry("updates".to_owned())
+            .or_insert_with(|| json!({ "auto_check": true }));
+        obj.insert(
+            "config_version".to_owned(),
+            json!(pet_core::CURRENT_CONFIG_VERSION),
+        );
+    }
+    value
+}
+
+fn salvage_config(value: &Value) -> Config {
+    let mut cfg = Config::default();
+    if let Some(obj) = value.as_object() {
+        if let Some(v) = obj.get("providers") {
+            if let Ok(providers) = serde_json::from_value(v.clone()) {
+                cfg.providers = providers;
+            }
+        }
+        if let Some(v) = obj.get("routes") {
+            if let Ok(mut routes) = serde_json::from_value::<Routes>(v.clone()) {
+                for slot in [&mut routes.fast, &mut routes.strong, &mut routes.fallback] {
+                    if slot
+                        .as_ref()
+                        .is_some_and(|id| !cfg.providers.contains_key(id))
+                    {
+                        *slot = None;
+                    }
+                }
+                if routes.allow_paid_fallback && routes.fallback.is_none() {
+                    routes.allow_paid_fallback = false;
+                }
+                cfg.routes = routes;
+            }
+        }
+        if let Some(v) = obj.get("policy") {
+            if let Ok(policy) = serde_json::from_value(v.clone()) {
+                cfg.policy = policy;
+            }
+        }
+        if let Some(v) = obj.get("servers") {
+            if let Ok(servers) = serde_json::from_value(v.clone()) {
+                cfg.servers = servers;
+            }
+        }
+        if let Some(v) = obj.get("retention") {
+            if let Ok(days) = serde_json::from_value::<[u16; 3]>(v.clone()) {
+                if RetentionPolicy::new(days[0], days[1], days[2]).is_ok() {
+                    cfg.retention = days;
+                }
+            }
+        }
+        if let Some(v) = obj.get("voice") {
+            if let Ok(voice) = serde_json::from_value(v.clone()) {
+                cfg.voice = voice;
+            }
+        }
+        if let Some(v) = obj.get("updates") {
+            if let Ok(updates) = serde_json::from_value(v.clone()) {
+                cfg.updates = updates;
+            }
+        }
+    }
+    cfg
+}
+
 impl Workspace {
     pub(super) fn current(&self) -> Config {
         self.config.read().unwrap().clone()
+    }
+    fn set_warning(&self, detail: Option<String>) {
+        self.warning.store(detail.is_some(), Ordering::Release);
+        *self.warning_detail.write().unwrap() = detail;
     }
     pub(super) fn load(&self) -> Result<()> {
         let path = self.root.join("config/app.json");
@@ -200,17 +284,75 @@ impl Workspace {
             return self.change(|_| {});
         }
         let raw = fs::read(&path)?;
-        if let Ok(c) = serde_json::from_slice::<Config>(&raw) {
-            if self.validate(&c).is_ok() {
-                *self.config.write().unwrap() = c;
-                return Ok(());
+        let Ok(value) = serde_json::from_slice::<Value>(&raw) else {
+            self.set_warning(Some(
+                "配置文件 JSON 语法损坏，已使用默认值（原文件未覆盖）".into(),
+            ));
+            return Ok(());
+        };
+        let version = value.get("config_version").and_then(Value::as_u64);
+        match version {
+            Some(v) if v > u64::from(pet_core::CURRENT_CONFIG_VERSION) => {
+                self.config_too_new.store(true, Ordering::Release);
+                self.set_warning(Some(format!(
+                    "配置文件版本 v{v} 高于当前应用支持的版本 v{}，已拒绝写入以防损坏，请升级应用",
+                    pet_core::CURRENT_CONFIG_VERSION
+                )));
+                Ok(())
+            }
+            Some(1) => {
+                let bak = path.with_extension("json.v1.bak");
+                if !bak.try_exists()? {
+                    atomic_replace(&bak, &raw, false)?;
+                }
+                let migrated = migrate_v1_to_v2(value);
+                if let Ok(c) = serde_json::from_value::<Config>(migrated.clone()) {
+                    if self.validate(&c).is_ok() {
+                        atomic(&path, &serde_json::to_vec_pretty(&c)?)?;
+                        *self.config.write().unwrap() = c;
+                        self.set_warning(None);
+                        return Ok(());
+                    }
+                }
+                let salvaged = salvage_config(&migrated);
+                if self.validate(&salvaged).is_ok() {
+                    *self.config.write().unwrap() = salvaged;
+                }
+                self.set_warning(Some(
+                    "旧版配置部分字段无效，已安全降级默认值（原文件已保留）".into(),
+                ));
+                Ok(())
+            }
+            Some(v) if v == u64::from(pet_core::CURRENT_CONFIG_VERSION) => {
+                if let Ok(c) = serde_json::from_value::<Config>(value.clone()) {
+                    if self.validate(&c).is_ok() {
+                        *self.config.write().unwrap() = c;
+                        self.set_warning(None);
+                        return Ok(());
+                    }
+                }
+                let salvaged = salvage_config(&value);
+                if self.validate(&salvaged).is_ok() {
+                    *self.config.write().unwrap() = salvaged;
+                }
+                self.set_warning(Some(
+                    "配置存在未知或损坏字段，已降级为安全默认值并保留原文件".into(),
+                ));
+                Ok(())
+            }
+            _ => {
+                self.set_warning(Some(
+                    "配置文件版本缺失或无效，已使用默认值（原文件已保留）".into(),
+                ));
+                Ok(())
             }
         }
-        self.warning.store(true, Ordering::Release);
-        Ok(())
     }
     pub(super) fn change(&self, edit: impl FnOnce(&mut Config)) -> Result<()> {
         self.running()?;
+        if self.config_too_new.load(Ordering::Acquire) {
+            return Err("配置文件版本高于当前应用，拒绝覆盖，请先升级应用".into());
+        }
         let mut state = self.config.write().unwrap();
         let mut next = state.clone();
         edit(&mut next);
@@ -221,14 +363,14 @@ impl Workspace {
         }
         atomic(&path, &serde_json::to_vec_pretty(&next)?)?;
         *state = next;
-        self.warning.store(false, Ordering::Release);
+        self.set_warning(None);
         Ok(())
     }
     pub(super) fn validate(&self, c: &Config) -> Result<()> {
         let [a, b, d] = c.retention;
         RetentionPolicy::new(a, b, d)?;
         let r = &c.routes;
-        if c.config_version != 1
+        if c.config_version != pet_core::CURRENT_CONFIG_VERSION
             || c.policy.volume_dim_percent > 100
             || !(1..=86400).contains(&c.policy.grace_seconds)
             || !budget_valid(r.limits)

@@ -81,6 +81,9 @@ pub struct Workspace {
     secrets: Arc<SecretStore>,
     config: RwLock<Config>,
     warning: AtomicBool,
+    warning_detail: RwLock<Option<String>>,
+    config_too_new: AtomicBool,
+    pending_update: Mutex<Option<crate::release::PendingUpdateStatus>>,
     skills: Arc<SkillRegistry>,
     souls: Mutex<BTreeMap<String, Arc<Soul>>>,
     runtime: AsyncMutex<AgentRuntime<'static>>,
@@ -139,6 +142,9 @@ impl Workspace {
             skills,
             config: Default::default(),
             warning: false.into(),
+            warning_detail: Default::default(),
+            config_too_new: false.into(),
+            pending_update: Default::default(),
             souls: Default::default(),
             runtime: AsyncMutex::new(runtime),
             admin: Default::default(),
@@ -158,6 +164,64 @@ impl Workspace {
     }
     pub fn set_hotkeys(&self, emergency: bool, spotlight: bool) {
         *self.hotkeys.lock().unwrap() = [emergency, spotlight];
+    }
+    pub fn set_pending_update(&self, status: Option<crate::release::PendingUpdateStatus>) {
+        *self.pending_update.lock().unwrap() = status;
+    }
+    pub fn pending_update(&self) -> Option<crate::release::PendingUpdateStatus> {
+        self.pending_update.lock().unwrap().clone()
+    }
+    pub fn prepare_update(
+        &self,
+        from_version: &str,
+        to_version: &str,
+    ) -> Result<crate::release::PendingUpdateMarker> {
+        let marker = crate::release::prepare_update_snapshot(
+            &self.root,
+            &self.db,
+            from_version,
+            to_version,
+            now(),
+        )?;
+        self.set_pending_update(Some(crate::release::PendingUpdateStatus::from(&marker)));
+        Ok(marker)
+    }
+    pub fn export_diagnostic_zip(
+        &self,
+        perf_snapshot: Option<Value>,
+        webview2_version: Option<&str>,
+    ) -> Result<(String, Vec<u8>)> {
+        self.gateway("workspace.admin", None, &Value::Null)?;
+        let c = self.current();
+        let at = now();
+        let crash_events = self.db.recent_audit_events("crash", 200)?.len();
+        let summary = json!({
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "os_version": pet_platform::host_os_version(),
+            "webview2_version": webview2_version,
+            "config_version": c.config_version,
+            "config_warning": self.warning.load(Ordering::Acquire),
+            "config_summary": {
+                "providers_count": c.providers.len(),
+                "servers_count": c.servers.len(),
+                "allow_paid_fallback": c.routes.allow_paid_fallback,
+                "lock_screen_opt_in": crate::lock_screen_opt_in(&self.db, at),
+                "tts_enabled": c.voice.tts_enabled,
+                "auto_check_updates": c.updates.auto_check,
+                "retention_days": c.retention,
+            },
+            "usage_totals": self.db.usage_totals(None, at)?,
+            "recovery_summary": {
+                "recent_crash_audit_count": crash_events,
+            },
+            "latest_perf_snapshot": perf_snapshot,
+            "pending_update": self.pending_update(),
+        });
+        Ok(crate::release::build_diagnostic_zip(
+            &self.root, &summary, at,
+        )?)
     }
     pub fn set_focus(&self, dnd: bool) {
         self.focus.store(dnd, Ordering::Release)
@@ -255,6 +319,11 @@ impl Workspace {
             Maintenance::Restore { name } => {
                 if !self.backups()?.contains(name) {
                     return Err("备份不存在".into());
+                }
+            }
+            Maintenance::RollbackUpdate => {
+                if crate::release::read_pending_marker(&self.root)?.is_none() {
+                    return Err("没有可回滚的待确认更新".into());
                 }
             }
         }

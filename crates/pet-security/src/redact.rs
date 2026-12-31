@@ -28,6 +28,11 @@ impl Redactor {
         static USER: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r#"(?i)([a-z]:[\\/]+users[\\/]+)[^\\/\r\n"<>:|?*]+"#).unwrap()
         });
+        static DIAG_WIN_USER: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"(?i)[a-z]:[\\/]+users[\\/]+[^\\/\r\n"<>:|?*]+"#).unwrap()
+        });
+        static DIAG_UNIX_USER: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r#"(?i)/(?:home|users)/[^/\r\n"'<>:|?*]+"#).unwrap());
         static EMAIL: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i)[\w.%+-]+@[\w.-]+\.[a-z]{2,}").unwrap());
         static PHONE: LazyLock<Regex> = LazyLock::new(|| {
@@ -37,12 +42,13 @@ impl Redactor {
         let s = SECRET.replace_all(input, "[REDACTED_SECRET]");
         let s = QUOTED.replace_all(&s, r#"$1"[REDACTED]""#);
         let s = PARAM.replace_all(&s, "$1[REDACTED]");
-        let s = USER.replace_all(&s, "$1<USER>");
         if self.diagnostics {
+            let s = DIAG_WIN_USER.replace_all(&s, "<USER_DIR>");
+            let s = DIAG_UNIX_USER.replace_all(&s, "<USER_DIR>");
             let s = EMAIL.replace_all(&s, "[REDACTED_EMAIL]");
             PHONE.replace_all(&s, "[REDACTED_PHONE]").into_owned()
         } else {
-            s.into_owned()
+            USER.replace_all(&s, "$1<USER>").into_owned()
         }
     }
 

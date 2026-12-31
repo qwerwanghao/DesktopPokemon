@@ -12,7 +12,10 @@ pub use security::PruneReport;
 pub mod semantic;
 pub mod soul;
 
-pub use engine::{restore_database, MemoryDb};
+pub use engine::{
+    latest_pending_volume_snapshot, restore_database, restore_database_with_migrations, MemoryDb,
+    MigrationStep,
+};
 pub use memory::*;
 pub use redact::{DefaultSecretRedactor, TextRedactor};
 pub use repositories::*;

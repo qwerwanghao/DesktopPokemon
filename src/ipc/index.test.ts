@@ -21,7 +21,7 @@ it("invokes app_info and keeps native command failures distinct from preview", a
   const info: AppInfo = {
     name: "DesktopPokemonPet",
     version: "0.1.0",
-    config_version: 1,
+    config_version: 2,
     allow_paid_fallback: false,
     crates: ["pet-core"],
   };
@@ -171,4 +171,37 @@ it("keeps workspace edits, approval and raw PCM on separate IPC contracts", asyn
     ["hide_spotlight", {}],
   ]);
   expect(invoke.mock.calls[15][1]).toBe(pcm);
+});
+
+it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", async () => {
+  const ipc = await import("./index");
+  expect(await ipc.exportDiagnosticZip()).toBeNull();
+  const name = new TextEncoder().encode("diagnostics-1.zip");
+  const zipBody = Uint8Array.of(0x50, 0x4b, 0x05, 0x06);
+  const frame = new Uint8Array(4 + name.length + zipBody.length);
+  new DataView(frame.buffer).setUint32(0, name.length, true);
+  frame.set(name, 4);
+  frame.set(zipBody, 4 + name.length);
+  const invoke = vi.fn().mockResolvedValueOnce(frame.buffer);
+  vi.stubGlobal("isTauri", true);
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+  const zip = await ipc.exportDiagnosticZip();
+  expect(zip?.filename).toBe("diagnostics-1.zip");
+  expect(Array.from(zip?.bytes ?? [])).toEqual(Array.from(zipBody));
+  await ipc.setAutostart(true);
+  await ipc.saveUpdates({ auto_check: false });
+  await ipc.dismissRollback();
+  await ipc.rollbackUpdate();
+  await ipc.confirmStartupHealthy();
+  await ipc.checkForUpdate();
+  await ipc.installUpdate();
+  expect(invoke.mock.calls.slice(1).map((args) => args.slice(0, 2))).toEqual([
+    ["workspace_admin", { command: { op: "set_autostart", enabled: true } }],
+    ["workspace_admin", { command: { op: "save_updates", updates: { auto_check: false } } }],
+    ["workspace_admin", { command: { op: "dismiss_rollback" } }],
+    ["workspace_maintenance", { command: { op: "rollback_update" } }],
+    ["confirm_startup_healthy", {}],
+    ["check_for_update", {}],
+    ["install_update", {}],
+  ]);
 });

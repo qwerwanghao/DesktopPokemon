@@ -126,3 +126,26 @@ fn redact_quoted_credentials_in_free_text() {
         assert!(validate_export_bundle_clean(line).is_err());
     }
 }
+
+#[test]
+fn diagnostic_redactor_strips_user_paths_and_contacts() {
+    let diag = Redactor::diagnostic();
+    let raw = r"failed at C:\Users\alice\AppData\Local\x and /home/alice/logs/a.log and /Users/alice/x mail=alice@example.com tel=13812345678 key=sk-secret999";
+    let clean = diag.redact(raw);
+    for forbidden in [
+        "Users",
+        "/home/",
+        "alice",
+        "example.com",
+        "13812345678",
+        "sk-secret999",
+    ] {
+        assert!(!clean.contains(forbidden), "{forbidden} leaked in {clean}");
+    }
+    assert!(clean.contains("<USER_DIR>"));
+    assert!(validate_diagnostic_bundle_clean(&clean).is_ok());
+    assert!(validate_diagnostic_bundle_clean(raw).is_err());
+    assert!(validate_diagnostic_bundle_clean(r"prefix C:\Users\bob\file").is_err());
+    assert!(validate_diagnostic_bundle_clean("prefix /home/bob/file").is_err());
+    assert!(validate_diagnostic_bundle_clean("prefix alice@example.com").is_err());
+}

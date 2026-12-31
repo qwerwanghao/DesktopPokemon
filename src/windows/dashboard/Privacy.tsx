@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { version } from "../../../package.json";
 import * as ipc from "../../ipc";
 import { required, useAction, useDashboard, useRead } from "./session";
-import { Check, Confirm, download, Field, field, ImportFile, StageControls, Tag } from "./shared";
+import { Check, Confirm, download, downloadBinary, Field, field, ImportFile, StageControls, Tag } from "./shared";
 
 const checks: [ipc.Probe, string][] = [
   ["spike_test_uipi", "检测 UIPI"],
@@ -289,8 +289,20 @@ export function Bundles({ refresh }: { refresh: () => void }) {
         />
       </div>
       <h3>脱敏诊断包</h3>
-      <p>白名单仅含版本、系统、配置版本、模型与服务器数量及用量汇总。</p>
+      <p>包含版本、系统摘要、近 7 天脱敏日志与崩溃记录，不含密钥、对话正文或用户路径。</p>
       <div className="actions">
+        <button
+          disabled={disabled}
+          onClick={() =>
+            run(async () => {
+              const bundle = required(await ipc.exportDiagnosticZip());
+              downloadBinary(bundle.filename, bundle.bytes, "application/zip");
+              announce({ text: "已导出诊断包 " + bundle.filename });
+            })
+          }
+        >
+          导出诊断包 (.zip)
+        </button>
         <button
           disabled={disabled}
           onClick={() =>
@@ -300,7 +312,7 @@ export function Bundles({ refresh }: { refresh: () => void }) {
             })
           }
         >
-          预览诊断包
+          预览摘要
         </button>
         <button disabled={!diagnostics} onClick={() => download("diagnostics.json", diagnostics)}>
           下载 JSON

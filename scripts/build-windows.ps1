@@ -120,13 +120,33 @@ Invoke-Step "npm run build" {
   & npm.cmd run build
 }
 if (-not $SkipBundle) {
-  Invoke-Step "npx tauri build --no-bundle" {
-    & npx.cmd tauri build --no-bundle
+  $hasSigningKey = (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) -or (-not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY_PATH))
+  $tempConfig = $null
+  try {
+    if (-not $hasSigningKey) {
+      Write-Output "TAURI_SIGNING_PRIVATE_KEY not set; building unsigned local NSIS/MSI installers (createUpdaterArtifacts=false)."
+      $tempConfig = Join-Path ([System.IO.Path]::GetTempPath()) ("dpp-tauri-nosign-{0}.json" -f [Guid]::NewGuid().ToString("N"))
+      Set-Content -Path $tempConfig -Value '{"bundle":{"createUpdaterArtifacts":false}}' -Encoding UTF8
+      Invoke-Step "npx tauri build --bundles nsis,msi (local unsigned)" {
+        & npx.cmd tauri build --bundles nsis,msi --config $tempConfig
+      }
+    } else {
+      Invoke-Step "npx tauri build --bundles nsis,msi (signed)" {
+        & npx.cmd tauri build --bundles nsis,msi
+      }
+    }
+  } finally {
+    if ($tempConfig -and (Test-Path $tempConfig)) {
+      Remove-Item -Path $tempConfig -Force -ErrorAction SilentlyContinue
+    }
   }
 
-  $ExeFiles = @(Get-ChildItem (Join-Path $RepoRoot "target\release\*.exe") -File -ErrorAction SilentlyContinue)
-  if ($ExeFiles.Count -eq 0) {
-    throw "No .exe artifacts found under target\release\*.exe"
+  $ArtifactFiles = @()
+  $ArtifactFiles += @(Get-ChildItem (Join-Path $RepoRoot "target\release\*.exe") -File -ErrorAction SilentlyContinue)
+  $ArtifactFiles += @(Get-ChildItem (Join-Path $RepoRoot "target\release\bundle\nsis\*") -File -Include *.exe,*.sig -ErrorAction SilentlyContinue)
+  $ArtifactFiles += @(Get-ChildItem (Join-Path $RepoRoot "target\release\bundle\msi\*") -File -Include *.msi,*.sig -ErrorAction SilentlyContinue)
+  if ($ArtifactFiles.Count -eq 0) {
+    throw "No release artifacts found under target\release\*.exe or target\release\bundle\*"
   }
 
   $Stamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss")
@@ -135,13 +155,13 @@ if (-not $SkipBundle) {
 
   $Checksums = @()
   $FileEntries = @()
-  foreach ($exe in $ExeFiles) {
-    $dest = Join-Path $OutDir $exe.Name
-    Copy-Item -Path $exe.FullName -Destination $dest -Force
+  foreach ($item in $ArtifactFiles) {
+    $dest = Join-Path $OutDir $item.Name
+    Copy-Item -Path $item.FullName -Destination $dest -Force
     $hash = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-    $Checksums += "$hash  $($exe.Name)"
+    $Checksums += "$hash  $($item.Name)"
     $FileEntries += [ordered]@{
-      name = $exe.Name
+      name = $item.Name
       size_bytes = (Get-Item $dest).Length
       sha256 = $hash
     }
@@ -159,6 +179,7 @@ if (-not $SkipBundle) {
     node_version = $NodeVersion
     npm_version = $NpmVersion
     skip_tests = [bool]$SkipTests
+    signed_updater_artifacts = [bool]$hasSigningKey
     files = $FileEntries
   }
   $Manifest | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $OutDir "build-manifest.json") -Encoding UTF8
@@ -166,7 +187,7 @@ if (-not $SkipBundle) {
   Write-Output ""
   Write-Output "ARTIFACT_DIR=$OutDir"
   foreach ($entry in $FileEntries) {
-    Write-Output ("ARTIFACT_EXE={0} ({1} bytes, sha256={2})" -f (Join-Path $OutDir $entry.name), $entry.size_bytes, $entry.sha256)
+    Write-Output ("ARTIFACT_FILE={0} ({1} bytes, sha256={2})" -f (Join-Path $OutDir $entry.name), $entry.size_bytes, $entry.sha256)
   }
 }
 

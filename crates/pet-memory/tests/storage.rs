@@ -181,3 +181,86 @@ fn restore_never_replays_an_external_wal() -> Test {
     );
     Ok(())
 }
+
+#[test]
+fn v1_to_v2_migration_upgrade_failure_rollback_and_downgrade_rejection() -> Test {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("data/memory.db");
+    let v1_db = MemoryDb::open(&path)?;
+    let id = v1_db.remember(
+        MemoryInput::new(Category::Fact, "v1 记忆保留"),
+        Source::UserExplicit,
+        None,
+        10,
+    )?;
+    drop(v1_db);
+
+    let v1_step = MigrationStep {
+        name: "0001_init.sql",
+        sql: include_str!("../../../migrations/0001_init.sql"),
+    };
+    let failing_v2 = [
+        v1_step,
+        MigrationStep {
+            name: "0002_fail.sql",
+            sql: "CREATE TABLE v2_partial(id TEXT PRIMARY KEY); INVALID SQL STATEMENT;",
+        },
+    ];
+    assert!(
+        MemoryDb::open_with_migrations(&path, Arc::new(DefaultSecretRedactor), &failing_v2)
+            .is_err()
+    );
+    let pre_backup = dir.path().join("backups/pre-migrate-v2.db");
+    assert!(pre_backup.is_file() && pre_backup.with_extension("db.sha256").is_file());
+    let conn = Connection::open(&path)?;
+    assert!(!conn.table_exists(None, "v2_partial")?);
+    assert_eq!(
+        conn.query_row("SELECT max(version) FROM schema_migrations", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    drop(conn);
+    assert_eq!(
+        MemoryDb::open(&path)?.memory(&id)?.data.content,
+        "v1 记忆保留"
+    );
+
+    let restore_target = dir.path().join("data/restored.db");
+    restore_database(&pre_backup, &restore_target)?;
+    assert_eq!(
+        MemoryDb::open(&restore_target)?.memory(&id)?.data.content,
+        "v1 记忆保留"
+    );
+
+    let valid_v2 = [
+        v1_step,
+        MigrationStep {
+            name: "0002_v2_notes.sql",
+            sql: "CREATE TABLE v2_notes(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE INDEX idx_v2_notes_body ON v2_notes(body);",
+        },
+    ];
+    let v2_db = MemoryDb::open_with_migrations(&path, Arc::new(DefaultSecretRedactor), &valid_v2)?;
+    assert_eq!(v2_db.memory(&id)?.data.content, "v1 记忆保留");
+    drop(v2_db);
+    let conn = Connection::open(&path)?;
+    assert!(conn.table_exists(None, "v2_notes")?);
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM schema_migrations", [], |r| r
+            .get::<_, i64>(0))?,
+        2
+    );
+    drop(conn);
+
+    // Older v1 app must refuse to open or alter a newer v2 DB.
+    assert!(matches!(
+        MemoryDb::open(&path),
+        Err(MemoryError::SchemaTooNew(2))
+    ));
+    let conn = Connection::open(&path)?;
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM schema_migrations", [], |r| r
+            .get::<_, i64>(0))?,
+        2
+    );
+    Ok(())
+}

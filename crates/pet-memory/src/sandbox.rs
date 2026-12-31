@@ -1,6 +1,6 @@
 //! [V1-Must] Host-selected visibility, never inferred from caller SQL.
 use crate::{
-    engine::{readonly, verified_schema},
+    engine::{readonly, verified_schema, MIGRATIONS},
     MemoryDb, MemoryError, Result,
 };
 use rusqlite::{
@@ -189,7 +189,7 @@ fn configure(
     c.busy_timeout(Duration::ZERO)?;
     // Pin schema verification and caller reads to one WAL snapshot.
     c.execute_batch("BEGIN")?;
-    let mut catalog: HashSet<_> = verified_schema(c)?.into_keys().collect();
+    let mut catalog: HashSet<_> = verified_schema(c, MIGRATIONS)?.into_keys().collect();
     let modules = c
         .prepare("PRAGMA module_list")?
         .query_map([], |row| row.get::<_, String>(0))?

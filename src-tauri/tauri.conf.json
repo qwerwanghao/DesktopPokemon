@@ -26,7 +26,55 @@
     }
   },
   "bundle": {
-    "resources": {"../assets-builtin/skills/": "assets-builtin/skills/"},
-    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"]
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "publisher": "DesktopPokemonPet",
+    "shortDescription": "Windows 桌面宝可梦 AI 伙伴",
+    "resources": {
+      "../assets-builtin/skills/": "assets-builtin/skills/"
+    },
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ],
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "installerHooks": "installer/nsis-hooks.nsh",
+        "customLanguageFiles": {
+          "SimpChinese": "installer/SimpChinese.nsh"
+        },
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      },
+      "wix": {
+        "upgradeCode": "bb3f67d8-9976-5cac-a5f2-8da536968005",
+        "template": "installer/per-user.wxs",
+        "language": "en-US"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgyMDk0MzVFNTlBMkIxMkIKUldRcnNhSlpYa01KZ2hKN2VWMUlKYTU0blNkWFQ1eFh1SGRRa2xuM2lxUVlrT0FLNXdDeWZuSmsK",
+      "endpoints": [
+        "https://github.com/qwerwanghao/DesktopPokemonPet/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

@@ -9,6 +9,7 @@ publish = false
 pet-core.workspace = true
 pet-agent.workspace = true
 tauri = { workspace = true, features = ["tray-icon"] }
+tauri-plugin-updater = "2"
 pet-memory.workspace = true
 pet-behavior.workspace = true
 pet-presence.workspace = true

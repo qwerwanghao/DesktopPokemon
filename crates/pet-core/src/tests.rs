@@ -73,7 +73,7 @@ fn config_defaults_and_partial_input_keep_both_opt_ins_off() {
     assert_wire(
         defaults.clone(),
         json!({
-            "config_version": 1,
+            "config_version": CURRENT_CONFIG_VERSION,
             "allow_paid_fallback": false,
             "lock_screen_opt_in": false,
             "intervention_mode": "standard"
@@ -96,12 +96,12 @@ fn ipc_metadata_contract() {
         AppInfo {
             name: "DesktopPokemonPet".into(),
             version: "0.1.0".into(),
-            config_version: 1,
+            config_version: CURRENT_CONFIG_VERSION,
             allow_paid_fallback: false,
             crates: vec![CRATE_NAME.into()],
         },
         json!({
-            "name":"DesktopPokemonPet", "version":"0.1.0", "config_version":1,
+            "name":"DesktopPokemonPet", "version":"0.1.0", "config_version": CURRENT_CONFIG_VERSION,
             "allow_paid_fallback":false, "crates":["pet-core"]
         }),
     );

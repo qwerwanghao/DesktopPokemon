@@ -68,9 +68,48 @@ it.each([true, false])("isolates everyday screens and developer tools (preview=%
     if (i === 4) {
       expect(html).toContain("AI 助手");
       expect(html).toContain("快捷对话");
+      expect(html).toContain("启动与更新");
+      expect(html).toContain("导出诊断包 (.zip)");
     }
   }
   expect(await render(0, preview, false)).not.toContain("<canvas");
+});
+it("renders rollback alert banner when repeated post-update startup failures occur", async () => {
+  const session: ReturnType<typeof useSession> = {
+    platform: "win32",
+    info: null,
+    director,
+    live: null,
+    select: vi.fn(),
+    target: undefined,
+    settings: {
+      ...settings,
+      pending_update: {
+        from_version: "0.1.0",
+        to_version: "0.2.0",
+        failed_starts: 2,
+        rollback_recommended: true,
+        created_at_ms: 1,
+      },
+    },
+    visible: true,
+    connected: true,
+    reload: vi.fn(),
+    error: "",
+    retry: vi.fn(),
+    message: undefined,
+    announce: vi.fn(),
+    tick: 0,
+  };
+  const stream = await renderToReadableStream(
+    <Session.Provider value={session}>
+      <Dashboard initialPage={4} />
+    </Session.Provider>,
+  );
+  await stream.allReady;
+  const html = (await new Response(stream).text()).replaceAll("<!-- -->", "");
+  expect(html).toContain("一键回滚并退出");
+  expect(html).toContain("继续使用当前版本");
 });
 it("keeps keys write-only, optional features honest and lock consent separate", async () => {
   const models = await render(2);
