@@ -1,3 +1,6 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { petPacksList, petPackLoadGlb, type PackInventory } from "../../ipc";
+import { maxGlbBytes, previewManifest, type GlbPack } from "../../engine3d/packManifest";
 import { angles, offset } from "./angles";
 import { useEffect, useRef, useState } from "react";
 import { WebGLRenderer } from "three";
@@ -36,6 +39,45 @@ export function Preview() {
 function Lab({ initial }: { initial: PetId }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [pet, setPet] = useState<PetId>(initial);
+  const [external, setExternal] = useState("");
+  const [inventory, setInventory] = useState<PackInventory | null>(null);
+  const [notice, setNotice] = useState("");
+  const [packError, setPackError] = useState("");
+  const pick = useRef<HTMLInputElement>(null);
+  async function scan() {
+    try {
+      setInventory(await petPacksList());
+      setPackError("");
+    } catch (e) {
+      setPackError(String(e));
+    }
+  }
+  useEffect(() => {
+    if (isTauri()) void scan();
+  }, []);
+  async function load(source: Promise<GlbPack>) {
+    try {
+      const player = view.current?.player;
+      if (!player) {
+        await source;
+        throw Error("WebGL 2 不可用");
+      }
+      const result = await player.switchGlb(source);
+      if (result) {
+        setExternal(result.manifest.display_name);
+        setNotice(result.warnings.join("。"));
+        setPackError("");
+        view.current?.reset("正面");
+        setAngle("正面");
+      }
+    } catch (e) {
+      setPackError("保留当前角色 · " + String(e));
+    }
+  }
+  async function local(file: File) {
+    if (file.size > maxGlbBytes) throw Error("GLB 超过 25 MiB");
+    return { manifest: previewManifest(file.name), bytes: await file.arrayBuffer() };
+  }
   const [angle, setAngle] = useState("正面");
   const [wall, setWall] = useState<Paper>("light");
   const [action, setAction] = useState<PetAnimationState>("idle");
@@ -69,7 +111,10 @@ function Lab({ initial }: { initial: PetId }) {
     const reset = (key: string) => {
       // The swept-back plate projects widest from the front-left.
       // Allow for it when a desktop-size canvas is square or narrow.
-      const span = player.rig.petId === "pikachu" && key !== "正面" ? 8.3 : 6.4;
+      const span =
+        player.rig.renderMode === "procedural" && player.rig.petId === "pikachu" && key !== "正面"
+          ? 8.3
+          : 6.4;
       camera.position.copy(target).add(offset(angles[key], Math.max(6.4, span / camera.aspect)));
       orbit.update();
     };
@@ -137,7 +182,7 @@ function Lab({ initial }: { initial: PetId }) {
       view.current = null;
     };
   }, [initial]);
-  const pass = stats.triangles >= 8000 && stats.triangles <= 50000 && stats.calls <= 12;
+  const pass = stats.triangles >= (external ? 1 : 8000) && stats.triangles <= 50000 && stats.calls <= 12;
   const box = size
     ? Math.round(((size * dpi) / 100) * (pet === "pikachu" ? 1.38 : 1.47)) / devicePixelRatio
     : undefined;
@@ -164,8 +209,8 @@ function Lab({ initial }: { initial: PetId }) {
               <canvas
                 ref={canvas}
                 style={{ width: box, height: box }}
-                aria-label={petLabels[pet] + "的三维预览"}
-                data-pet={pet}
+                aria-label={(external || petLabels[pet]) + "的三维预览"}
+                data-pet={external ? "glb" : pet}
               />
               {error && <span role="alert">{error}</span>}
             </div>
@@ -210,10 +255,13 @@ function Lab({ initial }: { initial: PetId }) {
               <button
                 key={id}
                 data-choice={id}
-                aria-pressed={pet === id}
+                aria-pressed={!external && pet === id}
                 onClick={() => {
                   view.current?.player.switchPet(id);
                   setPet(id);
+                  setExternal("");
+                  setNotice("");
+                  setPackError("");
                 }}
               >
                 {petLabels[id]}
@@ -252,7 +300,7 @@ function Lab({ initial }: { initial: PetId }) {
           <h3>
             桌面尺寸{" "}
             <small>
-              <a href={"?window=preview3d&sheet=desktop-sizes&pet=" + pet}>查看 1:1 对照 ↗</a>
+              {!external && <a href={"?window=preview3d&sheet=desktop-sizes&pet=" + pet}>查看 1:1 对照 ↗</a>}
             </small>
           </h3>
           <div className="picks">
@@ -296,6 +344,37 @@ function Lab({ initial }: { initial: PetId }) {
           <button className="fire" disabled={wall === "black"} onClick={() => view.current?.player.cast()}>
             ϟ　释放闪电
           </button>
+          <section className="pack-panel">
+            <h3>外部 .glb 热替换</h3>
+            <input
+              hidden
+              type="file"
+              ref={pick}
+              accept=".glb"
+              aria-label="选择 GLB 文件"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void load(local(file));
+                e.target.value = "";
+              }}
+            />
+            <button onClick={() => pick.current?.click()}>选择文件试看</button>
+            {isTauri() && <button onClick={() => void scan()}>重新扫描</button>}
+            <p>{external ? "当前模型 · " + external : "仅限内嵌资源，最大 25 MiB"}</p>
+            {inventory?.available.map((m) => (
+              <button key={m.pack_id} onClick={() => void load(petPackLoadGlb(m.pack_id))}>
+                {m.display_name}
+              </button>
+            ))}
+            {inventory && !inventory.available.length && <p>未发现可用宠物包</p>}
+            {inventory?.rejected.map((r) => (
+              <p role="alert" key={r.pack_id}>
+                {r.pack_id} · {r.reason}
+              </p>
+            ))}
+            {notice && <p role="status">{notice}</p>}
+            {packError && <p role="alert">{packError}</p>}
+          </section>
         </div>
       </div>
     </div>

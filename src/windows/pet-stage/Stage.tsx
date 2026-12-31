@@ -19,8 +19,15 @@ import {
   type PetAnimationState,
   type PetExpression,
 } from "../../engine3d/types";
-import { dragPet, ignoreCursor, petPointer, report, type Telemetry } from "../../ipc";
 import {
+  dragPet,
+  ignoreCursor,
+  petPointer,
+  report,
+  type Telemetry,
+  petPacksList,
+  petPackLoadGlb,
+  type PackInventory,
   onHost,
   behaviorEvent,
   confirmReminder,
@@ -65,6 +72,37 @@ export function Stage() {
   const popup = useRef<HTMLDivElement>(null);
   const active = useRef<Player | null>(null);
   const [pet, setPet] = useState<PetId>("pikachu");
+  const [inventory, setInventory] = useState<PackInventory | null>(null);
+  const [pack, setPack] = useState<{ id: string; name: string } | null>(null);
+  const [packStatus, setPackStatus] = useState("");
+  const [packError, setPackError] = useState("");
+  const builtin = useRef<PetId>("pikachu");
+  useEffect(() => {
+    if (!menu || !isTauri()) return;
+    let open = true;
+    void petPacksList()
+      .then((data) => {
+        if (open) setInventory(data);
+      })
+      .catch((e) => {
+        if (open) setPackError(String(e));
+      });
+    return () => {
+      open = false;
+    };
+  }, [menu]);
+  async function loadPack(id: string) {
+    try {
+      const result = await active.current?.switchGlb(petPackLoadGlb(id));
+      if (result) {
+        setPack({ id, name: result.manifest.display_name });
+        setPackStatus(result.warnings.join("。"));
+        setPackError("");
+      }
+    } catch (e) {
+      setPackError("保留当前角色 · " + String(e));
+    }
+  }
   const [action, setAction] = useState<PetAnimationState>("idle");
   const [face, setFace] = useState<PetExpression>("neutral");
   const [reduced, setReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -289,9 +327,15 @@ export function Stage() {
     function restore() {
       // Three restores internal GL state first. Recreate the GPU resources.
       const { action, face, charge, reduced } = player;
-      const id = player.rig.petId === "maple" ? "maple" : "pikachu";
+      const restorePack = player.rig.renderMode === "glb" ? player.rig.petId : null;
+      const id = builtin.current;
       player = active.current = new Player(createRig(id));
       Object.assign(player, { action, face, charge, reduced });
+      if (restorePack) {
+        setPack(null);
+        setPackStatus("");
+        void loadPack(restorePack);
+      }
       lost = false;
       sample.error = null;
       setProblem("");
@@ -315,10 +359,10 @@ export function Stage() {
     }
     function update({ pet_id, directive, active, actions }: StageUpdate) {
       if (disposed || lost) return;
-      if (player.rig.petId !== pet_id) {
-        player.switchPet(pet_id);
-        setPet(pet_id);
-      }
+      // GLB is a local visual override. Director ticks still drive behavior.
+      builtin.current = pet_id;
+      setPet(pet_id);
+      if (player.rig.renderMode === "procedural" && player.rig.petId !== pet_id) player.switchPet(pet_id);
       const paused = targetFps === 0;
       targetFps = fps[directive.target_fps_tier];
       if (paused !== (targetFps === 0)) {
@@ -385,7 +429,11 @@ export function Stage() {
   }, []);
   return (
     <div className="stage">
-      <canvas ref={ref} aria-label={petLabels[pet] + " · 左键摸头，右键菜单"} data-pet={pet} />
+      <canvas
+        ref={ref}
+        aria-label={(pack?.name ?? petLabels[pet]) + " · 左键摸头，右键菜单"}
+        data-pet={pack ? "glb" : pet}
+      />
       {bubble && (
         <div ref={bubbleRef} className="stage-bubble" role="status">
           {bubble.text}
@@ -419,15 +467,22 @@ export function Stage() {
             角色{" "}
             <select
               aria-label="角色"
-              value={pet}
+              value={pack ? "glb:" + pack.id : pet}
               onChange={(e) => {
-                const id = e.target.value as PetId;
-                if (isTauri()) {
-                  void behaviorEvent({ switch_pet: id }).catch((e) => setProblem(JSON.stringify(e)));
-                } else {
-                  active.current?.switchPet(id);
-                  setPet(id);
+                const value = e.target.value;
+                if (value.startsWith("glb:")) {
+                  void loadPack(value.slice(4));
+                  return;
                 }
+                const id = value as PetId;
+                active.current?.switchPet(id);
+                setPack(null);
+                setPackError("");
+                setPackStatus("");
+                setPet(id);
+                builtin.current = id;
+                if (isTauri())
+                  void behaviorEvent({ switch_pet: id }).catch((e) => setProblem(JSON.stringify(e)));
               }}
             >
               {pets.map((id) => (
@@ -435,8 +490,26 @@ export function Stage() {
                   {petLabels[id]}
                 </option>
               ))}
+              {inventory?.available.map((m) => (
+                <option key={m.pack_id} value={"glb:" + m.pack_id}>
+                  {m.display_name} · GLB
+                </option>
+              ))}
+              {pack && !inventory?.available.some((m) => m.pack_id === pack.id) && (
+                <option value={"glb:" + pack.id}>{pack.name} · GLB</option>
+              )}
             </select>
           </label>
+          {(packStatus || packError || !!inventory?.rejected.length) && (
+            <div className="pack-notice" role="status">
+              {packError || packStatus}
+              {inventory?.rejected.map((r) => (
+                <div key={r.pack_id}>
+                  {r.pack_id} · {r.reason}
+                </div>
+              ))}
+            </div>
+          )}
           <label>
             动作{" "}
             <select

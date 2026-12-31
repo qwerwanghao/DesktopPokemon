@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { PetId } from "../engine3d/types";
+import type { GlbPack } from "../engine3d/packManifest";
+import type { PetId, PetPackManifest } from "../engine3d/types";
 
 export interface AppInfo {
   name: string;
@@ -59,6 +60,23 @@ export type Platform = "win32" | "linux_mock";
 // Null means preview for native queries. Never translate a rejected command into success.
 async function call<T>(name: string, args?: Record<string, unknown>): Promise<T | null> {
   return isTauri() ? invoke<T>(name, args) : null;
+}
+export interface PackInventory {
+  available: PetPackManifest[];
+  rejected: { pack_id: string; reason: string }[];
+}
+function packFailure(error: unknown): never {
+  if (error && typeof error === "object" && "detail" in error) throw Error(String(error.detail));
+  throw error;
+}
+export const petPacksList = () => call<PackInventory>("pet_packs_list").catch(packFailure);
+export async function petPackLoadGlb(packId: string): Promise<GlbPack> {
+  const payload = await call<ArrayBuffer>("pet_pack_load_glb", { packId }).catch(packFailure);
+  if (!payload) throw Error("本地包仅桌面版可用");
+  const end = 4 + new DataView(payload).getUint32(0, true);
+  const manifest = JSON.parse(new TextDecoder().decode(payload.slice(4, end))) as PetPackManifest;
+  if (manifest.pack_id !== packId) throw Error("包标识不匹配");
+  return { manifest, bytes: payload.slice(end) };
 }
 export const getAppInfo = () => call<AppInfo>("app_info");
 export const platformKind = () => call<Platform>("platform_kind");

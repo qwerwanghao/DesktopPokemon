@@ -3,8 +3,8 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import { names } from "./geometry";
 import { createRig } from "./rig";
 import { pets, type PetId, actions, expressions, sockets, type IPetRig } from "./types";
-import { Thunderbolt } from "./thunderbolt";
-import { cameraForPet } from "./player";
+import { Thunderbolt, replayHz } from "./thunderbolt";
+import { cameraForPet, Player } from "./player";
 
 const rigs: IPetRig[] = [];
 function setup(pet: PetId) {
@@ -38,15 +38,28 @@ describe.each(pets)("procedural IPetRig %s", (pet) => {
   });
   it("blends interrupted poses, clamps durations to 150–350 ms", () => {
     const { rig, skeleton } = setup(pet);
-    const ear = skeleton.getBoneByName("ear_L")!;
+    const spine = skeleton.getBoneByName("spine")!;
+    const control = setup(pet);
+    const target = control.skeleton.getBoneByName("spine")!;
     rig.playAnimation("sleep", 0);
+    control.rig.playAnimation("sleep", 0.15);
     rig.update(0.075, 1);
-    expect(ear.rotation.z).toBeCloseTo(-0.255);
+    control.rig.update(0.075, 1);
+    const half = spine.rotation.x;
+    expect(half).toBeCloseTo(target.rotation.x);
+    expect(half).toBeGreaterThan(0.15);
     rig.playAnimation("surprised", 1);
+    control.rig.playAnimation("surprised", 0.35);
     rig.update(0, 1);
-    expect(ear.rotation.z).toBeCloseTo(-0.255);
-    rig.update(0.35, 1);
-    expect(ear.rotation.z).toBeCloseTo(0.25);
+    expect(spine.rotation.x).toBeCloseTo(half);
+    for (let i = 0; i < 7; i++) {
+      rig.update(0.05, 1);
+      control.rig.update(0.05, 1);
+      expect(spine.rotation.x).toBeCloseTo(target.rotation.x, 6);
+    }
+    expect(spine.rotation.x).toBeLessThan(half * 0.1);
+    rig.update(0.2, 1);
+    expect(spine.rotation.x).toBeLessThan(0);
   });
   it("selects eight atlas layers and clamps gaze and charge", () => {
     const { rig, material, skeleton } = setup(pet);
@@ -160,5 +173,156 @@ describe.each(pets)("procedural IPetRig %s", (pet) => {
     rig.dispose();
     for (const count of counters) expect(count).toHaveBeenCalledTimes(1);
     expect(rig.root.children).toHaveLength(0);
+  });
+});
+
+it("keeps a horizontal crown tangent and a graduated shoulder bind", () => {
+  const { geometry } = setup("pikachu");
+  const { position, region, smoothNormal, skinIndex, skinWeight, uv } = geometry.attributes;
+  const weights = new Set<number>();
+  let crown = 0;
+  for (let i = 0; i < position.count; i++) {
+    if (region.getX(i) === 0 && position.getY(i) > 1.9819) {
+      crown++;
+      expect(smoothNormal.getY(i)).toBeGreaterThan(0.999);
+    }
+    if (region.getX(i) === 2 && uv.getY(i) <= 0.28) {
+      expect(names[skinIndex.getX(i)]).toBe("chest");
+      expect(names[skinIndex.getY(i)]).toMatch(/^arm_/);
+      weights.add(skinWeight.getY(i));
+    }
+  }
+  expect(crown).toBeGreaterThan(0);
+  expect(weights.size).toBeGreaterThan(6);
+});
+
+describe("M2 motion", () => {
+  it("animates every clip without changing bone proportions", () => {
+    const { rig, skeleton, mesh, geometry } = setup("pikachu");
+    const point = new T.Vector3();
+    for (const action of actions) {
+      rig.playAnimation(action);
+      const poses = new Set<string>();
+      for (let i = 0; i < 80; i++) {
+        rig.update(0.025, i * 0.025);
+        expect(
+          skeleton.bones.every((b) => b.scale.y >= 0.96 && b.matrixWorld.elements.every(Number.isFinite)),
+        ).toBe(true);
+        if (i % 8 === 0) {
+          let min = Infinity;
+          for (let v = 0; v < geometry.attributes.position.count; v++)
+            min = Math.min(min, mesh.getVertexPosition(v, point).y);
+          expect(min, action + " " + i).toBeGreaterThan(-1e-6);
+        }
+        if (i >= 15)
+          poses.add(
+            ["head", "pelvis", "chest", "arm_R"]
+              .map((n) => skeleton.getBoneByName(n)!.matrixWorld.elements.map((v) => v.toFixed(4)))
+              .join(),
+          );
+      }
+      expect(poses.size, action).toBeGreaterThan(45);
+    }
+  });
+  it.each(["walk", "angry"] as const)(
+    "%s alternates flight and planted soles without penetration",
+    (action) => {
+      const { geometry, mesh, rig } = setup("pikachu");
+      const { region, position } = geometry.attributes;
+      const sole = Array.from({ length: position.count }, (_, i) => i).filter(
+        (i) => region.getX(i) === 3 && position.getY(i) === 0,
+      );
+      const p = new T.Vector3();
+      rig.playAnimation(action);
+      let raised = 0,
+        landed = 0;
+      for (let frame = 0; frame < 90; frame++) {
+        rig.update(1 / 60, frame / 60);
+        const y = [Infinity, Infinity];
+        for (const i of sole) {
+          const side = position.getX(i) > 0 ? 0 : 1;
+          y[side] = Math.min(y[side], mesh.getVertexPosition(i, p).y);
+        }
+        expect(Math.min(...y)).toBeCloseTo(0, 6);
+        if (Math.max(...y) > 0.06) raised++;
+        if (Math.max(...y) < 1e-6) landed++;
+        if (frame % 5 === 0) {
+          let min = Infinity;
+          for (let i = 0; i < position.count; i++) min = Math.min(min, mesh.getVertexPosition(i, p).y);
+          expect(min).toBeGreaterThan(-1e-6);
+        }
+      }
+      expect(raised).toBeGreaterThan(6);
+      expect(landed).toBeGreaterThan(4);
+    },
+  );
+  it("ears and each tail link lag and settle after an impulse", () => {
+    const a = setup("pikachu"),
+      b = setup("pikachu");
+    a.rig.playAnimation("bounce_happy");
+    for (let i = 0; i < 20; i++) for (const r of [a, b]) r.rig.update(0.015, i * 0.015);
+    a.rig.playAnimation("idle", 0.15);
+    const traces = ["ear_L", "ear_R", "tail_0", "tail_1", "tail_2", "tail_3"].map((n) => ({
+      n,
+      values: [] as number[],
+    }));
+    for (let i = 0; i < 140; i++) {
+      for (const r of [a, b]) r.rig.update(0.015, 1);
+      if (i > 10)
+        for (const { n, values } of traces)
+          values.push(a.skeleton.getBoneByName(n)!.rotation.z - b.skeleton.getBoneByName(n)!.rotation.z);
+    }
+    for (const { n, values } of traces) {
+      expect(Math.max(...values), n).toBeGreaterThan(0.0001);
+      expect(Math.min(...values), n).toBeLessThan(-0.0001);
+      expect(Math.abs(values.at(-1)!), n).toBeLessThan(0.0001);
+    }
+  });
+  it("regenerates world-space branches, damps effects and releases buffers", () => {
+    const { rig } = setup("pikachu");
+    const bolt = new Thunderbolt(),
+      camera = cameraForPet();
+    const { geometry, material } = bolt.mesh;
+    const done = [geometry, material].map((r) => vi.spyOn(r, "dispose"));
+    function sample(t: number, reduced = false) {
+      bolt.update(rig, camera, t, reduced);
+      const p = geometry.attributes.position;
+      expect(geometry.drawRange.count).toBeLessThanOrEqual(p.count);
+      const verts = Array.from(p.array.slice(0, geometry.drawRange.count * 3));
+      const z = verts.filter((_, i) => i % 3 === 2);
+      expect(Math.max(...z) - Math.min(...z)).toBeGreaterThan(1);
+      return verts;
+    }
+    expect(replayHz).toBeLessThan(3);
+    expect(replayHz).toBeGreaterThanOrEqual(2.2);
+    const a = sample(0.91);
+    expect(sample(0.91)).toEqual(a);
+    // Four billboards and a 72-segment shockwave precede the first fork.
+    const branch = (v: number[]) => v.slice((4 + 72) * 18, (4 + 72 + 24) * 18);
+    expect(branch(sample(0.99))).toEqual(branch(a));
+    const b = sample(1.11);
+    expect(branch(b)).not.toEqual(branch(a));
+    expect(b.length).not.toBe(a.length);
+    const power = material.uniforms.power.value;
+    sample(1.11, true);
+    expect(material.uniforms.power.value).toBeLessThan(power);
+    bolt.dispose();
+    bolt.dispose();
+    done.forEach((spy) => expect(spy).toHaveBeenCalledTimes(1));
+  });
+  it.each([true, false])("limits the impulse to 140ms, reduced=%s", (reduced) => {
+    const player = new Player(setup("pikachu").rig),
+      camera = cameraForPet();
+    const x = camera.position.x,
+      shifts: number[] = [];
+    const renderer = { render: () => shifts.push(camera.position.x - x) } as unknown as T.WebGLRenderer;
+    player.reduced = reduced;
+    player.cast();
+    for (const dt of [0.61, 0.06, 0.12]) player.render(renderer, camera, dt);
+    expect(shifts[0]).toBe(0);
+    expect(shifts[1] === 0).toBe(reduced);
+    expect(shifts[2]).toBe(0);
+    expect(camera.position.x).toBe(x);
+    player.dispose();
   });
 });

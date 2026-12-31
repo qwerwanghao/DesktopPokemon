@@ -392,15 +392,17 @@ canvas {
   border-color: #176053;
 }
 .inspector {
-  padding: 22px;
+  padding: 18px;
   align-content: center;
+  max-height: max(714px, calc(100vh - 100px));
+  overflow-y: auto;
 }
 .inspector h2 {
   font-size: 21px;
 }
 .inspector h3 {
   font-size: 14px;
-  margin: 19px 0 9px;
+  margin: 13px 0 7px;
 }
 .inspector p {
   font-size: 12px;
@@ -416,7 +418,7 @@ canvas {
   gap: 6px;
 }
 .picks button {
-  padding: 7px 3px;
+  padding: 6px 3px;
 }
 .pet-choice {
   grid-template-columns: repeat(2, 1fr);
@@ -665,4 +667,35 @@ canvas {
 }
 .mesh-menu {
   z-index: 1;
+}
+
+.inspector .pack-panel {
+  overflow-wrap: anywhere;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid #d7e1db;
+  margin: 14px 0 0;
+  border-radius: 0;
+}
+.pack-panel h3 {
+  margin-top: 12px;
+}
+.pack-panel button {
+  margin: 0 6px 4px 0;
+}
+.pack-panel [role="status"],
+.pack-notice {
+  color: #814600;
+}
+.mesh-menu {
+  max-height: 94vh;
+  overflow-y: auto;
+}
+.pack-notice {
+  max-width: 212px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  max-height: 54px;
+  overflow-y: auto;
 }

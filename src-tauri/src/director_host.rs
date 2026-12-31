@@ -82,6 +82,7 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     let dir = pet_platform::app_data_dir().join("data");
     std::fs::create_dir_all(&dir)?;
     let db = Arc::new(MemoryDb::open(dir.join("memory.db"))?);
+    app.manage(db.clone());
     pet_agent::ensure_default_workspace_seed(&db, now())?;
     #[cfg(windows)]
     let platform: Arc<dyn PlatformAdapter> = {

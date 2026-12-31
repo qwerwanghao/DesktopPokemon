@@ -32,6 +32,15 @@ type Shot = {
   time?: number;
 };
 type Board = { title: string; columns: number; size: number; shots: Shot[] };
+const keyTimes: Partial<Record<PetAnimationState, number>> = {
+  walk: 0.65,
+  angry: 0.3,
+  bounce_happy: 0.35,
+  surprised: 0.55,
+  cast_primary: 0.31,
+  cast_secondary: 0.48,
+  charge: 0.52,
+};
 const boards: Record<string, Board> = {
   angles: {
     title: "八向机位",
@@ -64,12 +73,12 @@ const boards: Record<string, Board> = {
       ...actions.map((action) => ({
         label: actionLabels[action],
         action,
-        time: action === "bounce_happy" ? 0.29 : 0.93,
+        time: keyTimes[action] ?? 0.93,
       })),
       { label: "放电 · 充能", wall: "dark", burst: true, time: 0.48 },
       { label: "放电 · 分支", wall: "dark", burst: true, time: 0.72 },
-      { label: "放电 · 火花", wall: "dark", burst: true, time: 0.94 },
-      { label: "放电 · 消散", wall: "dark", burst: true, time: 1.25 },
+      { label: "放电 · 火花", wall: "dark", burst: true, angle: [-31, 15], time: 0.94 },
+      { label: "放电 · 消散", wall: "dark", burst: true, angle: [37, 9], time: 1.25 },
     ],
   },
   "desktop-sizes": {
@@ -152,11 +161,13 @@ function renderBoard(board: Board, grid: HTMLDivElement, pet: PetId) {
             ? 3
             : 1;
         if (shot.burst) player.cast();
+        const time = shot.time ?? 0.93;
+        for (let step = 0; step < Math.floor(time * 60); step++) player.advance(1 / 60);
         let lower = 0,
           upper = Infinity;
         for (let pass = 0; pass < 10; pass++) {
           camera.updateProjectionMatrix();
-          player.render(renderer, camera, pass === 0 ? (shot.time ?? 0.93) : 0, black);
+          player.render(renderer, camera, pass === 0 ? time - Math.floor(time * 60) / 60 : 0, black);
           const gl = renderer.getContext();
           if (gl.getError() !== gl.NO_ERROR) throw Error("WebGL error");
           c.clearRect(0, 0, size, size);
