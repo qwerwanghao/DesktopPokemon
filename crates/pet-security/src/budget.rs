@@ -59,7 +59,7 @@ impl UsageRecord {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, serde::Serialize)]
 pub struct UsageTotals {
     pub daily_tokens: u64,
     pub monthly_tokens: u64,
@@ -137,7 +137,8 @@ impl UsageLedgerStore for InMemoryUsageLedgerStore {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BudgetLimits {
     pub daily_tokens: Option<u64>,
     pub monthly_tokens: Option<u64>,

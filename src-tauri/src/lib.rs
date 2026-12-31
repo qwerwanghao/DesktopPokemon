@@ -1,3 +1,5 @@
+mod workspace_host;
+use workspace_host::*;
 mod director_host;
 mod tray;
 use director_host::*;
@@ -25,7 +27,9 @@ fn app_info(app: tauri::AppHandle) -> AppInfo {
         name: package.name.clone(),
         version: package.version.to_string(),
         config_version: config.config_version,
-        allow_paid_fallback: config.allow_paid_fallback,
+        allow_paid_fallback: app
+            .state::<pet_agent::workspace::Workspace>()
+            .paid_fallback(),
         crates: pet_agent::DOMAIN_DEPENDENCIES
             .iter()
             .copied()
@@ -523,6 +527,18 @@ pub fn run() {
         .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
             app_info,
+            workspace_admin,
+            workspace_maintenance,
+            submit_prompt,
+            resolve_approval,
+            cancel_run,
+            voice_status,
+            transcribe_ptt_pcm,
+            tts_speak,
+            tts_stop,
+            open_spotlight,
+            hide_spotlight,
+            spotlight_height,
             pet_packs_list,
             pet_pack_load_glb,
             platform_kind,

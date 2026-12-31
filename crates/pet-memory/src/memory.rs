@@ -533,6 +533,15 @@ impl MemoryDb {
     }
 
     /// Shared memories plus those of the selected pet. Use None for shared only.
+    /// Dashboard only. Includes restricted memories, unlike agent retrieval.
+    pub fn dashboard_memories(&self, conflicts: bool) -> Result<Vec<Memory>> {
+        let conn = self.read()?;
+        let mut stmt=conn.prepare("SELECT * FROM memories WHERE status!='deleted_tombstone' AND (NOT ?1 OR conflict_status='unresolved') ORDER BY updated_at_ms DESC LIMIT 200")?;
+        let rows = stmt
+            .query_map([conflicts], record)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
     pub fn memory_search(
         &self,
         query: &str,

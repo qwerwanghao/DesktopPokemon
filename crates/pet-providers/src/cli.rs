@@ -3,20 +3,20 @@ use async_trait::async_trait;
 use pet_core::{BillingSource, ProviderId};
 use pet_platform::{sandbox_dir, PlatformAdapter, PlatformError, SandboxedProcessSpec, SAFE_ENV};
 use pet_security::{CliIsolationPolicy, Redactor};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use ProviderError::*;
 
-#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum InputMode {
     StdinText,
     StdinJson,
     ArgPlaceholder,
 }
-#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputMode {
     StdoutText,
@@ -24,7 +24,7 @@ pub enum OutputMode {
     JsonlLastEvent,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct CliConfig {
     pub id: ProviderId,

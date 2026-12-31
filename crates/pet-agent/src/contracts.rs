@@ -79,6 +79,15 @@ pub trait ToolHandler: Send + Sync {
         args: Value,
         cancel: CancellationToken,
     ) -> Result<ToolExecutionResult, AppError>;
+    /// Called only after consuming a matching pending user decision.
+    async fn execute_approved(
+        &self,
+        args: Value,
+        cancel: CancellationToken,
+        _prompt: pet_security::ApprovalPrompt,
+    ) -> Result<ToolExecutionResult, AppError> {
+        self.execute(args, cancel).await
+    }
     async fn verify(
         &self,
         args: &Value,
@@ -141,6 +150,9 @@ impl<'a> ToolRegistry<'a> {
         }
         self.handlers.insert(id.into(), h);
         Ok(())
+    }
+    pub(crate) fn remove_namespace(&mut self, prefix: &str) {
+        self.handlers.retain(|id, _| !id.starts_with(prefix));
     }
     pub fn ids(&self) -> HashSet<String> {
         self.handlers.keys().cloned().collect()

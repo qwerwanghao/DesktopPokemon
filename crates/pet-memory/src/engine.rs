@@ -113,6 +113,15 @@ impl MemoryDb {
         self.reader.lock().map_err(|_| MemoryError::Poisoned)
     }
 
+    /// Terminal maintenance only. Drop both Windows file handles even when
+    /// other host objects retain an Arc. Subsequent repository calls fail closed.
+    pub fn close_for_wipe(&self) -> Result<()> {
+        let _sandbox = self.sandbox.lock().map_err(|_| MemoryError::Poisoned)?;
+        *self.read()? = Connection::open_in_memory()?;
+        *self.write()? = Connection::open_in_memory()?;
+        Ok(())
+    }
+
     /// Explicit destinations are never overwritten or pruned.
     pub fn backup_database(&self, dest: impl AsRef<Path>) -> Result<()> {
         backup(&*self.write()?, dest.as_ref())

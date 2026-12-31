@@ -12,6 +12,10 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     Hydration { minutes: u32, repeat: bool },
+    Remember(String),
+    Recall(String),
+    ListRules,
+    DeleteRule(String),
     DrinkConfirmed,
     Reminders(bool),
     Mute(bool),
@@ -52,6 +56,16 @@ pub fn classify(input: &str) -> Intent {
         return VolumeSet(v);
     }
     match text {
+        "提醒列表" | "查看提醒" => ListRules,
+        _ if text.starts_with("记住") => {
+            Remember(text.trim_start_matches("记住").trim().to_owned())
+        }
+        _ if text.starts_with("回忆") => {
+            Recall(text.trim_start_matches("回忆").trim().to_owned())
+        }
+        _ if text.starts_with("删除提醒") => {
+            DeleteRule(text.trim_start_matches("删除提醒").trim().to_owned())
+        }
         "我喝过水了" | "我喝水了" | "已喝水" => DrinkConfirmed,
         "暂停提醒" => Reminders(false),
         "恢复提醒" | "继续提醒" => Reminders(true),
@@ -277,6 +291,10 @@ fn local_plan(intent: &Intent, req: &Request) -> Option<TaskPlan> {
             json!({"id":uid(),"rule_type":"drink_water","title":"喝水提醒","minutes":minutes,"repeat":repeat}),
             SqliteRowExists,
         ),
+        Remember(content) => ("memory_write", json!({"content":content}), SqliteRowExists),
+        Recall(query) => ("memory_search", json!({"query":query}), SchemaOnlyRead),
+        ListRules => ("rules_list", json!({}), SchemaOnlyRead),
+        DeleteRule(id) => ("rule_delete", json!({"id":id}), SqliteRowExists),
         DrinkConfirmed => ("confirm_drink", json!({}), UserExplicitConfirm),
         Reminders(enabled) => (
             "rules_set_enabled",

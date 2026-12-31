@@ -28,3 +28,6 @@ pub fn create_platform_adapter() -> Box<dyn PlatformAdapter> {
         Box::new(mock::MockPlatformAdapter::default())
     }
 }
+
+#[cfg(windows)]
+pub mod speech;

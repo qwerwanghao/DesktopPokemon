@@ -32,6 +32,7 @@ const POOLS: [&str; 5] = [
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(serde::Serialize)]
 pub struct Frontmatter {
     pub pet_id: String,
     pub display_name: String,

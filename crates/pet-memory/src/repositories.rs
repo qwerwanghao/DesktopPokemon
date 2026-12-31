@@ -201,6 +201,32 @@ repository!(AuditEvent,audit_events,append_audit_event,audit_event,append,id,{
 });
 
 impl MemoryDb {
+    pub fn timeline(
+        &self,
+        class: Option<VerificationClass>,
+    ) -> Result<(Vec<TaskRun>, Vec<ToolCall>)> {
+        let conn = self.read()?;
+        let key = class.encode(&*self.redactor)?;
+        let mut runs=conn.prepare("SELECT * FROM task_runs WHERE ?1 IS NULL OR verification_class=?1 ORDER BY started_at_ms DESC LIMIT 200")?;
+        let mut calls=conn.prepare("SELECT * FROM tool_calls WHERE ?1 IS NULL OR verification_class=?1 ORDER BY started_at_ms DESC LIMIT 200")?;
+        let runs = runs
+            .query([&key])?
+            .and_then(TaskRun::decode)
+            .collect::<Result<_>>()?;
+        let calls = calls
+            .query([&key])?
+            .and_then(ToolCall::decode)
+            .collect::<Result<_>>()?;
+        Ok((runs, calls))
+    }
+
+    pub fn update_soul(&self, id: &str, path: &str, hash: &str, now: i64) -> Result<()> {
+        crate::changed(self.write()?.execute(
+            "UPDATE pets SET soul_sha256=?1,soul_path=?2,updated_at_ms=?3 WHERE pet_id=?4",
+            params![hash, path, now, id],
+        )?)
+    }
+
     pub fn recent_tasks(&self, limit: usize) -> Result<Vec<Task>> {
         let conn = self.read()?;
         let mut stmt = conn.prepare("SELECT * FROM tasks ORDER BY updated_at_ms DESC LIMIT ?1")?;
@@ -359,7 +385,7 @@ impl MemoryDb {
     pub fn recent_audit_events(&self, category: &str, limit: usize) -> Result<Vec<AuditEvent>> {
         let conn = self.read()?;
         let mut stmt = conn.prepare(
-            "SELECT * FROM audit_events WHERE category=?1 ORDER BY created_at_ms DESC LIMIT ?2",
+            "SELECT * FROM audit_events WHERE (?1='' OR category=?1) ORDER BY created_at_ms DESC LIMIT ?2",
         )?;
         let rows = stmt
             .query(params![category, limit.min(200) as i64])?

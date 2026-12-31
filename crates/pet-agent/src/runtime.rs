@@ -89,7 +89,8 @@ pub struct AgentRuntime<'a> {
     pub tools: ToolRegistry<'a>,
     pub skills: Option<Arc<SkillRegistry>>,
     pub planner: Option<Arc<dyn Planner + 'a>>,
-    pub(crate) resources: HashMap<Resource, Mutex<()>>,
+    pub(crate) resources: Arc<HashMap<Resource, Mutex<()>>>,
+    pub(crate) custom: pet_security::CustomPolicy,
     turn: Mutex<()>,
     slots: Semaphore,
     admission: Mutex<()>,
@@ -99,9 +100,11 @@ struct Pending {
     state: State,
     call: ToolCall,
     expires: Instant,
+    prompt: ApprovalPrompt,
     wake: CancellationToken,
 }
 struct State {
+    approval: Option<ApprovalPrompt>,
     task: Task,
     run: TaskRun,
     plan: Vec<PlanStep>,
@@ -259,7 +262,9 @@ impl<'a> AgentRuntime<'a> {
             resources: [Audio, Overlay, WindowFocus, PetAction, SqliteWriter]
                 .into_iter()
                 .map(|r| (r, Mutex::new(())))
-                .collect(),
+                .collect::<HashMap<_, _>>()
+                .into(),
+            custom: Default::default(),
             turn: Mutex::new(()),
             slots: Semaphore::new(5),
             admission: Mutex::new(()),
@@ -374,6 +379,7 @@ impl<'a> AgentRuntime<'a> {
         };
         let registry = self.registry(&bindings)?;
         let mut s = State {
+            approval: None,
             task,
             run,
             plan: vec![],
@@ -406,7 +412,7 @@ impl<'a> AgentRuntime<'a> {
         s.run.plan_json = Some(red.redact_json(&json!(plan)));
         s.plan = plan.steps;
         s.checkpoint(RunStatus::Running, "plan validated")?;
-        self.drive(s, false).await
+        self.drive(s).await
     }
 
     async fn pause(&self, mut s: State, call: ToolCall, prompt: ApprovalPrompt) -> Result<Outcome> {
@@ -423,6 +429,7 @@ impl<'a> AgentRuntime<'a> {
                 state: s,
                 call,
                 expires,
+                prompt: prompt.clone(),
                 wake: wake.clone(),
             },
         );
@@ -454,21 +461,76 @@ impl<'a> AgentRuntime<'a> {
         p.wake.cancel();
         Ok(p)
     }
+    pub(crate) async fn cancel_pending(&self) -> Result<()> {
+        for (_, p) in self.pending.lock().await.drain() {
+            p.wake.cancel();
+            p.reject("cancelled")?;
+        }
+        Ok(())
+    }
     pub async fn reject_pending_run(&self, id: &str) -> Result<Outcome> {
         self.take_pending(id).await?.reject("approval_rejected")
     }
     pub async fn approve_pending_run(&self, id: &str) -> Result<Outcome> {
+        self.approve(id, false).await
+    }
+    pub(crate) async fn approve(&self, id: &str, rule: bool) -> Result<Outcome> {
+        use pet_security::{
+            GrantDecision, GrantScope, PermissionGrantRecord, PermissionGrantStore,
+        };
         let (interactive, cancel) = {
             let map = self.pending.lock().await;
             let p = map.get(id).ok_or(RuntimeError::NotPending)?;
             (p.state.interactive, p.state.cancel.clone())
         };
         let _turn = self.enter(interactive, &cancel).await?;
-        let p = self.take_pending(id).await?;
+        let mut p = self.take_pending(id).await?;
         if p.expires <= Instant::now() || cancel.is_cancelled() {
             return p.reject("approval_expired");
         }
-        self.drive(p.state, true).await
+        if rule {
+            let q = &p.prompt;
+            let request = PermissionRequest {
+                source: q.source,
+                principal: &q.principal,
+                tool_id: &q.tool_id,
+                target_scope: &q.target_scope,
+                args: &q.argument_summary,
+                risk: RiskLevel::L2,
+                rung: Rung::R0,
+                mode: self.config.mode,
+                custom: self.custom,
+                skill_trust: p.state.skill.as_ref().map(|s| s.trust).unwrap_or_default(),
+                mcp_server_reviewed: true,
+                mcp_read_only: Some(false),
+                focus_or_fullscreen_dnd: self.config.focus,
+                now_ms: now(),
+            };
+            let Some(pattern) = request.rule_pattern() else {
+                return p.reject("invalid_scope");
+            };
+            if !matches!(
+                PermissionGateway::new(&*self.db).evaluate(&request),
+                PermissionDecision::RequiresApproval(_)
+            ) || self
+                .db
+                .save_grant(&PermissionGrantRecord {
+                    id: uid(),
+                    scope_type: GrantScope::Tool,
+                    scope_pattern: pattern,
+                    risk_level: RiskLevel::L2,
+                    decision: GrantDecision::Allow,
+                    note: Some(q.tool_id.clone()),
+                    expires_at_ms: None,
+                    created_at_ms: now(),
+                })
+                .is_err()
+            {
+                return p.reject("grant_failed");
+            }
+        }
+        p.state.approval = Some(p.prompt);
+        self.drive(p.state).await
     }
     pub(crate) fn permission(
         &self,
@@ -518,7 +580,7 @@ impl<'a> AgentRuntime<'a> {
             rung,
             mode: self.config.mode,
             focus_or_fullscreen_dnd: self.config.focus,
-            custom: Default::default(),
+            custom: self.custom,
             now_ms: now(),
         };
         match skill {
@@ -550,13 +612,13 @@ fn fresh_call(s: &State, step: &PlanStep, risk: RiskLevel) -> ToolCall {
     }
 }
 impl AgentRuntime<'_> {
-    async fn drive(&self, mut s: State, mut approved: bool) -> Result<Outcome> {
+    async fn drive(&self, mut s: State) -> Result<Outcome> {
         let registry = self.registry(&s.bindings)?;
         while let Some(step) = s.plan.get(s.index).cloned() {
             let h = registry.get(&step.tool_id).ok_or(RuntimeError::Invalid)?;
             let mut call = fresh_call(&s, &step, h.risk_level());
             let mut retries = 0;
-            let once = std::mem::take(&mut approved);
+
             loop {
                 if s.attempts >= 12 {
                     return s.failed("step_limit");
@@ -640,7 +702,9 @@ impl AgentRuntime<'_> {
                     }
                 }
                 call.permission_decision = match decision {
-                    PermissionDecision::RequiresApproval(prompt) if !once => {
+                    PermissionDecision::RequiresApproval(prompt)
+                        if s.approval.as_ref() != Some(&prompt) =>
+                    {
                         return self.pause(s, call, prompt).await;
                     }
                     PermissionDecision::RequiresApproval(_) => Decision::ApprovedOnce,
@@ -751,6 +815,7 @@ impl AgentRuntime<'_> {
                     }
                 }
             }
+            s.approval = None;
             s.index += 1;
         }
         s.finish(RunStatus::Completed, None)
@@ -765,7 +830,15 @@ impl AgentRuntime<'_> {
         fingerprint: &str,
         token: CancellationToken,
     ) -> Result<std::result::Result<(), &'static str>> {
-        let Ok(out) = h.execute(step.args.clone(), token).await else {
+        let result = if call.permission_decision == Decision::ApprovedOnce {
+            let Some(prompt) = s.approval.take() else {
+                return Ok(Err("permission_denied"));
+            };
+            h.execute_approved(step.args.clone(), token, prompt).await
+        } else {
+            h.execute(step.args.clone(), token).await
+        };
+        let Ok(out) = result else {
             return Ok(Err("execution_error"));
         };
         let red = Redactor::default();

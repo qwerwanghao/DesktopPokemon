@@ -189,7 +189,7 @@ impl<'a> PetDirector<'a> {
     pub fn set_policy(&mut self, policy: DirectorPolicy) {
         // A running reminder must not continue up a ladder authorized by a
         // previous mode. The next tick rolls back before scheduling again.
-        if self.desktop.global.mode != policy.mode {
+        if self.desktop.global != policy {
             if let Some(rem) = &self.active {
                 rem.cancel.cancel();
             }

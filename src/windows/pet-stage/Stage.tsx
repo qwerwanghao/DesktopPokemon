@@ -25,6 +25,7 @@ import {
 } from "../../engine3d/types";
 import {
   dragPet,
+  openSpotlight,
   ignoreCursor,
   petPointer,
   report,
@@ -266,6 +267,9 @@ export function Stage() {
       }
       start = null;
     }
+    function doubleClick(e: MouseEvent) {
+      if (hit(xy(e))) void openSpotlight().catch(fail);
+    }
     function contextMenu(e: MouseEvent) {
       e.preventDefault();
       if (hit(xy(e))) {
@@ -357,6 +361,7 @@ export function Stage() {
     window.addEventListener("pointermove", move);
     document.documentElement.addEventListener("pointerleave", leave);
     canvas.addEventListener("pointerdown", press);
+    canvas.addEventListener("dblclick", doubleClick);
     canvas.addEventListener("pointerup", release);
     canvas.addEventListener("contextmenu", contextMenu);
     canvas.addEventListener("webglcontextlost", onLoss);
@@ -443,6 +448,7 @@ export function Stage() {
       window.removeEventListener("pointermove", move);
       document.documentElement.removeEventListener("pointerleave", leave);
       canvas.removeEventListener("pointerdown", press);
+      canvas.removeEventListener("dblclick", doubleClick);
       canvas.removeEventListener("pointerup", release);
       canvas.removeEventListener("contextmenu", contextMenu);
       canvas.removeEventListener("webglcontextlost", onLoss);
