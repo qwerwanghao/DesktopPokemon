@@ -1,7 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$ProcessName = 'DesktopPokemonPet',
+    [string]$ProcessName = 'DesktopPokemon',
     [ValidateSet('idle-spike','idle-30m','vfx-burst-10x','hidden-tray-15m','fullscreen-dnd-15m','soak-72h')]
     [string]$Scenario = 'idle-spike',
     [ValidateRange(1,10080)][int]$DurationMinutes = 10,

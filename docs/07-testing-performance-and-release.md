@@ -24,7 +24,7 @@
 ## 二、可重复基准测试与采集协议（`bench/`）`[V1-Must]`
 
 1. **进程树全量采集（Windows PowerShell 脚本 `bench/measure-windows.ps1`）**：
-   - 必须通过主进程 PID 递归枚举**全部子进程**（`DesktopPokemonPet.exe` + 所有 `msedgewebview2.exe` 渲染/GPU/Utility 子进程 + 任意活动 MCP/CLI 子进程），禁止只统计 Rust 单进程内存！
+   - 必须通过主进程 PID 递归枚举**全部子进程**（`DesktopPokemon.exe` + 所有 `msedgewebview2.exe` 渲染/GPU/Utility 子进程 + 任意活动 MCP/CLI 子进程），禁止只统计 Rust 单进程内存！
    - 采集周期 `1s`（短压测）或 `60s`（72h 长稳），采集指标：
      - `total_private_ws_mb`、`rust_ws_mb`、`webview_ws_mb`、`child_count`；
      - `cpu_pct_normalized`；
@@ -108,7 +108,7 @@
 
 - **安装包形态**：Tauri Bundler 生成 **NSIS（推荐）与 MSI** 每用户模式（Per-User Install，不弹 UAC）。
 - **开机自启**：仅在用户勾选时写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
-- **干净卸载**：卸载器自动移除程序文件与 `HKCU\...\Run` 自启项，并**显式弹窗询问用户**：仅卸载程序（保留记忆/配置/技能），还是彻底清除 `%LOCALAPPDATA%\DesktopPokemonPet` 与 Windows Credential Manager 凭据。
+- **干净卸载**：卸载器自动移除程序文件与 `HKCU\...\Run` 自启项，并**显式弹窗询问用户**：仅卸载程序（保留记忆/配置/技能），还是彻底清除 `%LOCALAPPDATA%\DesktopPokemon` 与 Windows Credential Manager 凭据。
 
 | 组件 | 版本规范 | 兼容规则 |
 | :--- | :--- | :--- |

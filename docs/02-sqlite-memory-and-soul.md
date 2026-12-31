@@ -8,7 +8,7 @@
 ## 一、存储引擎与读写分离双轨架构 `[V1-Must]`
 
 1. **物理路径与连接 PRAGMA**：
-   - 路径：`%LOCALAPPDATA%\DesktopPokemonPet\data\memory.db`
+   - 路径：`%LOCALAPPDATA%\DesktopPokemon\data\memory.db`
    - 写连接（单例 `Mutex` 队列，串行防锁竞争）：
      ```sql
      PRAGMA journal_mode = WAL;
@@ -33,7 +33,7 @@
 以下 DDL 为 V1 初始基线（所有时间戳统一采用 Unix epoch 毫秒 `INTEGER`，布尔值采用 `0/1` `INTEGER`）：
 
 ```sql
--- 0001_init.sql — DesktopPokemonPet V1 Initial Schema
+-- 0001_init.sql — DesktopPokemon V1 Initial Schema
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version         INTEGER PRIMARY KEY,

@@ -1,4 +1,4 @@
-# DesktopPokemonPet 工程指南
+# DesktopPokemon 工程指南
 
 ## 先读规格
 

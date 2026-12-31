@@ -1,5 +1,5 @@
 [package]
-name = "desktop-pokemon-pet"
+name = "desktop-pokemon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -256,7 +256,7 @@ impl<'a> McpClient<'a> {
         let init = json!({
             "protocolVersion":VERSIONS[0],
             "capabilities":{},
-            "clientInfo":{"name":"DesktopPokemonPet","version":env!("CARGO_PKG_VERSION")}
+            "clientInfo":{"name":"DesktopPokemon","version":env!("CARGO_PKG_VERSION")}
         });
         let hello = self.rpc("initialize", init, cancel).await?;
         self.version = Some(

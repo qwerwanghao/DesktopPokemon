@@ -45,7 +45,7 @@ impl CliIsolationPolicy<'_> {
             let root = std::path::PathBuf::from(
                 std::env::var_os("LOCALAPPDATA").ok_or("missing LOCALAPPDATA")?,
             )
-            .join(r"DesktopPokemonPet\sandbox\cli-empty");
+            .join(r"DesktopPokemon\sandbox\cli-empty");
             if !self
                 .sandbox_cwd
                 .canonicalize()

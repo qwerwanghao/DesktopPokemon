@@ -94,14 +94,14 @@ fn config_defaults_and_partial_input_keep_both_opt_ins_off() {
 fn ipc_metadata_contract() {
     assert_wire(
         AppInfo {
-            name: "DesktopPokemonPet".into(),
+            name: "DesktopPokemon".into(),
             version: "0.1.0".into(),
             config_version: CURRENT_CONFIG_VERSION,
             allow_paid_fallback: false,
             crates: vec![CRATE_NAME.into()],
         },
         json!({
-            "name":"DesktopPokemonPet", "version":"0.1.0", "config_version": CURRENT_CONFIG_VERSION,
+            "name":"DesktopPokemon", "version":"0.1.0", "config_version": CURRENT_CONFIG_VERSION,
             "allow_paid_fallback":false, "crates":["pet-core"]
         }),
     );

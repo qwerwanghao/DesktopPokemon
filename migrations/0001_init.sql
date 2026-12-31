@@ -1,4 +1,4 @@
--- 0001_init.sql — DesktopPokemonPet V1 Initial Schema
+-- 0001_init.sql — DesktopPokemon V1 Initial Schema
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version         INTEGER PRIMARY KEY,

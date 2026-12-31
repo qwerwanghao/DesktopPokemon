@@ -39,7 +39,7 @@
   - 本机 CLI（Codex / Claude Code / Gemini / 自定义）仅作为“无手无脚的文本/JSON 思考引擎”。
   - **强隔离配置清单**：
     1. **禁用原生工具**：启动参数强制关闭文件读写、Shell 执行、MCP/插件自启与自动批准选项（如按各 CLI 安装版本实测校验的只读/无工具 flags，**启动前健康检查核验**，版本不明时拒绝启用）。
-    2. **空沙箱工作目录**：`cwd` 固定为 `%LOCALAPPDATA%\DesktopPokemonPet\sandbox\cli-empty\`，每次调用前校验为空目录（防止 CLI 读取仓库 `.git`、敏感源码或用户文档）。
+    2. **空沙箱工作目录**：`cwd` 固定为 `%LOCALAPPDATA%\DesktopPokemon\sandbox\cli-empty\`，每次调用前校验为空目录（防止 CLI 读取仓库 `.git`、敏感源码或用户文档）。
     3. **环境变量白名单**：使用 `env_clear()` 后仅注入运行与认证所必需的最小集合（`PATH`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `SystemRoot`, `PATHEXT`, 以及显式配置的 CLI 认证路径变量）；严禁透传应用自身的任何 API Key 或数据库路径。
     4. **Windows Job Object 托管**：进程创建即加入 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object，确保取消/超时/崩溃时连带清理全部子孙进程。
     5. **输入输出与超时上限**：单次超时 `<= 60s`，`stdout <= 256 KB`，`stderr <= 64 KB`，超出立即终止并报错。
@@ -82,7 +82,7 @@ flowchart LR
 
 ## 三、凭据加密存储（`SecretStore`）`[V1-Must]`
 
-1. **Windows 正式实现**：调用 Windows Credential Manager（`keyring` crate / Win32 `CredWriteW`），由当前用户 DPAPI 自动绑定加密，目标名规范：`DesktopPokemonPet/<provider_id>/<secret_kind>`。
+1. **Windows 正式实现**：调用 Windows Credential Manager（`keyring` crate / Win32 `CredWriteW`），由当前用户 DPAPI 自动绑定加密，目标名规范：`DesktopPokemon/<provider_id>/<secret_kind>`。
 2. **禁止落盘规则**：API Key、Bearer Token、自定义 MCP Header 绝不写入 `*.toml`、`*.json`、SQLite、日志或诊断包；UI 输入框提交后即清空内存态并仅返回“已配置（尾号 `****abcd`）”。
 3. **Linux 开发/测试实现**：仅在 `cfg(test)` 或 Linux 开发环境使用内存 `InMemorySecretStore`（或可选系统 Secret Service），严禁打包硬编码密钥。
 
@@ -102,7 +102,7 @@ flowchart LR
 | `restricted` 记忆 | 是（极高敏感备注） | `memories` | 长期 | **严格禁止**（Agent 默认均不可见，仅用户 Dashboard 可见） | 视图硬隔离 |
 | 任务执行与工具调用日志 | 是 | `tasks` / `task_runs` / `tool_calls` | 90 天（可配） | 仅按需通过脱敏只读查询返回必要字段 | 脱敏参数/路径/输出 |
 | PTT 语音原始音频 | 仅按住热键期间 | **仅内存临时缓冲** | **识别完成即清零**（不落盘） | 仅发送给用户配置的 Whisper 兼容 ASR 端点 | 界面明确提示端点计费与远程传输 |
-| 应用运行与崩溃日志 | 是 | `%LOCALAPPDATA%\DesktopPokemonPet\logs\` | 7 天 / 50 MB 滚动 | **禁止**（仅用户手动导出诊断包后自行决定分享） | 全量 `Redactor` |
+| 应用运行与崩溃日志 | 是 | `%LOCALAPPDATA%\DesktopPokemon\logs\` | 7 天 / 50 MB 滚动 | **禁止**（仅用户手动导出诊断包后自行决定分享） | 全量 `Redactor` |
 
 ### 4.2 统一脱敏管线（`pet-security::Redactor`）
 
@@ -116,4 +116,4 @@ flowchart LR
 1. **自动保留清理**：每日低峰本地任务按用户设置（默认 30/90/180/365 天选项）清理过期 `presence_sessions`、超期已完结 `tool_calls` 明细与超期日志，不误删置顶记忆与 `soul.md`。
 2. **记忆删除**：支持单条删除（立即移出 FTS5 索引）、按类别/宠物批量删除、以及“立即物理粉碎（`DELETE` + `VACUUM`）”。
 3. **完整数据导出**：一键导出 ZIP 便携包（含记忆 JSONL、规则、自定义 `soul.md`、`SKILL.md`、非敏感配置与统计摘要，**明确不含 DPAPI 密钥**）。
-4. **彻底清除（Factory Wipe）**：二次确认弹窗（需输入确认词 `DELETE`）后执行：停任务 -> 删除 `memory.db*`、`backups/`、`logs/`、`diagnostics/`、`config/` -> 清除全部 `DesktopPokemonPet/*` DPAPI 凭据 -> 可选保留或删除用户自定义 `packs/pets/` 与 `skills/` -> 重启进入初始化向导。
+4. **彻底清除（Factory Wipe）**：二次确认弹窗（需输入确认词 `DELETE`）后执行：停任务 -> 删除 `memory.db*`、`backups/`、`logs/`、`diagnostics/`、`config/` -> 清除全部 `DesktopPokemon/*` DPAPI 凭据 -> 可选保留或删除用户自定义 `packs/pets/` 与 `skills/` -> 重启进入初始化向导。

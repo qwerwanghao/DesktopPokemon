@@ -236,10 +236,59 @@ async fn change_window(token: u64, minimize: bool) -> Result<(), PlatformError> 
     ))
 }
 
+/// Configure the floating pet-stage window as a non-minimizable tool window
+/// while preserving topmost, transparency, and click-through flags.
+pub fn configure_stage_window(handle: isize) -> Result<(), PlatformError> {
+    let hwnd = HWND(handle as _);
+    let mut owner = 0;
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, Some(&mut owner)) == 0 || owner != GetCurrentProcessId() {
+            return Err(PlatformError::Unsupported("foreign or invalid stage"));
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let new_ex_style = (ex_style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+        if new_ex_style != ex_style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex_style);
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let new_style = style & !((WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0 as isize);
+        if new_style != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+        }
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )?;
+    }
+    Ok(())
+}
+
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const APP: &str = "DesktopPokemonPet";
+const APP: &str = "DesktopPokemon";
+const LEGACY_APP: &str = concat!("DesktopPokemon", "Pet");
 fn autostart_value() -> std::io::Result<String> {
     Ok(format!("\"{}\"", std::env::current_exe()?.display()))
+}
+
+pub fn migrate_legacy_windows_state() -> Result<(), PlatformError> {
+    let _ = credentials::migrate_legacy_credentials();
+    if let Ok(run_key) = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(RUN, winreg::enums::KEY_READ | winreg::enums::KEY_SET_VALUE)
+    {
+        if run_key.get_value::<String, _>(LEGACY_APP).is_ok() {
+            let current = autostart_value()?;
+            if run_key.get_value::<String, _>(APP).is_err() {
+                run_key.set_value(APP, &current)?;
+            }
+            let _ = run_key.delete_value(LEGACY_APP);
+        }
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -351,7 +400,7 @@ impl PlatformAdapter for Win32PlatformAdapter {
         };
         xml.LoadXml(&HSTRING::from(format!(r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,escape(title),escape(body))))?;
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
-            "app.desktoppokemonpet.desktop",
+            "app.desktoppokemon.desktop",
         ))?
         .Show(&ToastNotification::CreateToastNotification(&xml)?)?;
         Ok(())

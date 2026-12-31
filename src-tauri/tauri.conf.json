@@ -1,9 +1,9 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "DesktopPokemonPet",
-  "mainBinaryName": "DesktopPokemonPet",
+  "productName": "DesktopPokemon",
+  "mainBinaryName": "DesktopPokemon",
   "version": "../package.json",
-  "identifier": "app.desktoppokemonpet.desktop",
+  "identifier": "app.desktoppokemon.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DesktopPokemonPet",
+        "title": "DesktopPokemon",
         "width": 1160,
         "height": 780,
         "minWidth": 340,
@@ -28,7 +28,7 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "publisher": "DesktopPokemonPet",
+    "publisher": "DesktopPokemon",
     "shortDescription": "Windows 桌面宝可梦 AI 伙伴",
     "resources": {
       "../assets-builtin/skills/": "assets-builtin/skills/"
@@ -69,7 +69,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgyMDk0MzVFNTlBMkIxMkIKUldRcnNhSlpYa01KZ2hKN2VWMUlKYTU0blNkWFQ1eFh1SGRRa2xuM2lxUVlrT0FLNXdDeWZuSmsK",
       "endpoints": [
-        "https://github.com/qwerwanghao/DesktopPokemonPet/releases/latest/download/latest.json"
+        "https://github.com/qwerwanghao/DesktopPokemon/releases/latest/download/latest.json"
       ],
       "requireSignedVersion": true,
       "windows": {

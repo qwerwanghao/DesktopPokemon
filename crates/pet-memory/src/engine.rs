@@ -25,6 +25,10 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[MigrationStep {
     sql: include_str!("../../../migrations/0001_init.sql"),
 }];
 
+// Preserves compatibility with v0.1.0 databases created before the DesktopPokemon rename.
+const LEGACY_V010_INIT_CHECKSUM_SHA256: &str =
+    "e4a19b15aa7bfc050e3e9f686ed2d0069c3e63827df80fdc441298052d6654bf";
+
 pub struct MemoryDb {
     pub(crate) path: PathBuf,
     writer: Mutex<Connection>,
@@ -245,9 +249,14 @@ fn history(c: &Connection, migrations: &[MigrationStep]) -> Result<usize> {
         if version > migrations.len() as i64 {
             return Err(MemoryError::SchemaTooNew(version));
         }
+        let stored_checksum: String = r.get(2)?;
+        let expected_checksum = checksum(migrations[applied].sql);
+        let legacy_init_match = applied == 0
+            && migrations[0].name == "0001_init.sql"
+            && stored_checksum == LEGACY_V010_INIT_CHECKSUM_SHA256;
         if version != applied as i64 + 1
             || r.get::<_, String>(1)? != migrations[applied].name
-            || r.get::<_, String>(2)? != checksum(migrations[applied].sql)
+            || (stored_checksum != expected_checksum && !legacy_init_match)
         {
             return Err(MemoryError::MigrationMismatch(version));
         }

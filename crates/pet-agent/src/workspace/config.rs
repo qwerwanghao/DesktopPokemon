@@ -102,6 +102,38 @@ pub struct Server {
     #[serde(default)]
     pub read_only: Vec<String>,
 }
+fn default_spotlight_hotkey() -> String {
+    pet_platform::DEFAULT_SPOTLIGHT_HOTKEY.to_owned()
+}
+fn default_true() -> bool {
+    true
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShortcutSettings {
+    #[serde(default = "default_spotlight_hotkey")]
+    pub spotlight: String,
+}
+impl Default for ShortcutSettings {
+    fn default() -> Self {
+        Self {
+            spotlight: default_spotlight_hotkey(),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageSettings {
+    #[serde(default = "default_true")]
+    pub auto_hide_on_fullscreen: bool,
+}
+impl Default for StageSettings {
+    fn default() -> Self {
+        Self {
+            auto_hide_on_fullscreen: true,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSettings {
@@ -124,6 +156,10 @@ pub(super) struct Config {
     pub voice: VoiceSettings,
     #[serde(default)]
     pub updates: UpdateSettings,
+    #[serde(default)]
+    pub shortcuts: ShortcutSettings,
+    #[serde(default)]
+    pub stage: StageSettings,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -136,6 +172,8 @@ impl Default for Config {
             retention: [90, 90, 180],
             voice: Default::default(),
             updates: Default::default(),
+            shortcuts: Default::default(),
+            stage: Default::default(),
         }
     }
 }
@@ -264,6 +302,18 @@ fn salvage_config(value: &Value) -> Config {
         if let Some(v) = obj.get("updates") {
             if let Ok(updates) = serde_json::from_value(v.clone()) {
                 cfg.updates = updates;
+            }
+        }
+        if let Some(v) = obj.get("shortcuts") {
+            if let Ok(shortcuts) = serde_json::from_value::<ShortcutSettings>(v.clone()) {
+                if pet_platform::HotkeySpec::parse(&shortcuts.spotlight).is_ok() {
+                    cfg.shortcuts = shortcuts;
+                }
+            }
+        }
+        if let Some(v) = obj.get("stage") {
+            if let Ok(stage) = serde_json::from_value(v.clone()) {
+                cfg.stage = stage;
             }
         }
     }
@@ -401,6 +451,8 @@ impl Workspace {
             self.client(s)?;
         }
         self.validate_voice(&c.voice)?;
+        pet_platform::HotkeySpec::parse(&c.shortcuts.spotlight)
+            .map_err(|e| format!("快捷对话快捷键无效：{e}"))?;
         let value = serde_json::to_value(c)?;
         let sanitized = Redactor::json_with(&value, &|s| {
             // Local executable paths may include the current account.

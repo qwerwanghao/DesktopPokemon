@@ -17,5 +17,5 @@ fn main() {
         #[cfg(not(windows))]
         std::process::exit(0);
     }
-    desktop_pokemon_pet::run();
+    desktop_pokemon::run();
 }

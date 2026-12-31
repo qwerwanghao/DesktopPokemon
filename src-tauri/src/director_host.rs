@@ -8,7 +8,7 @@ use pet_agent::{
 use pet_behavior::BehaviorEvent;
 use pet_core::InterventionMode;
 use pet_memory::MemoryDb;
-use pet_platform::GlobalHotkeyHandle;
+use pet_platform::{GlobalHotkeyHandle, HotkeySpec, DEFAULT_SPOTLIGHT_HOTKEY};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -42,6 +42,7 @@ pub(super) enum Control {
     Timeout(u64),
     OverlayReady(String),
     Maintenance(Maintenance),
+    SetSpotlightHotkey(String),
     PrepareUpdate {
         from_version: String,
         to_version: String,
@@ -87,6 +88,8 @@ pub(super) fn emergency(app: &AppHandle) -> oneshot::Receiver<Result<Value>> {
 }
 
 pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let _ = pet_platform::migrate_legacy_app_data();
+    let _ = pet_platform::migrate_legacy_windows_state();
     let root = pet_platform::app_data_dir();
     let pending_update = pet_agent::release::record_startup_attempt(&root)
         .ok()
@@ -128,10 +131,16 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     });
     let handle = app.clone();
     let key = GlobalHotkeyHandle::register(move || drop(emergency(&handle)));
+    let initial_spotlight = app.state::<Workspace>().spotlight_hotkey();
+    let spotlight_spec = HotkeySpec::parse(&initial_spotlight)
+        .or_else(|_| HotkeySpec::parse(DEFAULT_SPOTLIGHT_HOTKEY))
+        .expect("valid default spotlight hotkey");
     let handle = app.clone();
-    let spotlight = GlobalHotkeyHandle::spotlight(move || toggle_spotlight(&handle));
+    let spotlight =
+        GlobalHotkeyHandle::spotlight_with(&spotlight_spec, move || toggle_spotlight(&handle));
+    let emergency_hotkey_ok = key.is_ok();
     app.state::<Workspace>()
-        .set_hotkeys(key.is_ok(), spotlight.is_ok());
+        .set_hotkeys(emergency_hotkey_ok, spotlight.is_ok());
     let app = app.clone();
     let (ready, started) = std::sync::mpsc::sync_channel(1);
     tauri::async_runtime::spawn(async move {
@@ -148,6 +157,8 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
             director,
             recovery,
             hotkey_error: key.as_ref().err().map(ToString::to_string),
+            emergency_hotkey_ok,
+            spotlight_hotkey: spotlight.ok(),
             manual_hidden: false,
             auto_hidden_for_dnd: false,
             overlay_run: None,
@@ -172,7 +183,8 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
                         let exit=result.is_ok();
                         let _=reply.send(result);
                         if exit {
-                            drop((key, spotlight));
+                            drop(key);
+                            actor.spotlight_hotkey.take();
                             // Let the Dashboard receive the maintenance reply before teardown.
                             tokio::time::sleep(Duration::from_millis(150)).await;
                             actor.app.exit(0);
@@ -184,7 +196,8 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
                         let result=actor.shutdown().await;
                         if let Err(e)=&result {eprintln!("shutdown: {e}");}
                         let _=reply.send(result);
-                        drop((key,spotlight));
+                        drop(key);
+                        actor.spotlight_hotkey.take();
                         actor.app.exit(0);
                         break;
                     }
@@ -210,6 +223,8 @@ struct Actor<'a> {
     director: PetDirector<'a>,
     recovery: RecoveryReport,
     hotkey_error: Option<String>,
+    emergency_hotkey_ok: bool,
+    spotlight_hotkey: Option<GlobalHotkeyHandle>,
     manual_hidden: bool,
     auto_hidden_for_dnd: bool,
     overlay_run: Option<(String, Option<u64>)>,
@@ -293,7 +308,8 @@ impl Actor<'_> {
     }
 
     async fn apply(&mut self, mut tick: DirectorTick) -> Result<Value> {
-        let dnd = tick.presence.focus_or_fullscreen_dnd;
+        let auto_hide_enabled = self.app.state::<Workspace>().auto_hide_on_fullscreen();
+        let dnd = auto_hide_enabled && tick.presence.focus_or_fullscreen_dnd;
         if dnd != self.auto_hidden_for_dnd {
             if dnd || !self.manual_hidden {
                 stage_visibility(&self.app, dnd)?;
@@ -313,14 +329,18 @@ impl Actor<'_> {
             }
         }
         let actions = std::mem::take(&mut tick.actions);
+        let mut directive = tick.directive.clone();
+        if !dnd
+            && !auto_hide_enabled
+            && self.director.policy().mode != InterventionMode::Dnd
+            && directive.target_fps_tier == pet_behavior::FpsTier::PausedZero
+        {
+            directive.target_fps_tier = pet_behavior::FpsTier::Idle;
+        }
         self.tick = Some(tick);
         self.effects(&actions).await?;
         if !dnd && !self.manual_hidden {
-            if self
-                .tick
-                .as_ref()
-                .is_some_and(|t| t.directive.target_fps_tier == pet_behavior::FpsTier::PausedZero)
-            {
+            if directive.target_fps_tier == pet_behavior::FpsTier::PausedZero {
                 if let Some(sample) = self
                     .app
                     .state::<Spike>()
@@ -336,7 +356,7 @@ impl Actor<'_> {
                 "pet_id": self.director.pet_id(),
                 "mode": self.director.policy().mode,
                 "skill": self.director.signature_skill(),
-                "directive": self.tick.as_ref().map(|t|&t.directive),
+                "directive": directive,
                 "active": self.director.active_summary(),
                 "actions": actions
             });
@@ -425,6 +445,64 @@ impl Actor<'_> {
             .map_err(failure)?;
         Ok(Value::Null)
     }
+    fn set_spotlight_hotkey(&mut self, hotkey: &str) -> Result<Value> {
+        let spec = HotkeySpec::parse(hotkey)?;
+        let canonical = spec.canonical();
+        let workspace = self.app.state::<Workspace>();
+        let old_hotkey = workspace.spotlight_hotkey();
+        #[cfg(windows)]
+        {
+            self.spotlight_hotkey.take();
+            let handle = self.app.clone();
+            match GlobalHotkeyHandle::spotlight_with(&spec, move || toggle_spotlight(&handle)) {
+                Ok(new_handle) => {
+                    self.spotlight_hotkey = Some(new_handle);
+                    if let Err(err) = workspace.set_spotlight_hotkey(&canonical) {
+                        self.spotlight_hotkey.take();
+                        if let Ok(old_spec) = HotkeySpec::parse(&old_hotkey) {
+                            let rollback_handle = self.app.clone();
+                            self.spotlight_hotkey =
+                                GlobalHotkeyHandle::spotlight_with(&old_spec, move || {
+                                    toggle_spotlight(&rollback_handle)
+                                })
+                                .ok();
+                        }
+                        workspace
+                            .set_hotkeys(self.emergency_hotkey_ok, self.spotlight_hotkey.is_some());
+                        return Err(failure(err));
+                    }
+                    workspace.set_hotkeys(self.emergency_hotkey_ok, true);
+                    tray::update_spotlight_label(&self.app, &canonical);
+                    Ok(json!({ "spotlight": canonical, "registered": true }))
+                }
+                Err(err) => {
+                    if let Ok(old_spec) = HotkeySpec::parse(&old_hotkey) {
+                        let rollback_handle = self.app.clone();
+                        self.spotlight_hotkey =
+                            GlobalHotkeyHandle::spotlight_with(&old_spec, move || {
+                                toggle_spotlight(&rollback_handle)
+                            })
+                            .ok();
+                    }
+                    workspace
+                        .set_hotkeys(self.emergency_hotkey_ok, self.spotlight_hotkey.is_some());
+                    Err(failure(format!(
+                        "快捷键 {canonical} 注册失败（可能已被其他程序占用）：{err}"
+                    )))
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (old_hotkey, self.emergency_hotkey_ok);
+            workspace
+                .set_spotlight_hotkey(&canonical)
+                .map_err(failure)?;
+            tray::update_spotlight_label(&self.app, &canonical);
+            Ok(json!({ "spotlight": canonical, "registered": false }))
+        }
+    }
+
     async fn shutdown(&mut self) -> Result<Value> {
         self.app.state::<Workspace>().emergency();
         let clear = clear_intervention(&self.app);
@@ -589,6 +667,7 @@ impl Actor<'_> {
                 return Ok(Value::Null);
             }
             Maintenance(command) => return self.maintenance(command).await,
+            SetSpotlightHotkey(hotkey) => return self.set_spotlight_hotkey(&hotkey),
             PrepareUpdate {
                 from_version,
                 to_version,
@@ -611,6 +690,11 @@ impl Actor<'_> {
     }
 }
 
+#[tauri::command]
+pub(super) async fn set_spotlight_hotkey(window: WebviewWindow, hotkey: String) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::SetSpotlightHotkey(hotkey)).await
+}
 #[tauri::command]
 pub(super) async fn director_snapshot(window: WebviewWindow) -> Result<Value> {
     require(&window, "main")?;

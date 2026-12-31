@@ -123,6 +123,8 @@ export const settings: WorkspaceSettings = {
   },
   whisper_has_secret: false,
   updates: { auto_check: true },
+  shortcuts: { spotlight: "Alt+Space" },
+  stage: { auto_hide_on_fullscreen: true },
   autostart: false,
   pending_update: null,
 };

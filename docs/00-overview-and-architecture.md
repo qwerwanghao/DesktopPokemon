@@ -7,7 +7,7 @@
 
 ## 一、产品定位与核心体验
 
-**DesktopPokemonPet** 是一款面向 Windows 11 的低占用、常驻型 3D 宝可梦桌面宠物 Agent 应用：
+**DesktopPokemon** 是一款面向 Windows 11 的低占用、常驻型 3D 宝可梦桌面宠物 Agent 应用：
 
 - **可配置 AI 大脑**：支持多协议 API Key、本地 Ollama 模型、以及通过纯推理子进程桥接复用本机已登录订阅（Codex CLI / Claude Code CLI / Gemini CLI / 自定义 CLI 模板），并支持 MCP 外挂工具与多模型分级路由。
 - **零 Token 陪伴与健康督察**：日常心跳、在席监测、自主行为与情绪变化由本地 Rust 状态机零 Token 驱动；断网或超预算时依赖本地台词库确保健康提醒不中断。
@@ -141,7 +141,7 @@ flowchart TB
 采用严格无环有向图（DAG），**所有 `crates/*` 严禁依赖 `tauri` 或前端包**，从而确保在 Linux CI / 无头测试环境中快速编译和执行全量单元测试。
 
 ```text
-DesktopPokemonPet/
+DesktopPokemon/
 ├── Cargo.toml                      # Workspace 根配置（resolver = "2"，统一依赖版本）
 ├── crates/
 │   ├── pet-core/                   # Layer 0：共享 ID、领域模型、错误枚举、Config、事件、VerificationClass
@@ -243,7 +243,7 @@ pub trait SidecarPluginBridge: Send + Sync {
 
 ### 7.1 当前本地开发机基线（实测）
 
-于 2026-12-30 在 `/home/wanghao/orca/projects/DesktopPokemonPet` 实测环境状态：
+于 2026-12-30 在 `<repo-root>` 实测环境状态：
 
 | 工具 | 当前状态 | 备注 |
 | :--- | :--- | :--- |
@@ -270,7 +270,7 @@ pub trait SidecarPluginBridge: Send + Sync {
 所有运行时数据均位于当前用户目录下（无需管理员权限），与程序安装目录分离，便于自动更新、备份与卸载选择性保留：
 
 ```text
-%LOCALAPPDATA%\DesktopPokemonPet\
+%LOCALAPPDATA%\DesktopPokemon\
 ├── config\
 │   ├── app.toml                    # 非敏感应用设置（含 config_version）
 │   ├── providers.toml              # 模型/CLI/路由配置（不含明文 Key）

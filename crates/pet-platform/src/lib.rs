@@ -16,7 +16,9 @@ pub use sandbox::{
     sandbox_dir, SandboxedProcessOutput, SandboxedProcessSpec, SandboxedStdio, SAFE_ENV,
 };
 #[cfg(windows)]
-pub use win32::{show_overlay_without_activation, JobProbe, Win32PlatformAdapter};
+pub use win32::{
+    configure_stage_window, show_overlay_without_activation, JobProbe, Win32PlatformAdapter,
+};
 
 pub fn create_platform_adapter() -> Box<dyn PlatformAdapter> {
     #[cfg(windows)]
@@ -54,6 +56,18 @@ pub fn webview2_runtime_version() -> Option<String> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// One-time migration of legacy credentials and autostart registry entry on Windows.
+pub fn migrate_legacy_windows_state() -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        win32::migrate_legacy_windows_state()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
     }
 }
 

@@ -10,7 +10,7 @@
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
     ${If} $DeleteAppDataCheckboxState = 1
       SetShellVarContext current
-      RMDir /r "$LOCALAPPDATA\DesktopPokemonPet"
+      RMDir /r "$LOCALAPPDATA\DesktopPokemon"
     ${EndIf}
   ${EndIf}
 !macroend

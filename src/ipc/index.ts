@@ -332,6 +332,12 @@ export interface VoiceStatus {
   cloud_tts: Availability;
   local_whisper_cpp: Availability;
 }
+export interface ShortcutSettings {
+  spotlight: string;
+}
+export interface StageSettings {
+  auto_hide_on_fullscreen: boolean;
+}
 export interface UpdateSettings {
   auto_check: boolean;
 }
@@ -371,6 +377,8 @@ export interface WorkspaceSettings {
   voice_status: VoiceStatus;
   whisper_has_secret: boolean;
   updates: UpdateSettings;
+  shortcuts: ShortcutSettings;
+  stage: StageSettings;
   autostart: boolean;
   pending_update?: PendingUpdateStatus | null;
 }
@@ -511,6 +519,9 @@ export const backupDatabase = () => admin<string>("backup");
 export const listBackups = () => admin<string[]>("backups");
 export const exportDiagnostics = () => admin<string>("diagnostics");
 export const saveUpdates = (updates: UpdateSettings) => admin("save_updates", { updates });
+export const saveStage = (stage: StageSettings) => admin("save_stage", { stage });
+export const setSpotlightHotkey = (hotkey: string) =>
+  call<{ spotlight: string; registered: boolean }>("set_spotlight_hotkey", { hotkey }).catch(packFailure);
 export const setAutostart = (enabled: boolean) =>
   admin<{ autostart: boolean }>("set_autostart", { enabled });
 export const dismissRollback = () => admin<{ cleared: boolean }>("dismiss_rollback");

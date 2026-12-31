@@ -1,6 +1,6 @@
 ---
 version: alpha
-name: DesktopPokemonPet — Sunlit Poké-Bento Studio
+name: DesktopPokemon — Sunlit Poké-Bento Studio
 description: Windows 11 consumer-friendly 3D Pokémon desktop companion Control Center and Spotlight chat design system.
 colors:
   ground: "#F2F4F8"
@@ -56,7 +56,7 @@ spacing:
 
 ## Overview
 
-DesktopPokemonPet presents a calm, tactile **Sunlit Poké-Bento Studio** interface tailored for Windows 11. Everyday users interact with an uncluttered companion studio and floating Spotlight chat bar, while advanced diagnostics, SQL/audit timelines, Skills/MCP trust controls, and the 3D QA Lab remain fully intact inside an opt-in developer mode under Settings.
+DesktopPokemon presents a calm, tactile **Sunlit Poké-Bento Studio** interface tailored for Windows 11. Everyday users interact with an uncluttered companion studio and floating Spotlight chat bar, while advanced diagnostics, SQL/audit timelines, Skills/MCP trust controls, and the 3D QA Lab remain fully intact inside an opt-in developer mode under Settings.
 
 ## Colors
 

@@ -308,7 +308,7 @@ fn inference_only_cli() -> std::io::Result<()> {
     #[cfg(windows)]
     let dir = {
         let root = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
-            .join(r"DesktopPokemonPet\sandbox\cli-empty");
+            .join(r"DesktopPokemon\sandbox\cli-empty");
         std::fs::create_dir_all(&root)?;
         tempfile::tempdir_in(root)?
     };

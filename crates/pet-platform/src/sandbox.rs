@@ -64,7 +64,7 @@ fn sandbox_root() -> Result<PathBuf, PlatformError> {
     let root = PathBuf::from(
         std::env::var_os("LOCALAPPDATA").ok_or(PlatformError::Unsupported("LOCALAPPDATA"))?,
     )
-    .join(r"DesktopPokemonPet\sandbox\cli-empty");
+    .join(r"DesktopPokemon\sandbox\cli-empty");
     std::fs::create_dir_all(&root)?;
     Ok(root)
 }

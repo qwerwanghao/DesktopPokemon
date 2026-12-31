@@ -106,7 +106,7 @@ impl SecretBackend for Win32PlatformAdapter {
         let mut names = Vec::new();
         // SAFETY: fixed non-null filter. WinCred owns the array and its strings.
         unsafe {
-            match CredEnumerateW(w!("DesktopPokemonPet/*"), None, &mut count, &mut p) {
+            match CredEnumerateW(w!("DesktopPokemon/*"), None, &mut count, &mut p) {
                 Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(names),
                 Err(e) => return Err(e.into()),
                 Ok(()) => {}
@@ -134,12 +134,62 @@ impl SecretBackend for Win32PlatformAdapter {
     }
 }
 
+pub(super) fn migrate_legacy_credentials() -> Result<usize, PlatformError> {
+    let filter = HSTRING::from(format!("{}*", crate::secrets::LEGACY_SECRET_PREFIX));
+    let mut p = ptr::null_mut();
+    let mut count = 0;
+    let mut copied = 0;
+    // SAFETY: WinCred owns the returned list and blobs; Allocation zeroizes blobs on drop.
+    unsafe {
+        match CredEnumerateW(&filter, None, &mut count, &mut p) {
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(0),
+            Err(e) => return Err(e.into()),
+            Ok(()) => {}
+        }
+        let allocation = Allocation::List(p, count as usize);
+        let store = Win32PlatformAdapter::default();
+        for &record in allocation.records() {
+            let cred = &*record;
+            if cred.Type != CRED_TYPE_GENERIC
+                || cred.CredentialBlob.is_null()
+                || cred.CredentialBlobSize == 0
+            {
+                continue;
+            }
+            let Ok(name) = cred.TargetName.to_string() else {
+                continue;
+            };
+            let Some(rest) = name.strip_prefix(crate::secrets::LEGACY_SECRET_PREFIX) else {
+                continue;
+            };
+            if rest.is_empty() || rest.eq_ignore_ascii_case("m1_smoke_probe") {
+                continue;
+            }
+            let new_target = format!("{}{rest}", crate::secrets::SECRET_PREFIX);
+            if validate_target(&new_target, false).is_err() {
+                continue;
+            }
+            if store.read_secret(&new_target)?.is_some() {
+                continue;
+            }
+            let blob = Zeroizing::new(
+                slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+                    .to_vec(),
+            );
+            if write(&new_target, &blob, CRED_PERSIST_LOCAL_MACHINE).is_ok() {
+                copied += 1;
+            }
+        }
+    }
+    Ok(copied)
+}
+
 pub(super) fn smoke(store: &Win32PlatformAdapter) -> Result<DpapiSmokeResult, PlatformError> {
     static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = GUARD
         .lock()
         .map_err(|e| PlatformError::OsFailure(e.to_string()))?;
-    const TARGET: &str = "DesktopPokemonPet/m1_smoke_probe";
+    const TARGET: &str = "DesktopPokemon/m1_smoke_probe";
     if let Some(existing) = store.read_secret(TARGET)? {
         drop(Zeroizing::new(existing));
         return Err(PlatformError::OsFailure(
@@ -174,7 +224,7 @@ mod tests {
     fn persistent_crud() -> Result<(), PlatformError> {
         let store = Win32PlatformAdapter::default();
         let target = format!(
-            "DesktopPokemonPet/m4_test/{:x}",
+            "DesktopPokemon/m4_test/{:x}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -183,7 +233,7 @@ mod tests {
         assert!(store.read_secret(&target)?.is_none());
         store.write_secret(&target, b"marker")?;
         let read = store.read_secret(&target);
-        let listed = store.list_secret_targets("DesktopPokemonPet/m4_test/");
+        let listed = store.list_secret_targets("DesktopPokemon/m4_test/");
         assert!(store.delete_secret(&target)?);
         assert!(listed?.contains(&target));
         assert!(read?.is_some_and(|v| v == b"marker"));

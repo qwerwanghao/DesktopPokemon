@@ -54,6 +54,8 @@ fn migration_history_backup_and_rollback() -> Test {
         MemoryDb::open(&path),
         Err(MemoryError::MigrationMismatch(1))
     ));
+    c.execute_batch("UPDATE schema_migrations SET checksum_sha256='e4a19b15aa7bfc050e3e9f686ed2d0069c3e63827df80fdc441298052d6654bf'")?;
+    drop(MemoryDb::open(&path)?);
     let bad = dir.path().join("other.db");
     let c = Connection::open(&bad)?;
     c.execute_batch("CREATE TABLE tasks(x)")?;

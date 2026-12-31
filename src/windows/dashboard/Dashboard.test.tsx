@@ -2,6 +2,7 @@ import { renderToReadableStream } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import * as ipc from "../../ipc";
 import { Dashboard, pages } from "./Dashboard";
+import { formatHotkeyDisplay, hotkeyFromKeyboardEvent } from "./Settings";
 import { Session, subscribe, required, type useSession } from "./session";
 import { director, settings } from "./fixture.test-data";
 import { readLimits } from "./Budget";
@@ -61,6 +62,8 @@ it.each([true, false])("isolates everyday screens and developer tools (preview=%
     if (i === 0) {
       expect(html).toContain("brand-mark");
       expect(html).toContain("nav-ball");
+      expect(html).toContain("宝可梦");
+      expect(html).not.toContain("桌宠伙伴");
       expect(html).not.toMatch(/AI 助手|快捷对话/);
       expect(html.includes("确认已完成")).toBe(!preview);
       for (const max of [100, 1000]) expect(html).toContain('aria-valuemax="' + max + '"');
@@ -68,6 +71,8 @@ it.each([true, false])("isolates everyday screens and developer tools (preview=%
     if (i === 4) {
       expect(html).toContain("AI 助手");
       expect(html).toContain("快捷对话");
+      expect(html).toContain("修改快捷键");
+      expect(html).toContain("全屏或专注时自动隐藏宝可梦");
       expect(html).toContain("启动与更新");
       expect(html).toContain("导出诊断包 (.zip)");
     }
@@ -111,6 +116,29 @@ it("renders rollback alert banner when repeated post-update startup failures occ
   expect(html).toContain("一键回滚并退出");
   expect(html).toContain("继续使用当前版本");
 });
+it("maps keyboard events to canonical Spotlight hotkeys and rejects reserved combos", () => {
+  const base = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+  expect(hotkeyFromKeyboardEvent({ ...base, altKey: true, code: "Space", key: " " })).toEqual({
+    kind: "ok",
+    hotkey: "Alt+Space",
+  });
+  expect(
+    hotkeyFromKeyboardEvent({ ...base, ctrlKey: true, shiftKey: true, code: "KeyK", key: "K" }),
+  ).toEqual({ kind: "ok", hotkey: "Ctrl+Shift+K" });
+  expect(hotkeyFromKeyboardEvent({ ...base, code: "ShiftLeft", key: "Shift" })).toEqual({
+    kind: "ignore",
+  });
+  expect(hotkeyFromKeyboardEvent({ ...base, code: "Escape", key: "Escape" })).toEqual({
+    kind: "cancel",
+  });
+  expect(hotkeyFromKeyboardEvent({ ...base, code: "KeyK", key: "k" }).kind).toBe("error");
+  expect(
+    hotkeyFromKeyboardEvent({ ...base, ctrlKey: true, altKey: true, code: "Delete", key: "Delete" }).kind,
+  ).toBe("error");
+  expect(hotkeyFromKeyboardEvent({ ...base, metaKey: true, code: "KeyL", key: "l" }).kind).toBe("error");
+  expect(formatHotkeyDisplay("Ctrl+Alt+Backquote")).toBe("Ctrl + Alt + `");
+});
+
 it("keeps keys write-only, optional features honest and lock consent separate", async () => {
   const models = await render(2);
   expect(models).toContain("付费回退已关闭");

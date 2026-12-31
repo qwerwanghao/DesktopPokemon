@@ -57,7 +57,7 @@
 | `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test` | 169 项顶层测试通过，另有两个子进程测试结果未重复计入 |
 | `cargo clippy --target x86_64-pc-windows-gnu -p pet-core -p pet-platform -p pet-security -p pet-presence -p pet-behavior -p pet-providers -p pet-mcp -p pet-skills -p pet-voice --all-targets -- -D warnings` | 九个领域 crate 通过 |
 | `cargo check -p pet-core --features sidecar-ext && cargo metadata --no-deps --format-version 1 > /dev/null && node scripts/check-crate-dag.mjs` | 11 个领域 crate、89 个 Rust 文件，sidecar 保持显式启用 |
-| `PATH="/tmp/m1-tools/usr/bin:$PATH" cargo clippy --target x86_64-pc-windows-gnu -p desktop-pokemon-pet --all-targets -- -D warnings` | 附加宿主交叉检查通过，使用本机已有 MinGW |
+| `PATH="/tmp/m1-tools/usr/bin:$PATH" cargo clippy --target x86_64-pc-windows-gnu -p desktop-pokemon --all-targets -- -D warnings` | 附加宿主交叉检查通过，使用本机已有 MinGW |
 | `npm run typecheck && npm test && npm run test:frontend && npm run build` | 两次 Vitest 各 9 文件 77 项（含耿鬼刚体防剪切回归）。Vite 报告 player 分块超过默认 500 kB 提示线 |
 | `node scripts/capture-m8-gengar-screenshots.mjs` | 七图已生成，三宠切换、六技能与音效通过上述检查 |
 | `node scripts/capture-m2-screenshots.mjs` | 原脚本冒烟通过，保留已签核的原始图集 |

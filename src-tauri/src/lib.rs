@@ -403,6 +403,8 @@ async fn open_window(
         .focusable(!matches!(action, Vfx))
         .skip_taskbar(true)
         .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
         .inner_size(320., 320.);
     // Click-through windows receive no DOM pointer events. Pass a single local
     // aim point without adding coordinates to the URL or opening a new IPC.
@@ -418,6 +420,10 @@ async fn open_window(
     let child = builder.build().map_err(failure)?;
     let show = || -> Result<()> {
         child.set_ignore_cursor_events(!mask).map_err(failure)?;
+        #[cfg(windows)]
+        if label == STAGE {
+            pet_platform::configure_stage_window(child.hwnd().map_err(failure)?.0 as isize)?;
+        }
         #[cfg(windows)]
         if matches!(action, Vfx) {
             return pet_platform::show_overlay_without_activation(
@@ -556,7 +562,10 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             director_host::start(app.handle())?;
-            tray::install(app)?;
+            let hotkey = app
+                .state::<pet_agent::workspace::Workspace>()
+                .spotlight_hotkey();
+            tray::install(app, &hotkey)?;
             tauri::async_runtime::spawn(watch_displays(app.handle().clone()));
             Ok(())
         })
@@ -569,6 +578,7 @@ pub fn run() {
             confirm_startup_healthy,
             check_for_update,
             install_update,
+            set_spotlight_hotkey,
             submit_prompt,
             resolve_approval,
             cancel_run,
@@ -607,5 +617,5 @@ pub fn run() {
             director_overlay_ready,
         ])
         .run(tauri::generate_context!())
-        .expect("failed to run DesktopPokemonPet");
+        .expect("failed to run DesktopPokemon");
 }

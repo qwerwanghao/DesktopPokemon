@@ -151,7 +151,7 @@ fn ed25519_update_verification_enforces_signature_version_and_https() {
     let pub_path = temp.path().join("test.key.pub");
     let artifact_path = temp.path().join("installer.exe");
     let sig_path = temp.path().join("installer.exe.sig");
-    let artifact = b"DesktopPokemonPet-fake-installer-payload-v0.2.0";
+    let artifact = b"DesktopPokemon-fake-installer-payload-v0.2.0";
     fs::write(&artifact_path, artifact).unwrap();
 
     let tauri_bin =
@@ -303,21 +303,21 @@ async fn diagnostic_zip_redacts_secrets_contacts_and_user_paths() {
         root.path(),
         now_ms,
         "INFO",
-        r"connected user=alice@example.com phone=13812345678 win=C:\Users\wanghao\secret unix=/home/wanghao/secret key=sk-secret123",
+        r"connected user=alice@example.com phone=13812345678 win=C:\Users\alice\secret unix=/home/alice/secret key=sk-secret123",
     )
     .unwrap();
     record_crash_log(
         root.path(),
         now_ms,
-        r"panic sk-secret123 at C:\Users\wanghao\src\main.rs",
-        Some("/home/wanghao/project/main.rs"),
+        r"panic sk-secret123 at C:\Users\alice\src\main.rs",
+        Some("/home/alice/project/main.rs"),
         Some("mail alice@example.com tel 13812345678"),
     )
     .unwrap();
     // Simulate a raw unredacted file already sitting on disk in logs/.
     fs::write(
         root.path().join("logs/app-2099-01-01.log"),
-        r"raw sk-secret123 alice@example.com 13812345678 C:\Users\wanghao\x /home/wanghao/y",
+        r"raw sk-secret123 alice@example.com 13812345678 C:\Users\alice\x /home/alice/y",
     )
     .unwrap();
 
@@ -347,7 +347,7 @@ async fn diagnostic_zip_redacts_secrets_contacts_and_user_paths() {
             "sk-secret123",
             "alice@example.com",
             "13812345678",
-            "wanghao",
+            "alice",
             r"Users\",
             "/home/",
         ] {
@@ -365,4 +365,35 @@ async fn diagnostic_zip_redacts_secrets_contacts_and_user_paths() {
         }
     }
     assert!(seen_summary && seen_log && seen_crash);
+}
+
+#[tokio::test]
+async fn shortcuts_and_stage_settings_persist_and_reject_invalid_hotkeys() {
+    let root = tempfile::tempdir().unwrap();
+    let (ws, _) = open_workspace(&root);
+    let initial = ws.admin(Admin::Settings).await.unwrap();
+    assert_eq!(initial["shortcuts"]["spotlight"], "Alt+Space");
+    assert_eq!(initial["stage"]["auto_hide_on_fullscreen"], true);
+
+    assert!(ws.set_spotlight_hotkey("Space").is_err());
+    assert!(ws.set_spotlight_hotkey("Alt+Escape").is_err());
+    assert!(ws.set_spotlight_hotkey("Ctrl+Alt+Delete").is_err());
+    assert_eq!(ws.spotlight_hotkey(), "Alt+Space");
+
+    let canonical = ws.set_spotlight_hotkey("shift+control+k").unwrap();
+    assert_eq!(canonical, "Ctrl+Shift+K");
+    ws.admin(Admin::SaveStage {
+        stage: pet_agent::workspace::StageSettings {
+            auto_hide_on_fullscreen: false,
+        },
+    })
+    .await
+    .unwrap();
+
+    let (ws_reloaded, _) = open_workspace(&root);
+    assert_eq!(ws_reloaded.spotlight_hotkey(), "Ctrl+Shift+K");
+    assert!(!ws_reloaded.auto_hide_on_fullscreen());
+    let reloaded = ws_reloaded.admin(Admin::Settings).await.unwrap();
+    assert_eq!(reloaded["shortcuts"]["spotlight"], "Ctrl+Shift+K");
+    assert_eq!(reloaded["stage"]["auto_hide_on_fullscreen"], false);
 }

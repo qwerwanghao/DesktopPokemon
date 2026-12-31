@@ -2,7 +2,7 @@ param(
   [switch]$SkipNpmCi,
   [switch]$SkipTests,
   [switch]$SkipBundle,
-  [string]$ArtifactRoot = (Join-Path $env:USERPROFILE "builds\DesktopPokemonPet")
+  [string]$ArtifactRoot = (Join-Path $env:USERPROFILE "builds\DesktopPokemon")
 )
 
 $ErrorActionPreference = "Stop"

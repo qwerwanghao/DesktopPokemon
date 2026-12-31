@@ -2,7 +2,9 @@
 //! sensitive and zeroize them on drop. OS target names are case insensitive.
 use crate::PlatformError;
 
-pub const SECRET_PREFIX: &str = "DesktopPokemonPet/";
+pub const SECRET_PREFIX: &str = "DesktopPokemon/";
+#[cfg(windows)]
+pub(crate) const LEGACY_SECRET_PREFIX: &str = concat!("DesktopPokemon", "Pet/");
 
 pub trait SecretBackend: Send + Sync {
     fn write_secret(&self, target: &str, secret: &[u8]) -> Result<(), PlatformError>;
@@ -117,15 +119,15 @@ mod tests {
         for bad in [
             "",
             "other/app",
-            "DesktopPokemonPet",
-            "desktoppokemonpet/x",
-            "DesktopPokemonPetX/a",
-            "DesktopPokemonPet//",
-            "DesktopPokemonPet/../x",
-            "DesktopPokemonPet/a\\b",
-            "DesktopPokemonPet/a\0b",
-            "DesktopPokemonPet/a\n",
-            "DesktopPokemonPet/*",
+            "DesktopPokemon",
+            "desktoppokemon/x",
+            "DesktopPokemonX/a",
+            "DesktopPokemon//",
+            "DesktopPokemon/../x",
+            "DesktopPokemon/a\\b",
+            "DesktopPokemon/a\0b",
+            "DesktopPokemon/a\n",
+            "DesktopPokemon/*",
         ] {
             assert!(store.write_secret(bad, b"x").is_err());
             assert!(store.read_secret(bad).is_err());
@@ -133,16 +135,13 @@ mod tests {
             assert!(store.list_secret_targets(bad).is_err());
         }
         assert!(store.read_secret(SECRET_PREFIX).is_err());
-        let target = "DesktopPokemonPet/a/key";
+        let target = "DesktopPokemon/a/key";
         assert!(store.write_secret(target, &[0; 2561]).is_err());
         store.write_secret(target, b"x")?;
         store.write_secret(target, b"y")?;
-        store.write_secret("DesktopPokemonPet/ab/key", b"z")?;
-        assert_eq!(store.list_secret_targets("DesktopPokemonPet/a/")?, [target]);
-        assert_eq!(
-            store.read_secret("DesktopPokemonPet/A/KEY")?,
-            Some(vec![b'y'])
-        );
+        store.write_secret("DesktopPokemon/ab/key", b"z")?;
+        assert_eq!(store.list_secret_targets("DesktopPokemon/a/")?, [target]);
+        assert_eq!(store.read_secret("DesktopPokemon/A/KEY")?, Some(vec![b'y']));
         assert!(store.delete_secret(target)?);
         assert!(!store.delete_secret(target)?);
         assert_eq!(store.read_secret(target)?, None);

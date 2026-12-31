@@ -165,6 +165,18 @@ impl Workspace {
     pub fn set_hotkeys(&self, emergency: bool, spotlight: bool) {
         *self.hotkeys.lock().unwrap() = [emergency, spotlight];
     }
+    pub fn spotlight_hotkey(&self) -> String {
+        self.config.read().unwrap().shortcuts.spotlight.clone()
+    }
+    pub fn auto_hide_on_fullscreen(&self) -> bool {
+        self.config.read().unwrap().stage.auto_hide_on_fullscreen
+    }
+    pub fn set_spotlight_hotkey(&self, hotkey: &str) -> Result<String> {
+        self.gateway("workspace.admin", None, &Value::Null)?;
+        let canonical = pet_platform::HotkeySpec::parse(hotkey)?.canonical();
+        self.change(|c| c.shortcuts.spotlight = canonical.clone())?;
+        Ok(canonical)
+    }
     pub fn set_pending_update(&self, status: Option<crate::release::PendingUpdateStatus>) {
         *self.pending_update.lock().unwrap() = status;
     }
@@ -210,6 +222,7 @@ impl Workspace {
                 "lock_screen_opt_in": crate::lock_screen_opt_in(&self.db, at),
                 "tts_enabled": c.voice.tts_enabled,
                 "auto_check_updates": c.updates.auto_check,
+                "auto_hide_on_fullscreen": c.stage.auto_hide_on_fullscreen,
                 "retention_days": c.retention,
             },
             "usage_totals": self.db.usage_totals(None, at)?,

@@ -18,7 +18,8 @@ export function PetPickerDialog({
   const { platform, director, message } = useDashboard();
   const { run, busy } = useAction();
   const matches = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase());
-  const builtins = pets.filter((id) => matches(id + petLabels[id]));
+  const visiblePets = pets.filter((id) => id !== "maple");
+  const builtins = visiblePets.filter((id) => matches(id + petLabels[id]));
   const available = packs.data?.available.filter(
     (m) => m.render_mode === "glb" && matches(m.display_name + m.pack_id + ".glb"),
   );
@@ -60,7 +61,10 @@ export function PetPickerDialog({
           value={query}
           onChange={(e) => search(e.target.value)}
         />
-        <div className="picker-body" data-expanded={(packs.data?.available.length ?? 0) + pets.length > 4}>
+        <div
+          className="picker-body"
+          data-expanded={(packs.data?.available.length ?? 0) + visiblePets.length > 4}
+        >
           {builtins.length > 0 && (
             <div className="picker-grid picker-builtins">
               {builtins.map((id) => (

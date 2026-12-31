@@ -10,7 +10,7 @@
 ### 1.1 技能发现路径
 
 1. **内置技能目录**：随安装包只读分发的 `assets-builtin/skills/<skill-id>/SKILL.md`（首次启动登记为 `source = 'builtin'`, `trust_level = 'trusted'`，仍受 `PermissionGateway` 制约）。
-2. **用户自定义技能目录**：`%LOCALAPPDATA%\DesktopPokemonPet\skills/<skill-id>/SKILL.md`（登记为 `source = 'user_local'`，首次发现默认 `trust_level = 'untrusted'`, `enabled = 0`，需用户审阅后启用）。
+2. **用户自定义技能目录**：`%LOCALAPPDATA%\DesktopPokemon\skills/<skill-id>/SKILL.md`（登记为 `source = 'user_local'`，首次发现默认 `trust_level = 'untrusted'`, `enabled = 0`，需用户审阅后启用）。
 3. **路径安全**：拒绝符号链接越界、拒绝 `..` 路径穿越、拒绝非 UTF-8 或体积超过 `128 KB` 的 `SKILL.md`。**严禁**发现或自动执行技能目录下的任何 `.exe` / `.ps1` / `.bat` / `.sh` 脚本或二进制。
 
 ### 1.2 `SKILL.md` 标准格式规范

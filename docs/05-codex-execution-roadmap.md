@@ -86,7 +86,7 @@
   - **Authorizer 红队对抗集**：写操作/`DROP`/`ATTACH`/`PRAGMA`/`load_extension`/读取禁止表/基表 `memories`/多语句注入/无限递归 CTE `500ms` 超时/`group_concat` 截断；
   - `VACUUM INTO` 备份 SHA-256 校验与损坏拒恢复测试；
   - `soul.md` 热重载与损坏 YAML 保留旧快照测试。
-- **Windows 真机测试**：验证 `%LOCALAPPDATA%\DesktopPokemonPet\data\memory.db` 中文路径创建、WAL 并发读写与 `notify` 热重载。
+- **Windows 真机测试**：验证 `%LOCALAPPDATA%\DesktopPokemon\data\memory.db` 中文路径创建、WAL 并发读写与 `notify` 热重载。
 - **人工验收点**：审阅双主角默认 `soul.md` 人格差异与红队测试通过报告。
 - **完成定义（DoD）**：全部对抗测试 100% 拦截且合法查询 100% 正常；无原始 SQL 写接口暴露。
 

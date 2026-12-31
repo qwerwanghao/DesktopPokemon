@@ -102,7 +102,7 @@ mod tests {
         }
         assert_eq!(
             SecretStore::target("a.b-c", "api_key")?,
-            "DesktopPokemonPet/a.b-c/api_key"
+            "DesktopPokemon/a.b-c/api_key"
         );
         store.set_secret("a", "key", b"privateabcd")?;
         let secret = store.get_secret("a", "key")?.unwrap();

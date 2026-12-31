@@ -47,7 +47,7 @@ export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
       <header className="toolbar">
         <div className="brand">
           <PokeballBrandMark />
-          桌宠伙伴
+          宝可梦
         </div>
         <Tag tone={error ? "bad" : platform ? "good" : ""}>{mode}</Tag>
         <Emergency compact />

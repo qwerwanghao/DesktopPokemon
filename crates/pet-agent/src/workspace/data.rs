@@ -124,6 +124,9 @@ pub enum Admin {
     SaveUpdates {
         updates: UpdateSettings,
     },
+    SaveStage {
+        stage: StageSettings,
+    },
     SetAutostart {
         enabled: bool,
     },
@@ -239,7 +242,7 @@ impl Workspace {
             "routes":c.routes,"usage_totals":self.db.usage_totals(None,now())?,"policy":c.policy,"lock_screen_opt_in":crate::lock_screen_opt_in(&self.db,now()),
             "hotkeys":{"emergency":emergency,"spotlight":spotlight},"retention":c.retention,"voice":c.voice,"voice_status":self.voice_status()?,
             "whisper_has_secret":self.secrets.get_secret("whisper","api_key")?.is_some(),
-            "updates":c.updates,"autostart":autostart,"pending_update":self.pending_update()}),
+            "updates":c.updates,"shortcuts":c.shortcuts,"stage":c.stage,"autostart":autostart,"pending_update":self.pending_update()}),
         )
     }
     fn skills(&self) -> Result<Value> {
@@ -501,6 +504,7 @@ impl Workspace {
                 self.change(|c| c.voice = voice)?;
             }
             SaveUpdates { updates } => self.change(|c| c.updates = updates)?,
+            SaveStage { stage } => self.change(|c| c.stage = stage)?,
             SetAutostart { enabled } => {
                 self.platform.set_autostart(enabled).await?;
                 return Ok(

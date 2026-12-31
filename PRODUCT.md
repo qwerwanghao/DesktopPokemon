@@ -32,7 +32,7 @@ Windows 11 desktop (primarily bright office/daylight usage, 100%–150% DPI scal
 
 ## Brand Commitments
 
-- Name: `DesktopPokemonPet` (Chinese UI display name: `桌宠伙伴` / `DesktopPokemonPet`)
+- Name: `DesktopPokemon` (Chinese UI display name: `宝可梦` / `DesktopPokemon`)
 - Built-in companions: 皮卡丘 (`pikachu`), 耿鬼 (`gengar`), 枫糖 (`maple`, procedural-only bonus pet without `soul.md`)
 - Existing mark: `src/mark.svg`
 - Pinned aesthetic & motion direction (user-confirmed): Windows 11 native **Sunlit Poké-Bento Studio** (`win11-bento.png` + all 7 user revisions: colored Pokéball brand mark, distinct monochrome Pokéball nav icon, rotatable 3D Home showcase with scalable Pokedex picker, companion status & care beside the model, AI & Spotlight tiles moved into Settings, colored pet avatar on Spotlight replies distinct from monochrome pet crest in the input bar; native Windows 11 `— □ ×` chrome, zero fake macOS traffic lights, fluid GPU-composited spring animations).
@@ -42,7 +42,7 @@ Windows 11 desktop (primarily bright office/daylight usage, 100%–150% DPI scal
 
 - Authoritative specifications: `docs/00`–`docs/08`
 - Live typed IPC and backend implementation: `src/ipc/index.ts`, `crates/pet-agent/src/workspace/`, `src-tauri/src/{director_host,workspace_host}.rs`
-- Real Windows 11 user validation: configuring an API provider and chatting through Spotlight succeeded end-to-end on Windows 11 (`DesktopPokemonPet-windows` Artifact `18310260424`).
+- Real Windows 11 user validation: configuring an API provider and chatting through Spotlight succeeded end-to-end on Windows 11 (`DesktopPokemon-windows` Artifact `18310260424`).
 - Existing 3D rigs and QA Lab: `src/engine3d/`, `src/windows/preview3d/Preview.tsx`.
 - Incumbent developer-console UI (`src/windows/dashboard/*`, `src/windows/spotlight/*`) serves strictly as functional inventory and visual anti-reference.
 

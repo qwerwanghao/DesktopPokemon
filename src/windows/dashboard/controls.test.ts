@@ -154,6 +154,8 @@ it.skipIf(!existsSync(chrome))(
     const op=args.command?.op??name;
     operations.push(op);
     if(op==="director_behavior_event"){data.director_snapshot.pet_id=args.event.switch_pet;emit("director-update",{...data.director_snapshot})}
+    if(op==="set_spotlight_hotkey"){data.settings.shortcuts.spotlight=args.hotkey;return {spotlight:args.hotkey,registered:true}}
+    if(op==="save_stage"){data.settings.stage=args.command.stage;return null}
     if(op==="spotlight_height")heights.push(args.height);
     if(op==="tts_speak")return new Promise((_,reject)=>window.interruptSpeech=()=>reject(Error("cancelled speech")));
     if(op==="tts_stop")window.interruptSpeech?.();
@@ -209,8 +211,9 @@ it.skipIf(!existsSync(chrome))(
       await click("dialog[open] button");
       await click(".care-line form button[type=button]");
       await click(".picker-open");
-      await until('document.querySelectorAll(".picker-grid button").length===39');
+      await until('document.querySelectorAll(".picker-grid button").length===38');
       await shot("picker");
+      expect(await evaluate('!document.querySelector(".picker").innerText.includes("枫糖")')).toBe(true);
       const picker = (await evaluate(`(() => {
         const buttons = [...document.querySelectorAll(".picker-grid button")];
         const rects = buttons.map(button => button.getBoundingClientRect());
@@ -246,9 +249,9 @@ it.skipIf(!existsSync(chrome))(
       expect(picker.minHeight).toBeGreaterThanOrEqual(64);
       expect(picker.minBuiltinHeight).toBeGreaterThanOrEqual(100);
       expect(picker).toMatchObject({
-        buttons: 39,
-        builtins: 3,
-        avatars: 3,
+        buttons: 38,
+        builtins: 2,
+        avatars: 2,
         contained: true,
         overlaps: false,
       });
@@ -257,10 +260,6 @@ it.skipIf(!existsSync(chrome))(
       await click(".picker-grid button");
       await until('!!document.querySelector("canvas[data-pet=gengar]")');
       await shot("gengar");
-      await click(".picker-open");
-      await click(".picker-grid button:nth-child(3)");
-      await until('!!document.querySelector("canvas[data-pet=maple]")');
-      await shot("maple");
       await evaluate('window.n=losses;emit("main-hidden")');
       await until('!document.querySelector("canvas")&&losses>n');
       const hits = await evaluate("operations.length");
@@ -331,7 +330,7 @@ it.skipIf(!existsSync(chrome))(
         if (i === 3) {
           await until('!!document.querySelector(".lab canvas")');
           expect(await evaluate('document.querySelector(".stack.page a").getAttribute("href")')).toBe(
-            "?window=preview3d&pet=maple",
+            "?window=preview3d&pet=gengar",
           );
           await evaluate('window.n=losses;emit("main-hidden")');
           await until('!document.querySelector("canvas")&&losses>n');

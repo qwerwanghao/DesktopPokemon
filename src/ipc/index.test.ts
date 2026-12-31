@@ -19,8 +19,8 @@ it("does not invent native metadata in browser preview", async () => {
 
 it("invokes app_info and keeps native command failures distinct from preview", async () => {
   const info: AppInfo = {
-    name: "DesktopPokemonPet",
-    version: "0.1.0",
+    name: "DesktopPokemon",
+    version: "0.2.0",
     config_version: 2,
     allow_paid_fallback: false,
     crates: ["pet-core"],
@@ -190,6 +190,8 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
   expect(Array.from(zip?.bytes ?? [])).toEqual(Array.from(zipBody));
   await ipc.setAutostart(true);
   await ipc.saveUpdates({ auto_check: false });
+  await ipc.saveStage({ auto_hide_on_fullscreen: false });
+  await ipc.setSpotlightHotkey("Ctrl+Shift+K");
   await ipc.dismissRollback();
   await ipc.rollbackUpdate();
   await ipc.confirmStartupHealthy();
@@ -199,6 +201,8 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
   expect(invoke.mock.calls.slice(1).map((args) => args.slice(0, 2))).toEqual([
     ["workspace_admin", { command: { op: "set_autostart", enabled: true } }],
     ["workspace_admin", { command: { op: "save_updates", updates: { auto_check: false } } }],
+    ["workspace_admin", { command: { op: "save_stage", stage: { auto_hide_on_fullscreen: false } } }],
+    ["set_spotlight_hotkey", { hotkey: "Ctrl+Shift+K" }],
     ["workspace_admin", { command: { op: "dismiss_rollback" } }],
     ["workspace_maintenance", { command: { op: "rollback_update" } }],
     ["confirm_startup_healthy", {}],

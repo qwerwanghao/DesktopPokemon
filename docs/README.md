@@ -1,8 +1,8 @@
-# DesktopPokemonPet 架构与工程规格套件
+# DesktopPokemon 架构与工程规格套件
 
 > **目标读者**：Codex CLI 执行代理、项目架构师、Windows 真机与 3D 视觉验收人员。  
 > **状态**：设计基线已锁定（涵盖需求评审全部共识与 14 项加固约束），可直接按 [05-codex-execution-roadmap.md](./05-codex-execution-roadmap.md) 分阶段执行开发。  
-> **仓库根目录**：`/home/wanghao/orca/projects/DesktopPokemonPet`
+> **仓库根目录**：`<repo-root>`
 
 本目录采用**单一事实来源（Single Source of Truth, SSOT）**原则：每个子系统的表结构、Trait 签名、状态机、权限边界与验收指标仅在一份权威文档中完整定义，其余文档通过显式相对链接引用，禁止出现互相矛盾的重复定义。
 

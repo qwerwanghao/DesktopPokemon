@@ -86,7 +86,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           $files = @(
-            Get-ChildItem target/release/DesktopPokemonPet.exe -File
+            Get-ChildItem target/release/DesktopPokemon.exe -File
             Get-ChildItem target/release/bundle/nsis/* -File -Include *.exe,*.sig
             Get-ChildItem target/release/bundle/msi/* -File -Include *.msi,*.sig
           )

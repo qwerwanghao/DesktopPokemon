@@ -34,7 +34,7 @@ QA HUD 首个窗口采样为 32 FPS。SwiftShader 软件渲染预览未限帧，
 
 ## 外部 GLB 热替换
 
-- 桌面应用扫描 `%LOCALAPPDATA%\DesktopPokemonPet\packs\pets\<pet-id>\pet.json`。目录名与 `pack_id` 一致，清单使用 [04 §2.1](../docs/04-3d-pet-vfx-and-ui.md) 定义的字段。包内需有 `soul_path` 与 `glb_path` 指向的文件。仅接受外部 glb 模式，模型上限 25 MiB，清单上限 256 KiB。读取经 L0 权限检查，命令仅向 main 和 pet-stage 开放。扫描检查文件头，加载时重新校验并读取，前端再解析内容。
+- 桌面应用扫描 `%LOCALAPPDATA%\DesktopPokemon\packs\pets\<pet-id>\pet.json`。目录名与 `pack_id` 一致，清单使用 [04 §2.1](../docs/04-3d-pet-vfx-and-ui.md) 定义的字段。包内需有 `soul_path` 与 `glb_path` 指向的文件。仅接受外部 glb 模式，模型上限 25 MiB，清单上限 256 KiB。读取经 L0 权限检查，命令仅向 main 和 pet-stage 开放。扫描检查文件头，加载时重新校验并读取，前端再解析内容。
 - QA Lab 支持浏览器或桌面选择单个自包含 GLB 试看。模型使用 glTF 2.0，图片和缓冲区通过二进制块内嵌，拒绝 URI 引用。标准 PBR 材质映射为 Toon，保留基础色、贴图、法线、透明度和发光等，金属度和粗糙度呈现会与原资产不同。未配置外部压缩解码器。角色包仅覆盖舞台显示，仍由原内置角色的行为状态驱动，不改写人格或数据库。
 - 内存生成的测试件通过文件选择器加载，损坏替换被拒绝后仍可释放闪电。回到皮卡丘后实测 1 个几何体、2 张纹理。320 × 320 舞台完成双向内置切换、隐藏停绘、恢复与 WebGL 上下文丢失恢复。另用模拟 IPC 验证舞台右键菜单加载 GLB、接收行为更新后仍保留 GLB、再切回枫糖。原生 IPC 与真实宠物包待 Windows 11 实测。
 

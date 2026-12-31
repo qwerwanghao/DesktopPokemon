@@ -1,7 +1,15 @@
 //! [V1-Must] Native menu and main-window lifecycle.
 use super::*;
 use pet_core::InterventionMode::*;
-use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, WindowEvent};
+use tauri::{
+    menu::{MenuBuilder, MenuItem},
+    tray::TrayIconBuilder,
+    WindowEvent,
+};
+
+struct TrayHandles {
+    spotlight_item: MenuItem<tauri::Wry>,
+}
 
 fn dispatch(app: &AppHandle, control: Control) {
     let handle = app.clone();
@@ -22,10 +30,28 @@ fn show_main(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn install(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
+pub fn update_spotlight_label(app: &AppHandle, hotkey: &str) {
+    if let Some(handles) = app.try_state::<TrayHandles>() {
+        let _ = handles
+            .spotlight_item
+            .set_text(format!("打开快捷对话 ({hotkey})"));
+    }
+}
+
+pub fn install(
+    app: &tauri::App,
+    spotlight_hotkey: &str,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let spotlight_item = MenuItem::with_id(
+        app,
+        "spotlight",
+        format!("打开快捷对话 ({spotlight_hotkey})"),
+        true,
+        None::<&str>,
+    )?;
     let menu = MenuBuilder::new(app)
         .text("main", "打开主控面板")
-        .text("spotlight", "打开快捷对话 (Alt+Space)")
+        .item(&spotlight_item)
         .text("show", "显示桌宠")
         .text("hide", "隐藏桌宠")
         .separator()
@@ -38,13 +64,14 @@ pub fn install(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::
         .text("emergency", "紧急解除并恢复 (Ctrl+Alt+Shift+Esc)")
         .text("quit", "退出")
         .build()?;
+    app.manage(TrayHandles { spotlight_item });
     let icon = app
         .default_window_icon()
         .ok_or("missing tray icon")?
         .clone();
     TrayIconBuilder::new()
         .icon(icon)
-        .tooltip("DesktopPokemonPet")
+        .tooltip("DesktopPokemon")
         .menu(&menu)
         .on_menu_event(|app, event| {
             let command = match event.id().as_ref() {

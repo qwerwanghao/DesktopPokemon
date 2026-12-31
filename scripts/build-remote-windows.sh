@@ -3,7 +3,7 @@ set -euo pipefail
 
 SSH_HOST=""
 REF="HEAD"
-REPO_DIR='C:\Users\qwerw\workspace\DesktopPokemonPet'
+REPO_DIR="${WINDOWS_REPO_DIR:-}"
 SKIP_NPM_CI=0
 SKIP_TESTS=0
 
@@ -54,6 +54,17 @@ fi
 
 echo "Remote Windows host: $SSH_HOST"
 echo "Target commit: $SHORT_SHA ($COMMIT)"
+
+REMOTE_PROFILE="$(ssh -o BatchMode=yes "$SSH_HOST" "powershell -NoProfile -Command \"Write-Output \$env:USERPROFILE\"" | tr -d '\r\n')"
+REMOTE_TEMP="$(ssh -o BatchMode=yes "$SSH_HOST" "powershell -NoProfile -Command \"Write-Output \$env:TEMP\"" | tr -d '\r\n')"
+if [[ -z "$REMOTE_PROFILE" || -z "$REMOTE_TEMP" ]]; then
+  echo "Failed to resolve remote USERPROFILE or TEMP on $SSH_HOST." >&2
+  exit 1
+fi
+if [[ -z "$REPO_DIR" ]]; then
+  REPO_DIR="${REMOTE_PROFILE}\\workspace\\DesktopPokemon"
+fi
+REMOTE_TEMP_SCP="${REMOTE_TEMP//\\//}"
 echo "Remote repo: $REPO_DIR"
 
 TMP_DIR="$(mktemp -d)"
@@ -113,14 +124,14 @@ exit \$LASTEXITCODE
 EOF
 
 echo "==> Uploading bundle and driver to $SSH_HOST"
-scp -q "$BUNDLE_PATH" "${SSH_HOST}:C:/Users/qwerw/AppData/Local/Temp/${BUNDLE_NAME}"
-scp -q "$DRIVER_PATH" "${SSH_HOST}:C:/Users/qwerw/AppData/Local/Temp/dpp-remote-driver-${SHORT_SHA}.ps1"
+scp -q "$BUNDLE_PATH" "${SSH_HOST}:${REMOTE_TEMP_SCP}/${BUNDLE_NAME}"
+scp -q "$DRIVER_PATH" "${SSH_HOST}:${REMOTE_TEMP_SCP}/dpp-remote-driver-${SHORT_SHA}.ps1"
 
 echo "==> Executing Windows build on $SSH_HOST"
 set +e
-ssh -o BatchMode=yes "$SSH_HOST" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\qwerw\\AppData\\Local\\Temp\\dpp-remote-driver-${SHORT_SHA}.ps1"
+ssh -o BatchMode=yes "$SSH_HOST" "powershell -NoProfile -ExecutionPolicy Bypass -File \"${REMOTE_TEMP}\\dpp-remote-driver-${SHORT_SHA}.ps1\""
 BUILD_EC=$?
 set -e
-ssh -o BatchMode=yes "$SSH_HOST" "del /q C:\\Users\\qwerw\\AppData\\Local\\Temp\\dpp-remote-driver-${SHORT_SHA}.ps1 2>nul" >/dev/null 2>&1 || true
+ssh -o BatchMode=yes "$SSH_HOST" "del /q \"${REMOTE_TEMP}\\dpp-remote-driver-${SHORT_SHA}.ps1\" 2>nul" >/dev/null 2>&1 || true
 
 exit "$BUILD_EC"

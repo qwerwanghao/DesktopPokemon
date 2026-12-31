@@ -109,7 +109,7 @@ export interface IPetRig {
 
 ### 2.1 `.glb` 热替换加载与校验流程
 
-1. 扫描 `%LOCALAPPDATA%\DesktopPokemonPet\packs\pets\<pet-id>\pet.json`；
+1. 扫描 `%LOCALAPPDATA%\DesktopPokemon\packs\pets\<pet-id>\pet.json`；
 2. 校验 `min_app_version`、路径穿越防护（拒绝 `..` 与绝对路径越界）与文件大小上限（单包 `.glb <= 25 MB`）；
 3. 使用 `GLTFLoader` 加载后自动归一化包围盒高度与脚底接地 `y = 0`；
 4. 若缺少部分可选动画/表情映射，向用户明确弹出兼容提示并回退到 `idle`；若模型损坏或校验失败，**明确报错并保留当前有效模型**（禁止静默黑屏）。
