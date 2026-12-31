@@ -60,7 +60,8 @@ export function Icon({ name, size = 22 }: { name: keyof typeof paths; size?: num
 
 const crests = {
   pikachu: "M6 11Q1 6 2 2q5 1 8 7h4q3-6 8-7 1 4-4 9c5 8-1 11-6 11s-11-3-6-11",
-  gengar: "M4 10 2 2l7 5 1-3 3 2 3-2v3l6-5-2 9 2 4-2-.5C19 24 5 24 4 15l-2 .5z",
+  gengar:
+    "M4.5 11.5Q3.5 7.5 4 4.2Q4.3 2.5 6 3.5Q8 4.6 9.3 6.6Q10 4.5 11 5.9Q12 3.3 13 5.9Q14 4.5 14.7 6.6Q16 4.6 18 3.5Q19.7 2.5 20 4.2Q20.5 7.5 19.5 11.5C21.3 16 19.2 21.5 12 21.5C4.8 21.5 2.7 16 4.5 11.5Z",
   maple: "M3 11C0 4 4 1 9 6l4-2-1 2h3c5-5 9-2 6 5 7 13-25 13-18 0",
 };
 export function PetCrestIcon({ pet }: { pet: PetId }) {
@@ -95,14 +96,31 @@ export function PetAvatar({ pet, size = 36 }: { pet: PetId; size?: number }) {
       {ghost ? (
         <g>
           <path
-            fill="#563b90"
-            d="M11 28 7 10l17 10 2-5 7 4 7-6 1 7 16-11-4 20 6 11-5-1c-1 24-43 25-44 0l-5 2z"
+            fill="#7457b2"
+            d="M12 31Q9.5 21 10 12.5Q10.5 8.5 14.5 10.5Q19.5 13 23.5 18Q25.5 12 28.5 16Q32 9.5 35.5 16Q38.5 12 40.5 18Q44.5 13 49.5 10.5Q53.5 8.5 54 12.5Q54.5 21 52 31C56.5 42 51 56.5 32 56.5C13 56.5 7.5 42 12 31Z"
           />
-          <path fill="#8060bd" d="M10 15l15 9 2-5 6 4 6-6 1 7 14-10-5 14Q33 24 14 35z" />
-          <path fill="#ff5869" d="M14 28l15 7q-12 5-15-7m36 0-15 7q12 5 15-7" />
-          <path stroke="#28213c" strokeWidth="2" d="M21 32v4m22-4v4" />
-          <path fill="white" d="M13 38q19 8 38 0-18 26-38 0" />
-          <path stroke="#72538b" d="M22 41v5m6-4v8m8-8v8m6-9v5" />
+          <ellipse cx="32" cy="23.5" rx="12" ry="4.5" fill="#9277cf" opacity="0.45" />
+          <path fill="#f44760" d="M15.5 29L27.5 33.5C26.5 39.5 16.5 39.5 15.5 29Z" />
+          <path fill="#f44760" d="M48.5 29L36.5 33.5C37.5 39.5 47.5 39.5 48.5 29Z" />
+          <ellipse cx="22.8" cy="34.2" rx="2.1" ry="2.6" fill="#2b1c42" />
+          <ellipse cx="41.2" cy="34.2" rx="2.1" ry="2.6" fill="#2b1c42" />
+          <circle cx="21.4" cy="33.1" r="1.45" fill="white" />
+          <circle cx="39.8" cy="33.1" r="1.45" fill="white" />
+          <ellipse cx="14.5" cy="39.5" rx="3.1" ry="1.7" fill="#f694b8" opacity="0.42" />
+          <ellipse cx="49.5" cy="39.5" rx="3.1" ry="1.7" fill="#f694b8" opacity="0.42" />
+          <path
+            fill="white"
+            stroke="#4e3580"
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+            d="M17.5 40.5Q32 44.5 46.5 40.5Q32 57.5 17.5 40.5Z"
+          />
+          <path
+            stroke="#7b64a6"
+            strokeWidth="1.15"
+            strokeLinecap="round"
+            d="M23.9 42v4.2M29.1 42.5v6.1M34.9 42.5v6.1M40.1 42v4.2"
+          />
         </g>
       ) : (
         <g>
