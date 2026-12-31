@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { GlbPack } from "../engine3d/packManifest";
+import type { Skill } from "../engine3d/skills";
 import type { PetId, PetPackManifest } from "../engine3d/types";
 
 export interface AppInfo {
@@ -134,6 +135,8 @@ export interface DirectorSnapshot {
   error: string | null;
 }
 export interface StageUpdate {
+  mode?: Preset;
+  skill?: Skill;
   pet_id: PetId;
   active: ActiveReminder | null;
   directive: {

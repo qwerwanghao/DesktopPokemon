@@ -54,6 +54,81 @@ function drawPikachu(c: CanvasRenderingContext2D, e: PetExpression) {
   else line("M -47 38 Q -27 48 0 35 Q 26 48 47 38", 3.25);
 }
 
+function drawGengar(c: CanvasRenderingContext2D, e: PetExpression) {
+  const ink = "#1b0f2e";
+  c.lineCap = c.lineJoin = "round";
+  function trace(d: string, w: number, fill?: string, stroke = ink) {
+    const p = new Path2D(d);
+    if (fill) {
+      c.fillStyle = fill;
+      c.fill(p);
+    }
+    c.lineWidth = w;
+    c.strokeStyle = stroke;
+    c.stroke(p);
+    return p;
+  }
+  const cast = e === "casting",
+    angry = e === "angry",
+    wide = e === "surprised";
+  for (const side of [-1, 1]) {
+    c.save();
+    c.scale(side, 1);
+    if (e === "sleepy") trace("M39 -42 Q93 -17 157 -69", 10);
+    else if (e === "happy" || (e === "proud_smug" && side === 1)) trace("M38 -27 Q117 -136 160 -53", 12);
+    else {
+      const top = angry ? -103 : cast ? -132 : -119;
+      const eye = wide
+        ? "M44 -71 C44 -151 159 -151 159 -71 C159 7 44 7 44 -71Z"
+        : e === "sulking"
+          ? "M41 -106 Q110 -78 157 -88 C178 5 33 3 41 -106Z"
+          : `M37 ${angry ? -16 : -24} L153 ${top} C198 -24 100 12 37 ${angry ? -16 : -24}Z`;
+      const gradient = c.createLinearGradient(0, -111, 0, -12);
+      gradient.addColorStop(0, "#a2193a");
+      gradient.addColorStop(0.62, cast ? "#ff4355" : "#E82C4C");
+      gradient.addColorStop(1, "#ff5953");
+      const shape = new Path2D(eye);
+      c.fillStyle = gradient;
+      c.fill(shape);
+      trace(eye, 5);
+      c.save();
+      c.clip(shape);
+      const pupil = wide ? 102 : 96;
+      c.beginPath();
+      c.ellipse(pupil, -65, wide ? 7 : 10, wide ? 17 : 25, 0, 0, 2 * Math.PI);
+      c.fillStyle = ink;
+      c.fill();
+      c.beginPath();
+      c.ellipse(pupil - 2, -59, 3.5, 7, 0, 0, 2 * Math.PI);
+      c.fillStyle = "#fff6d7";
+      c.fill();
+      c.restore();
+      if (!wide && e !== "sulking") trace(`M29 ${angry ? -10 : -18} L166 ${top - 11}`, 6);
+    }
+    c.restore();
+  }
+  if (wide) trace("M-45 63 C-45 -4 45 -4 45 63 C45 131 -45 131 -45 63Z", 4, ink);
+  else if (e === "sulking") trace("M-125 71 Q-18 14 93 66 L129 58", 9);
+  else {
+    c.save();
+    if (e === "proud_smug") {
+      c.translate(0, 10);
+      c.rotate(-0.057);
+    }
+    if (e === "sleepy") c.scale(0.66, 0.61);
+    const depth = e === "happy" || cast ? 139 : angry ? 88 : 117;
+    const smile = trace(
+      `M-204 -4 Q0 ${angry ? 32 : 59} 204 -4 C172 ${depth - 14} 111 ${depth} 0 ${depth} S-172 ${depth - 14} -204 -4Z`,
+      4,
+      "#F4EEF8",
+    );
+    c.clip(smile);
+    for (let i = -2; i <= 2; i++)
+      trace(`M${i * 69} -1 Q${i * 68} 63 ${i * 64} 151`, 3.6, undefined, "#655474");
+    c.restore();
+  }
+}
+
 function draw(c: CanvasRenderingContext2D, e: PetExpression, pika: boolean) {
   if (pika) return drawPikachu(c, e);
   const ink = "#311d2a",
@@ -157,7 +232,8 @@ export function faceAtlas(id: PetId) {
   expressions.forEach((e, i) => {
     c.save();
     c.translate(256 + 512 * (i % 4), 160 + 320 * Math.floor(i / 4));
-    draw(c, e, id === "pikachu");
+    if (id === "gengar") drawGengar(c, e);
+    else draw(c, e, id === "pikachu");
     c.restore();
   });
   const image = c.getImageData(0, 0, canvas.width, canvas.height);

@@ -1,5 +1,15 @@
+import { SkillSelect, SoundControls, useSound } from "../../audio/controls";
+import { primarySkill, skillLabels, type Skill } from "../../engine3d/skills";
+import { useReduced } from "../reduced";
 import { isTauri } from "@tauri-apps/api/core";
-import { petPacksList, petPackLoadGlb, type PackInventory } from "../../ipc";
+import {
+  directorSnapshot,
+  onHost,
+  type DirectorSnapshot,
+  petPacksList,
+  petPackLoadGlb,
+  type PackInventory,
+} from "../../ipc";
 import { maxGlbBytes, previewManifest, type GlbPack } from "../../engine3d/packManifest";
 import { angles, offset } from "./angles";
 import { useEffect, useRef, useState } from "react";
@@ -33,7 +43,7 @@ const scales = [100, 125, 150];
 
 export function Preview() {
   const sheet = new URLSearchParams(location.search).get("sheet");
-  const pet = new URLSearchParams(location.search).get("pet") === "maple" ? "maple" : "pikachu";
+  const pet = pets.find((id) => id === new URLSearchParams(location.search).get("pet")) ?? "pikachu";
   return sheet ? <Sheets sheet={sheet} pet={pet} /> : <Lab initial={pet} />;
 }
 function Lab({ initial }: { initial: PetId }) {
@@ -83,7 +93,52 @@ function Lab({ initial }: { initial: PetId }) {
   const [action, setAction] = useState<PetAnimationState>("idle");
   const [face, setFace] = useState<PetExpression>("neutral");
   const [tracking, setTracking] = useState(false);
-  const [reduced, setReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const [reduced, setReduced] = useReduced();
+  const [skill, selectSkill] = useState<Skill>(() => primarySkill(initial));
+  const audio = useSound();
+  const { synth } = audio;
+  useEffect(() => {
+    let quiet = isTauri(),
+      hidden = false,
+      received = false;
+    const sync = () => synth.setEnvironment(document.hidden || hidden, quiet, !!document.fullscreenElement);
+    const update = (s: DirectorSnapshot) => {
+      received = true;
+      quiet = s.mode === "dnd" || s.auto_hidden_for_dnd;
+      sync();
+    };
+    const stop = onHost<DirectorSnapshot>("main", "director-update", update);
+    const hide = onHost("main", "main-hidden", () => {
+      hidden = true;
+      sync();
+    });
+    const show = onHost("main", "main-shown", () => {
+      hidden = false;
+      sync();
+    });
+    if (isTauri())
+      void directorSnapshot()
+        .then((s) => {
+          if (s && !received) update(s);
+        })
+        .catch(() => setNotice("无法确认勿扰状态，音效已暂停"));
+    const clear = onHost("main", "emergency-clear", () => {
+      synth.stopAll();
+      view.current?.player.clearEffects();
+    });
+    document.addEventListener("visibilitychange", sync);
+    document.addEventListener("fullscreenchange", sync);
+    sync();
+    return () => {
+      received = true;
+      stop();
+      hide();
+      show();
+      clear();
+      document.removeEventListener("visibilitychange", sync);
+      document.removeEventListener("fullscreenchange", sync);
+    };
+  }, [synth]);
   const [charge, setCharge] = useState(0);
   const [size, setSize] = useState(0);
   const [dpi, setDpi] = useState(100);
@@ -115,7 +170,9 @@ function Lab({ initial }: { initial: PetId }) {
         player.rig.renderMode === "procedural" && player.rig.petId === "pikachu" && key !== "正面"
           ? 8.3
           : 6.4;
-      camera.position.copy(target).add(offset(angles[key], Math.max(6.4, span / camera.aspect)));
+      orbit.target.copy(target);
+      if (player.rig.petId === "gengar") orbit.target.x = 0;
+      camera.position.copy(orbit.target).add(offset(angles[key], Math.max(6.4, span / camera.aspect)));
       orbit.update();
     };
     const player = new Player(createRig(initial));
@@ -134,9 +191,10 @@ function Lab({ initial }: { initial: PetId }) {
     resize.observe(el);
     function move(e: PointerEvent) {
       const rect = el.getBoundingClientRect();
-      player.rig.setLookAtTarget(
+      player.setPointer(
         (2 * (e.clientX - rect.x)) / rect.width - 1,
         (2 * (e.clientY - rect.y)) / rect.height - 1,
+        options.current.tracking,
       );
     }
     let id = 0,
@@ -171,10 +229,10 @@ function Lab({ initial }: { initial: PetId }) {
       id = requestAnimationFrame(frame);
     }
     id = requestAnimationFrame(frame);
-    window.addEventListener("pointermove", move);
+    el.addEventListener("pointermove", move);
     return () => {
       cancelAnimationFrame(id);
-      window.removeEventListener("pointermove", move);
+      el.removeEventListener("pointermove", move);
       resize.disconnect();
       orbit.dispose();
       player.dispose();
@@ -191,7 +249,7 @@ function Lab({ initial }: { initial: PetId }) {
       <header>
         <img src={mark} alt="" width="38" height="38" />
         <h1>3D 预览室</h1>
-        <span>QA LAB　/　M2</span>
+        <span>QA LAB　/　M8-A</span>
         <a href="?">返回诊断台 ↗</a>
       </header>
       <div className="lab-work">
@@ -258,7 +316,11 @@ function Lab({ initial }: { initial: PetId }) {
                 aria-pressed={!external && pet === id}
                 onClick={() => {
                   view.current?.player.switchPet(id);
+                  synth.stopAll();
+                  view.current?.reset("正面");
+                  setAngle("正面");
                   setPet(id);
+                  selectSkill(primarySkill(id));
                   setExternal("");
                   setNotice("");
                   setPackError("");
@@ -324,7 +386,8 @@ function Lab({ initial }: { initial: PetId }) {
               </button>
             ))}
           </div>
-          <h3>闪电演示</h3>
+          <h3>技能与音效</h3>
+          <SkillSelect skill={skill} change={selectSkill} />
           <label className="lab-line">
             蓄力
             <input
@@ -341,9 +404,16 @@ function Lab({ initial }: { initial: PetId }) {
             <input type="checkbox" checked={reduced} onChange={(e) => setReduced(e.target.checked)} />
             减弱闪烁并关闭震动
           </label>
-          <button className="fire" disabled={wall === "black"} onClick={() => view.current?.player.cast()}>
-            ϟ　释放闪电
+          <button
+            className="fire"
+            disabled={wall === "black"}
+            onClick={() => {
+              if (view.current?.player.cast(skill)) void synth.play(skill);
+            }}
+          >
+            释放{skillLabels[skill]}
           </button>
+          <SoundControls audio={audio} preview />
           <section className="pack-panel">
             <h3>外部 .glb 热替换</h3>
             <input

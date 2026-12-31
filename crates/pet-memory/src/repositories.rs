@@ -408,12 +408,41 @@ impl MemoryDb {
     }
 
     pub fn seed_pets_if_empty(&self, pets: &[Pet]) -> Result<()> {
+        self.seed_or_upgrade(pets.iter(), None)
+    }
+
+    pub fn seed_workspace_pets(&self, first: &Pet, addition: &Pet, last: &Pet) -> Result<()> {
+        self.seed_or_upgrade([first, addition, last], Some((first, addition, last)))
+    }
+
+    fn seed_or_upgrade<'a>(
+        &self,
+        pets: impl IntoIterator<Item = &'a Pet>,
+        upgrade: Option<(&Pet, &Pet, &Pet)>,
+    ) -> Result<()> {
         let mut writer = self.write()?;
         let tx = crate::engine::write_tx(&mut writer)?;
-        if !tx.prepare("SELECT 1 FROM pets LIMIT 1")?.exists([])? {
+        let count: i64 = tx.query_row("SELECT count(*) FROM pets", [], |row| row.get(0))?;
+        if count == 0 {
             for pet in pets {
                 Pet::persist(pet, &tx, &*self.redactor)?;
             }
+        } else if let Some((first, addition, last)) = upgrade.filter(|_| count == 2) {
+            let pair: i64 = tx.query_row(
+                "SELECT count(*) FROM pets WHERE pet_id IN (?1, ?2)",
+                [&first.pet_id, &last.pet_id],
+                |row| row.get(0),
+            )?;
+            if pair != 2 || addition.pet_id == first.pet_id || addition.pet_id == last.pet_id {
+                return Ok(());
+            }
+            // Upgrade only the previous builtin pair. Preserve custom ordering,
+            // active flags, edits and timestamps. Never upsert a pre-existing pet.
+            tx.execute(
+                "UPDATE pets SET slot_index=? WHERE pet_id=? AND slot_index=?",
+                rusqlite::params![last.slot_index, last.pet_id, addition.slot_index],
+            )?;
+            Pet::persist(addition, &tx, &*self.redactor)?;
         }
         tx.commit()?;
         Ok(())

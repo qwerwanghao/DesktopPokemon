@@ -32,6 +32,16 @@ pub fn ensure_default_workspace_seed(db: &MemoryDb, now_ms: i64) -> Result<()> {
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
     };
+    let gengar = Pet {
+        pet_id: "gengar".into(),
+        display_name: "耿鬼".into(),
+        pack_path: LocalPath("builtin:gengar".into()),
+        soul_path: LocalPath("assets-builtin/souls/gengar/soul.md".into()),
+        soul_sha256: soul::Soul::parse(soul::GENGAR.as_bytes())?.soul_sha256,
+        slot_index: 1,
+        is_active: false,
+        ..pikachu.clone()
+    };
     // Maple only has a procedural rig. Do not advertise a nonexistent soul.
     let maple = Pet {
         pet_id: "maple".into(),
@@ -39,11 +49,11 @@ pub fn ensure_default_workspace_seed(db: &MemoryDb, now_ms: i64) -> Result<()> {
         pack_path: LocalPath("builtin:maple".into()),
         soul_path: LocalPath(String::new()),
         soul_sha256: String::new(),
-        slot_index: 1,
+        slot_index: 2,
         is_active: false,
         ..pikachu.clone()
     };
-    db.seed_pets_if_empty(&[pikachu, maple])
+    db.seed_workspace_pets(&pikachu, &gengar, &maple)
 }
 
 /// Independent of the selected preset. Dispatch additionally checks both the
@@ -132,6 +142,7 @@ pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result
 fn species(id: &str) -> Result<PetSpecies> {
     match id {
         "pikachu" => Ok(PetSpecies::Pikachu),
+        "gengar" => Ok(PetSpecies::Gengar),
         "maple" => Ok(PetSpecies::Custom(id.into())),
         _ => Err(MemoryError::Invalid("unsupported stage pet")),
     }
@@ -147,6 +158,19 @@ impl<'a> PetDirector<'a> {
             DirectorPolicy::default(),
             now,
         )
+    }
+
+    /// Visual selection only. The desktop gateway still authorizes each intervention.
+    pub fn signature_skill(&self) -> &'static str {
+        let ghost = self.pet_id == "gengar";
+        match (ghost, self.active.as_ref()) {
+            (true, Some(r)) if r.run.escalation_rung >= 3 => "hypnosis_night_shade",
+            (false, Some(r)) if r.run.escalation_rung >= 3 => "thunder_wave",
+            (true, Some(r)) if r.rule.rule_type == RuleType::StandUp => "will_o_wisp",
+            (false, Some(r)) if r.rule.rule_type == RuleType::StandUp => "quick_attack",
+            (true, _) => "shadow_ball",
+            (false, _) => "thunderbolt",
+        }
     }
 
     pub async fn switch_pet(

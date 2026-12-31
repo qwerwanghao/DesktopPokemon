@@ -316,6 +316,7 @@ fn clear_intervention(app: &AppHandle) -> Result<()> {
         Ok(())
     };
     app.emit_to(STAGE, "emergency-clear", ()).map_err(failure)?;
+    let _ = app.emit_to("main", "emergency-clear", ());
     close
 }
 
@@ -346,6 +347,7 @@ async fn open_window(
     action: Action,
     monitor: &str,
     rest: Option<(&str, u64)>,
+    skill: Option<&str>,
 ) -> Result<()> {
     use Action::*;
     let state = app.state::<Spike>();
@@ -376,11 +378,15 @@ async fn open_window(
         _ => return Err(PlatformError::Unsupported("invalid window action")),
     }
     .to_owned();
+    if let Some(id) = skill {
+        route.push_str("&skill=");
+        route.push_str(id);
+    }
     if let Some((run_id, duration)) = rest {
         route.push_str(&format!("&duration_ms={duration}&run_id={run_id}"));
     }
     let mask = matches!(action, RestMask);
-    let child = WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(route.into()))
         .title(label)
         .transparent(true)
         .decorations(false)
@@ -391,9 +397,19 @@ async fn open_window(
         .focusable(!matches!(action, Vfx))
         .skip_taskbar(true)
         .resizable(false)
-        .inner_size(320., 320.)
-        .build()
-        .map_err(failure)?;
+        .inner_size(320., 320.);
+    // Click-through windows receive no DOM pointer events. Pass a single local
+    // aim point without adding coordinates to the URL or opening a new IPC.
+    if matches!(action, Vfx) {
+        if let Ok(p) = app.cursor_position() {
+            let x = (p.x - f64::from(m.x)) / f64::from(m.width);
+            let y = (p.y - f64::from(m.y)) / f64::from(m.height);
+            if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+                builder = builder.initialization_script(format!("window.petAim=[{x:.3},{y:.3}]"));
+            }
+        }
+    }
+    let child = builder.build().map_err(failure)?;
     let show = || -> Result<()> {
         child.set_ignore_cursor_events(!mask).map_err(failure)?;
         #[cfg(windows)]
