@@ -2,7 +2,7 @@
 
 ## 先读规格
 
-以 [docs/README.md](docs/README.md) 为权威索引，首次开工先读 00、06、05。按 05 逐个里程碑交付，标明 `[V1-Must]`、`[V1-Optional]` 或 `[Future]`。生产代码禁止空桩、伪成功和未实现宏，可选能力未启用时明确告知。`M1` 已于 `2026-12-30` 在 Windows 11 内置 Administrator 单屏开发环境按校准后的 [bench/baseline-windows.json](bench/baseline-windows.json) 有条件通过（解除 `M2` 开发冻结；普通账户兼容性、UIPI 跨权限、多屏混合 DPI、双屏热插拔、锁屏/休眠恢复、72h 长稳记为 `Deferred → M9`），`M2` 6 维人工视觉验收硬门禁保持不变。
+以 [docs/README.md](docs/README.md) 为权威索引，首次开工先读 00、06、05。按 05 逐个里程碑交付，标明 `[V1-Must]`、`[V1-Optional]` 或 `[Future]`。生产代码禁止空桩、伪成功和未实现宏，可选能力未启用时明确告知。`M1` 已于 `2026-12-30` 在 Windows 11 内置 Administrator 单屏开发环境按校准后的 [bench/baseline-windows.json](bench/baseline-windows.json) 有条件通过（解除 `M2` 开发冻结；普通账户兼容性、UIPI 跨权限、多屏混合 DPI、双屏热插拔、锁屏/休眠恢复、72h 长稳记为 `Deferred → M9`），`M2` 已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m2-pikachu-visual-report.md](bench/m2-pikachu-visual-report.md)），正式解除 `M8` 开发冻结；`M8` 耿鬼沿用同标准 6 维人工视觉签核门禁。
 
 | docs 编号 | 权威范围 |
 | --- | --- |
