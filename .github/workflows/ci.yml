@@ -1,18 +1,41 @@
 name: CI
 
-"on": [push, pull_request]
+"on":
+  workflow_dispatch:
+    inputs:
+      run_linux:
+        description: "Run Ubuntu Linux workspace verification"
+        type: boolean
+        default: true
+      run_windows:
+        description: "Run Windows workspace verification and Tauri build"
+        type: boolean
+        default: true
+  pull_request:
+    branches: [master]
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   linux:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_linux }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -37,12 +60,16 @@ jobs:
       - run: npm run build
 
   windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_windows }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
       - uses: actions/setup-node@v6
         with:
           node-version: 24
