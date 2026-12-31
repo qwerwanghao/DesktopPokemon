@@ -222,26 +222,16 @@ function Retention() {
     </section>
   );
 }
-function Backups() {
-  const { data, error, reload } = useRead(ipc.listBackups);
+function Backups({ revision }: { revision: number }) {
+  const { data, error, reload } = useRead(ipc.listBackups, revision);
   const { run, disabled } = useAction();
-  const { announce } = useDashboard();
   return (
     <section>
       <div className="spread">
-        <h2>数据库备份</h2>
-        <button
-          disabled={disabled}
-          onClick={() =>
-            run(async () => {
-              const name = required(await ipc.backupDatabase());
-              reload();
-              announce({ text: "已创建备份 " + name });
-            })
-          }
-        >
-          创建备份
-        </button>
+        <h2>恢复备份</h2>
+        <button onClick={reload} disabled={disabled}>
+          刷新清单
+        </button>{" "}
       </div>
       {error && <p role="alert">{error}</p>}
       {!data?.length && <p>{data ? "尚无备份" : "暂无备份清单"}</p>}
@@ -261,53 +251,63 @@ function Backups() {
     </section>
   );
 }
-function Bundles() {
+export function Bundles({ refresh }: { refresh: () => void }) {
   const { run, disabled } = useAction();
   const { announce } = useDashboard();
   const [diagnostics, set] = useState("");
   return (
-    <>
-      <section>
-        <h2>记忆迁移</h2>
-        <p>导出包含本机私密 local_only 记忆，排除 restricted。请妥善保管 JSON 文件。</p>
-        <div className="actions">
-          <button
-            disabled={disabled}
-            onClick={() => run(async () => download("memories.json", required(await ipc.exportMemories())))}
-          >
-            导出记忆 JSON
-          </button>
-          <ImportFile
-            label="导入记忆 JSON"
-            load={async (text) => {
-              const ids = required(await ipc.importMemories(text));
-              announce({ text: "导入返回 " + ids.length + " 条记忆记录。" });
-            }}
-          />
-        </div>
-      </section>
-      <section>
-        <h2>脱敏诊断包</h2>
-        <p>白名单仅含版本、系统、配置版本、模型与服务器数量及用量汇总。</p>
-        <div className="actions">
-          <button
-            disabled={disabled}
-            onClick={() =>
-              run(async () => {
-                set("");
-                set(required(await ipc.exportDiagnostics()));
-              })
-            }
-          >
-            预览诊断包
-          </button>
-          <button disabled={!diagnostics} onClick={() => download("diagnostics.json", diagnostics)}>
-            下载 JSON
-          </button>
-        </div>
-        {diagnostics && <pre>{diagnostics}</pre>}
-      </section>
-    </>
+    <section>
+      <div className="spread">
+        <h2>备份与数据迁移</h2>{" "}
+        <button
+          disabled={disabled}
+          onClick={() =>
+            run(async () => {
+              const name = required(await ipc.backupDatabase());
+              refresh();
+              announce({ text: "已创建备份 " + name });
+            })
+          }
+        >
+          创建备份
+        </button>
+      </div>
+      <p>导出包含仅本机的私密记忆，不含受限记忆。请妥善保管 JSON 文件。</p>
+      <div className="actions">
+        <button
+          disabled={disabled}
+          onClick={() => run(async () => download("memories.json", required(await ipc.exportMemories())))}
+        >
+          导出记忆 JSON
+        </button>
+        <ImportFile
+          label="导入记忆 JSON"
+          load={async (text) => {
+            const ids = required(await ipc.importMemories(text));
+            announce({ text: "导入返回 " + ids.length + " 条记忆记录。" });
+          }}
+        />
+      </div>
+      <h3>脱敏诊断包</h3>
+      <p>白名单仅含版本、系统、配置版本、模型与服务器数量及用量汇总。</p>
+      <div className="actions">
+        <button
+          disabled={disabled}
+          onClick={() =>
+            run(async () => {
+              set("");
+              set(required(await ipc.exportDiagnostics()));
+            })
+          }
+        >
+          预览诊断包
+        </button>
+        <button disabled={!diagnostics} onClick={() => download("diagnostics.json", diagnostics)}>
+          下载 JSON
+        </button>
+      </div>
+      {diagnostics && <pre>{diagnostics}</pre>}
+    </section>
   );
 }
 export function Wipe() {
@@ -361,7 +361,7 @@ export function Wipe() {
     </section>
   );
 }
-export function Privacy() {
+export function Privacy({ revision }: { revision: number }) {
   return (
     <div className="stack">
       <div className="actions jumps">
@@ -370,11 +370,9 @@ export function Privacy() {
         <a href="#wipe">数据清除</a>
       </div>
       <Retention />
-      <div className="pairs">
-        <Bundles />
-      </div>
+
       <div id="backup">
-        <Backups />
+        <Backups revision={revision} />
       </div>
       <Native />
       <div id="wipe">

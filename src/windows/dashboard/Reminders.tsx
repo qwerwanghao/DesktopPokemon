@@ -2,14 +2,24 @@ import { useRef, useState } from "react";
 import { kinds, modes } from "../../DirectorPanel";
 import * as ipc from "../../ipc";
 import { useAction, useDashboard, useRead } from "./session";
-import { Check, Confirm, Emergency, Field, field, Hotkeys, Reminder, Select, Tag } from "./shared";
+import { Check, Confirm, Disclosure, Segments, Field, field, Hotkeys, Reminder, Select, Tag } from "./shared";
 
 const isCustom = (kind: ipc.RuleKind) => kind === "custom_schedule" || kind === "custom_condition";
-function minutes(rule: ipc.Rule) {
+export function minutes(rule: ipc.Rule) {
   return rule.schedule_json.minutes ?? (rule.schedule_json.interval_ms ?? 0) / 60000;
 }
-function EditRule({ rule, done, cancel }: { rule?: ipc.Rule; done: () => void; cancel?: () => void }) {
-  const [kind, select] = useState<ipc.RuleKind>(rule?.rule_type ?? "drink_water");
+export function EditRule({
+  rule,
+  initial,
+  done,
+  cancel,
+}: {
+  rule?: ipc.Rule;
+  initial?: ipc.ReminderKind;
+  done: () => void;
+  cancel?: () => void;
+}) {
+  const [kind, select] = useState<ipc.RuleKind>(rule?.rule_type ?? initial ?? "drink_water");
   const { run, disabled } = useAction();
   const custom = isCustom(kind);
   const replace = useRef<HTMLDialogElement>(null);
@@ -55,7 +65,7 @@ function EditRule({ rule, done, cancel }: { rule?: ipc.Rule; done: () => void; c
       >
         <label>
           提醒类型
-          <select value={kind} onChange={(e) => select(e.target.value as ipc.RuleKind)}>
+          <select disabled={!!initial} value={kind} onChange={(e) => select(e.target.value as ipc.RuleKind)}>
             {(!rule || !custom) &&
               Object.entries(kinds).map(([key, [label]]) => (
                 <option key={key} value={key}>
@@ -141,6 +151,7 @@ function Rules() {
             <div className="spread">
               <label className="check">
                 <input
+                  role="switch"
                   type="checkbox"
                   disabled={disabled}
                   checked={r.enabled}
@@ -229,79 +240,83 @@ function Policy() {
   return (
     <section>
       <div className="spread">
-        <h2>干预策略</h2>
-        <Tag>当前 · {director?.mode ?? "未知"}</Tag>
+        <h2>提醒方式</h2>
+        <Tag>
+          {modes.find(([mode]) => mode === director?.mode)?.[1] ??
+            (director?.mode === "custom" ? "自定义" : "待连接")}
+        </Tag>
       </div>
-      <div className="actions">
-        {modes.map(([mode, name]) => (
-          <button
-            key={mode}
-            disabled={disabled}
-            aria-pressed={director?.mode === mode}
-            onClick={() => run(() => ipc.setMode(mode), true)}
-          >
-            {name}
-          </button>
-        ))}
-      </div>
-      <h3>自定义策略</h3>
-      <form
-        key={JSON.stringify(p)}
-        onSubmit={(e) => {
-          e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          void run(async () => {
-            await ipc.savePolicy({
-              mode: "custom",
-              max_rung: field(f, "max_rung") as ipc.Policy["max_rung"],
-              volume_dim_percent: +field(f, "volume_dim_percent"),
-              grace_seconds: +field(f, "grace_seconds"),
-              allow_media_pause: f.has("allow_media_pause"),
-              allow_minimize: f.has("allow_minimize"),
-              allow_overlay: f.has("allow_overlay"),
-              allow_lock_screen: f.has("allow_lock_screen"),
-            });
-            announce({ text: "已提交自定义策略，等待导演更新。" });
-          }, true);
-        }}
-      >
-        <div className="fields">
-          <Select
-            name="max_rung"
-            label="最高强度"
-            choices={["R0", "R1", "R2", "R3", "R4"]}
-            value={p?.max_rung}
-          />
-          <Field
-            label="音量调低比例 %"
-            name="volume_dim_percent"
-            type="number"
-            required
-            min={0}
-            max={100}
-            defaultValue={p?.volume_dim_percent}
-          />
-          <Field
-            label="宽限期（秒）"
-            name="grace_seconds"
-            type="number"
-            required
-            min={1}
-            max={86400}
-            defaultValue={p?.grace_seconds}
-          />
+      <Segments
+        label="提醒方式"
+        names={modes.map(([, name]) => name)}
+        current={modes.findIndex(([mode]) => mode === director?.mode)}
+        disabled={disabled}
+        select={(index) => void run(() => ipc.setMode(modes[index][0]), true)}
+      />
+      <Disclosure title="高级干预选项">
+        <div className="spread">
+          <LockPermission />
+          <Hotkeys />
         </div>
-        <div className="actions">
-          <Check name="allow_media_pause" label="暂停媒体" value={p?.allow_media_pause} />
-          <Check name="allow_minimize" label="最小化窗口" value={p?.allow_minimize} />
-          <Check name="allow_overlay" label="休息遮罩" value={p?.allow_overlay} />
-          <Check name="allow_lock_screen" label="允许锁屏（另需独立授权）" value={p?.allow_lock_screen} />
-          <button className="primary" disabled={disabled || !p}>
-            保存并启用自定义策略
-          </button>
-        </div>
-      </form>
-      <Tag>[V1-Optional] 干预剧本拖拽编辑器 · Disabled</Tag>
+        <h3>自定义策略</h3>
+        <form
+          key={JSON.stringify(p)}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            void run(async () => {
+              await ipc.savePolicy({
+                mode: "custom",
+                max_rung: field(f, "max_rung") as ipc.Policy["max_rung"],
+                volume_dim_percent: +field(f, "volume_dim_percent"),
+                grace_seconds: +field(f, "grace_seconds"),
+                allow_media_pause: f.has("allow_media_pause"),
+                allow_minimize: f.has("allow_minimize"),
+                allow_overlay: f.has("allow_overlay"),
+                allow_lock_screen: f.has("allow_lock_screen"),
+              });
+              announce({ text: "已提交自定义策略，等待状态更新。" });
+            }, true);
+          }}
+        >
+          <div className="fields">
+            <Select
+              name="max_rung"
+              label="最高强度"
+              choices={["R0", "R1", "R2", "R3", "R4"]}
+              value={p?.max_rung}
+            />
+            <Field
+              label="音量调低比例 %"
+              name="volume_dim_percent"
+              type="number"
+              required
+              min={0}
+              max={100}
+              defaultValue={p?.volume_dim_percent}
+            />
+            <Field
+              label="宽限期（秒）"
+              name="grace_seconds"
+              type="number"
+              required
+              min={1}
+              max={86400}
+              defaultValue={p?.grace_seconds}
+            />
+          </div>
+          <div className="actions">
+            <Check name="allow_media_pause" label="暂停媒体" value={p?.allow_media_pause} />
+            <Check name="allow_minimize" label="最小化窗口" value={p?.allow_minimize} />
+            <Check name="allow_overlay" label="休息遮罩" value={p?.allow_overlay} />
+            <Check name="allow_lock_screen" label="允许锁屏（另需独立授权）" value={p?.allow_lock_screen} />
+            <button className="primary" disabled={disabled || !p}>
+              保存并启用自定义策略
+            </button>
+          </div>
+        </form>
+        <Tag>[V1-Optional] 干预剧本拖拽编辑器 · 已停用</Tag>
+      </Disclosure>
     </section>
   );
 }
@@ -309,18 +324,8 @@ export function Reminders() {
   return (
     <div className="stack">
       <Reminder />
-      <section>
-        <div className="spread">
-          <h2>保护与恢复</h2>
-          <Emergency />
-        </div>
-        <div className="spread">
-          <LockPermission />
-          <Hotkeys />
-        </div>
-      </section>
-      <Rules />
       <Policy />
+      <Rules />
     </div>
   );
 }

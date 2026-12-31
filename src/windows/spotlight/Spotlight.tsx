@@ -1,14 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as ipc from "../../ipc";
+import { type PetId, petLabels } from "../../engine3d/types";
+import { Icon, PetAvatar, PetCrestIcon } from "../shared/icons";
+import { verification, runStatus } from "../shared/labels";
+import { useSpeech } from "../shared/useSpeech";
 import { PushToTalk } from "./ptt";
 import "./spotlight.css";
 
 const decisions = [
-  ["approve_once", "单次批准"],
-  ["approve_rule", "加入白名单规则"],
+  ["approve_once", "单次允许"],
+  ["approve_rule", "以后同类自动允许"],
   ["reject", "拒绝"],
 ] as const;
-
+const suggestions = ["30分钟后提醒我喝水", "站起来活动一下", "记住我的偏好"];
+const sources = { agent: "AI 助手", mcp: "外部工具", skill: "本地技能", scheduler: "定时任务" };
 export function ApprovalCard({
   prompt,
   choose,
@@ -16,18 +21,32 @@ export function ApprovalCard({
   prompt: ipc.ApprovalPrompt;
   choose: (action: ipc.Approval) => void;
 }) {
+  const args = prompt.argument_summary;
+  const values =
+    args && typeof args === "object"
+      ? Object.values(args).filter((x) => typeof x === "string" || typeof x === "number")
+      : [];
   return (
-    <section className="spot-card approval">
-      <strong>需要批准 · L2</strong>
+    <section className="approval">
+      <strong>需要你的授权 · L2</strong>
       <p>
-        {prompt.source} / {prompt.principal} 请求调用 <b>{prompt.tool_id}</b>
+        {sources[prompt.source]}（{prompt.principal}）申请调用 {prompt.tool_id}。
       </p>
-      <pre>{JSON.stringify(prompt.argument_summary, null, 2)}</pre>
-      <small>授权范围 · {prompt.target_scope}</small>
+      {!!values.length && <p>请求内容 · {values.join("、")}</p>}
       <p>{prompt.risk_explanation}</p>
+      <small>自动允许将记住这个来源、工具和授权范围。请先核对详情。</small>
+      <details>
+        <summary>详情</summary>授权范围 · {prompt.target_scope}
+        <pre>{JSON.stringify(args, null, 2)}</pre>
+      </details>
       <div className="spot-actions">
         {decisions.map(([action, label]) => (
-          <button key={action} type="button" onClick={() => choose(action)}>
+          <button
+            className={action === "approve_once" ? "primary" : ""}
+            key={action}
+            type="button"
+            onClick={() => choose(action)}
+          >
             {label}
           </button>
         ))}
@@ -35,88 +54,140 @@ export function ApprovalCard({
     </section>
   );
 }
-
 type Finished = Extract<ipc.Reply, { kind: "finished" }>;
+type Pending = Extract<ipc.Reply, { kind: "awaiting_permission" }>;
+type Message =
+  | { id: number; input: string }
+  | { id: number; reply: Finished; pet: PetId }
+  | { id: number; notice: string };
+function companionId(id: unknown): PetId {
+  return id === "gengar" || id === "maple" ? id : "pikachu";
+}
 function responseText(reply: Finished) {
   const out = reply.output;
-  if (out && typeof out === "object" && "text" in out && typeof out.text === "string") return out.text;
-  return reply.message;
+  return out && typeof out === "object" && "text" in out && typeof out.text === "string"
+    ? out.text
+    : reply.message;
 }
 export function ResultCard({
   reply,
   status,
   speaking,
   speak,
+  pet = "pikachu",
+  blocked = false,
 }: {
   reply: Finished;
   status: ipc.VoiceStatus | null;
   speaking: boolean;
   speak: (text: string) => void;
+  pet?: PetId;
+  blocked?: boolean;
 }) {
   const text = responseText(reply);
   return (
-    <section className="spot-card">
-      <div className="spot-actions">
-        <small>{reply.status}</small>
-        {reply.verification_class && <code>{reply.verification_class}</code>}
-        <button type="button" disabled={status?.tts !== "Ready" && !speaking} onClick={() => speak(text)}>
-          {speaking
-            ? "停止朗读"
-            : status?.tts === "Ready"
-              ? "朗读"
-              : status?.tts === "Disabled"
-                ? "朗读已关闭"
-                : "朗读未配置"}
-        </button>
+    <div className="reply" data-pet={pet}>
+      <PetAvatar pet={pet} />
+      <div>
+        <div className="bubble">{text}</div>
+        {reply.fallback_notice && <p className="notice">{reply.fallback_notice}</p>}
+        <div className="spot-actions">
+          <small>
+            {runStatus[reply.status]}
+            {reply.verification_class &&
+              reply.verification_class !== "not_applicable" &&
+              " · " + verification[reply.verification_class]}
+          </small>
+          <button
+            type="button"
+            disabled={blocked || (status?.tts !== "Ready" && !speaking)}
+            onClick={() => speak(text)}
+          >
+            {speaking
+              ? "停止朗读"
+              : status?.tts === "Ready"
+                ? "朗读"
+                : status?.tts === "Disabled"
+                  ? "朗读已关闭"
+                  : "朗读未配置"}
+          </button>
+          <details>
+            <summary>详情</summary>
+            <small>
+              {reply.status} · {reply.verification_class ?? "无核验记录"}
+            </small>
+            {reply.evidence && <p>核验依据 · {reply.evidence}</p>}
+            {reply.output != null && text === reply.message && (
+              <pre>{JSON.stringify(reply.output, null, 2)}</pre>
+            )}
+          </details>
+        </div>
       </div>
-      {reply.fallback_notice && <p className="notice">{reply.fallback_notice}</p>}
-      <p>{text}</p>
-      {reply.output != null && text === reply.message && <pre>{JSON.stringify(reply.output, null, 2)}</pre>}
-      {reply.evidence && <small>核验依据 · {reply.evidence}</small>}
-    </section>
+    </div>
   );
 }
-
 export function Spotlight() {
   const [input, setInput] = useState("");
-  const [reply, setReply] = useState<ipc.Reply | null>(null);
+  const [history, setHistory] = useState<Message[]>([]);
+  const [pending, ask] = useState<Pending>();
   const [voice, setVoice] = useState<ipc.VoiceStatus | null>(null);
   const [level, setLevel] = useState<number | null>(null);
   const [busy, setBusy] = useState("");
-  const [speaking, setSpeaking] = useState(false);
   const [error, setError] = useState("");
-  const bar = useRef<HTMLDivElement>(null);
-  const field = useRef<HTMLInputElement>(null);
-  const generation = useRef(0);
-  const speechGen = useRef(0);
+  const bar = useRef<HTMLDivElement>(null),
+    field = useRef<HTMLInputElement>(null),
+    log = useRef<HTMLDivElement>(null);
+  const generation = useRef(0),
+    voiceGen = useRef(0);
   const ptt = useRef<PushToTalk | null>(null);
-  const pending = reply?.kind === "awaiting_permission";
-  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
-  const reset = () => {
+  const fail = (e: unknown) =>
+    setError(e instanceof Error ? e.message : "操作失败，请检查桌面连接或语音配置。");
+  const { speaking, play } = useSpeech(fail);
+  const pet = companionId(voice?.active_pet_id);
+  const locked = !!busy || !!pending || level !== null || !!speaking;
+  function append(item: Message) {
+    setHistory((old) => [...old.slice(-23), item]);
+  }
+  async function refresh() {
+    const id = ++voiceGen.current;
+    try {
+      const next = await ipc.voiceStatus();
+      if (id === voiceGen.current) setVoice(next);
+      return next;
+    } catch (e) {
+      if (id === voiceGen.current) {
+        setVoice(null);
+        fail(e);
+      }
+    }
+  }
+  function reset() {
     generation.current++;
-    speechGen.current++;
+    voiceGen.current++;
     ptt.current?.release(false);
-    setReply(null);
+    ask(undefined);
     setBusy("");
-    setSpeaking(false);
     setError("");
-  };
+    void play();
+  }
   function cancel() {
     reset();
     void ipc.cancelRun().catch(fail);
-    void ipc.ttsStop().catch(fail);
   }
+  useLayoutEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [history, pending, busy, error]);
   useEffect(() => {
     const show = () => {
       field.current?.focus();
-      void ipc.voiceStatus().then(setVoice).catch(fail);
+      void refresh();
     };
     const close = () => {
       cancel();
       void ipc.hideSpotlight().catch(fail);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape" && !e.isComposing) close();
     };
     const up = () => ptt.current?.release();
     const abort = () => ptt.current?.release(false);
@@ -142,8 +213,12 @@ export function Spotlight() {
       },
       fail,
     );
+    let height = 72;
     const observe = new ResizeObserver(() => {
-      if (bar.current) void ipc.spotlightHeight(bar.current.getBoundingClientRect().height).catch(fail);
+      const goal = Math.max(72, Math.min(540, Math.ceil(bar.current!.getBoundingClientRect().height)));
+      if (goal === height) return;
+      height = goal;
+      void ipc.spotlightHeight(goal).catch(fail);
     });
     observe.observe(bar.current!);
     const shown = ipc.onHost("spotlight", "spotlight-shown", show);
@@ -155,6 +230,8 @@ export function Spotlight() {
     document.addEventListener("visibilitychange", hidden);
     show();
     return () => {
+      generation.current++;
+      voiceGen.current++;
       abort();
       shown();
       emergency();
@@ -168,62 +245,137 @@ export function Spotlight() {
   }, []);
   async function run(task: () => Promise<ipc.Reply | null>) {
     const id = ++generation.current;
-    setReply(null);
     setError("");
     setBusy("正在处理");
     try {
       const result = await task();
-      if (generation.current !== id) return;
-      if (!result) throw Error("浏览器预览未连接桌面服务");
-      setReply(result);
+      if (id !== generation.current) return;
+      if (!result) throw Error("预览模式未连接桌面服务");
+      const next = await refresh();
+      if (id !== generation.current) return;
+      ask(result.kind === "awaiting_permission" ? result : undefined);
+      if (result.kind === "finished")
+        append({ id, pet: companionId(next?.active_pet_id ?? pet), reply: result });
+      if (result.kind === "deduplicated")
+        append({
+          id,
+          notice:
+            "重复请求，未再次执行 · " + (result.status === "pending" ? "等待处理" : runStatus[result.status]),
+        });
     } catch (e) {
-      if (generation.current === id) fail(e);
+      if (id === generation.current) fail(e);
     } finally {
-      if (generation.current === id) setBusy("");
+      if (id === generation.current) {
+        setBusy("");
+        field.current?.focus();
+      }
     }
   }
-  async function speak(text: string) {
-    const id = ++speechGen.current;
-    setError("");
-    setSpeaking(!speaking);
-    try {
-      if (speaking) await ipc.ttsStop();
-      else await ipc.ttsSpeak(text);
-    } catch (e) {
-      if (speechGen.current === id) fail(e);
-    } finally {
-      if (speechGen.current === id) setSpeaking(false);
-    }
+  function submit(value: string) {
+    const text = value.trim();
+    if (!text || locked) return;
+    append({ id: ++generation.current, input: text });
+    setInput("");
+    void run(() => ipc.submitPrompt(text));
   }
   function hold() {
-    if (busy || pending || speaking || level !== null) return;
+    if (locked) return;
     setError("");
-    setReply(null);
     if (voice?.asr !== "Ready") {
-      setError("语音识别未配置，请在主控面板设置 Whisper 端点");
+      setError("语音识别未配置，请在「AI 与语音」中设置识别服务。");
       return;
     }
     void ptt.current?.start();
   }
   return (
     <div className="spotlight" ref={bar}>
+      {!!history.length && (
+        <div className="history-tools">
+          <button
+            disabled={locked}
+            onClick={() => {
+              setHistory([]);
+              setError("");
+              field.current?.focus();
+            }}
+          >
+            清空
+          </button>
+        </div>
+      )}
+      <div className="conversation" ref={log} aria-live="polite">
+        {history.map((item) =>
+          "input" in item ? (
+            <div key={item.id} className="bubble user">
+              {item.input}
+            </div>
+          ) : "notice" in item ? (
+            <small key={item.id}>{item.notice}</small>
+          ) : (
+            <ResultCard
+              key={item.id}
+              pet={item.pet}
+              reply={item.reply}
+              status={voice}
+              speaking={speaking === String(item.id)}
+              blocked={!!busy || !!pending || level !== null || (!!speaking && speaking !== String(item.id))}
+              speak={(text) => {
+                setError("");
+                void (speaking ? play() : play(String(item.id), text));
+              }}
+            />
+          ),
+        )}
+        {pending && !busy && (
+          <ApprovalCard
+            prompt={pending.prompt}
+            choose={(action) => void run(() => ipc.resolveApproval(pending.run_id, action))}
+          />
+        )}
+        {error && (
+          <p role="alert" className="notice">
+            {error}
+          </p>
+        )}
+        {busy && <p>{busy}…</p>}
+      </div>
+      {!history.length && !locked && (
+        <div className="suggestions">
+          {suggestions.map((text) => (
+            <button key={text} onClick={() => submit(text)}>
+              {text}
+            </button>
+          ))}
+        </div>
+      )}
+      {level !== null && (
+        <div className="recording" role="status">
+          <span className="audio-bars" aria-hidden="true">
+            {[0.35, 0.8, 1, 0.6, 0.4].map((scale) => (
+              <i
+                key={scale}
+                style={{ transform: "scaleY(" + (0.16 + 0.84 * Math.min(1, level * 4) * scale) + ")" }}
+              />
+            ))}
+          </span>
+          正在录音，松开识别 · 最长 30 秒{voice?.remote && " · 将上传到远程服务，可能计费"}
+        </div>
+      )}
       <form
         className="spot-bar"
+        data-pet={pet}
         onSubmit={(e) => {
           e.preventDefault();
-          if (input.trim() && !busy && !pending && level === null && !speaking)
-            void run(() => ipc.submitPrompt(input.trim()));
+          submit(input);
         }}
       >
-        <span aria-hidden="true" className="spot-mark">
-          ✦
-        </span>
+        <PetCrestIcon pet={pet} />
         <input
           aria-label="快捷对话"
           ref={field}
           value={input}
-          placeholder="问点什么，或输入「30 分钟后提醒我喝水」"
-          readOnly={!!busy || pending || level !== null}
+          placeholder={"跟" + petLabels[pet] + "说点什么…"}
+          readOnly={!!busy || !!pending || level !== null}
           onChange={(e) => setInput(e.target.value)}
         />
         {busy || pending ? (
@@ -235,7 +387,15 @@ export function Spotlight() {
             <button
               type="button"
               className="spot-mic"
-              disabled={speaking}
+              title={
+                voice?.asr === "Ready"
+                  ? voice.remote
+                    ? "按住说话，松开上传到远程服务"
+                    : "按住说话"
+                  : "语音未配置"
+              }
+              aria-label="按住说话"
+              disabled={!!speaking}
               onPointerDown={(e) => {
                 if (e.button === 0) {
                   e.currentTarget.setPointerCapture(e.pointerId);
@@ -254,38 +414,14 @@ export function Spotlight() {
               }}
               onBlur={() => ptt.current?.release(false)}
             >
-              {level !== null ? "松开识别" : voice?.asr === "Ready" ? "按住说话" : "语音未配置"}
+              <Icon name="mic" size={20} />
             </button>
-            <button
-              className="spot-send"
-              type="submit"
-              disabled={!input.trim() || speaking || level !== null}
-            >
+            <button className="primary spot-send" type="submit" disabled={!input.trim() || locked}>
               发送
             </button>
           </>
         )}
       </form>
-      <div aria-live="polite">
-        {busy && <p className="spot-line">{busy}…</p>}
-        {level !== null && (
-          <p className="spot-line">
-            ● 正在录音 <meter min={0} max={1} value={level} /> 最长 30 秒
-            {voice?.remote && " · 松开将上传至已配置的远程端点，可能计费"}
-          </p>
-        )}
-        {error && <p className="spot-line notice">{error}</p>}
-        {reply?.kind === "deduplicated" && <p className="spot-line">重复请求，未再次执行 · {reply.status}</p>}
-        {reply?.kind === "awaiting_permission" && (
-          <ApprovalCard
-            prompt={reply.prompt}
-            choose={(action) => void run(() => ipc.resolveApproval(reply.run_id, action))}
-          />
-        )}
-        {reply?.kind === "finished" && (
-          <ResultCard reply={reply} status={voice} speaking={speaking} speak={speak} />
-        )}
-      </div>
     </div>
   );
 }

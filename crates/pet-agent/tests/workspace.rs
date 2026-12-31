@@ -436,7 +436,11 @@ async fn wav_disclosure_whisper_and_stop() -> Result<()> {
     let (endpoint, server) = http(r#"{"text":"喝水"}"#);
     voice.base_url = endpoint;
     f.ws.admin(Admin::SaveVoice { voice }).await?;
-    assert_eq!(f.ws.voice_status()?["tts"], "NotConfigured");
+    let status = f.ws.voice_status()?;
+    assert_eq!(status["tts"], "NotConfigured");
+    assert_eq!(status["active_pet_id"], "pikachu");
+    f.db.activate_pet("gengar", 500)?;
+    assert_eq!(f.ws.voice_status()?["active_pet_id"], "gengar");
     assert!(f.ws.tts_speak("你好".into()).await.is_err());
     f.ws.tts_stop();
     assert!(f.ws.transcribe_ptt_pcm(&[1]).await.is_err());

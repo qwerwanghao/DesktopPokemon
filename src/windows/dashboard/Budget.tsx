@@ -74,5 +74,5 @@ export function readLimits(f: FormData) {
   return limits;
 }
 export function Paid({ enabled = false }: { enabled?: boolean }) {
-  return <Tag tone={enabled ? "warn" : ""}>allow_paid_fallback · {String(enabled)}</Tag>;
+  return <Tag tone={enabled ? "warn" : ""}>付费回退{enabled ? "已开启" : "已关闭"}</Tag>;
 }

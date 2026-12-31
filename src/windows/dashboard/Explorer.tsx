@@ -18,14 +18,21 @@ function RecordRow({ entry: m, reload }: { entry: ipc.MemoryEntry; reload: () =>
     <article>
       <div className="actions">
         <strong>
-          {m.data.category} · {m.data.pet_id ?? "共享"}
+          {{ pikachu: "皮卡丘", gengar: "耿鬼", maple: "枫糖" }[m.data.pet_id ?? ""] ?? "共享记忆"}
         </strong>
-        <Tag>{m.data.sensitivity}</Tag>
+        <Tag>{{ normal: "普通", local_only: "仅本机", restricted: "受限" }[m.data.sensitivity]}</Tag>
         <Tag>置信度 {Math.round(m.confidence * 100)}%</Tag>
-        <Tag>{m.source_type}</Tag>
-        <Tag tone={m.conflict_status === "unresolved" ? "warn" : ""}>{m.conflict_status}</Tag>
+        {m.conflict_status !== "none" && (
+          <Tag tone={m.conflict_status === "unresolved" ? "warn" : ""}>
+            {{ unresolved: "有冲突", superseded: "已替代", resolved_by_user: "已解决" }[m.conflict_status]}
+          </Tag>
+        )}
         <small>{date(m.updated_at_ms)}</small>
       </div>
+      <details>
+        <summary>来源与分类</summary>
+        {m.source_type} · {m.data.category} · {m.data.pet_id ?? "共享"}
+      </details>
       {editing ? (
         <form
           onSubmit={(e) => {
@@ -71,7 +78,7 @@ function RecordRow({ entry: m, reload }: { entry: ipc.MemoryEntry; reload: () =>
   );
 }
 
-function Memories() {
+export function Memories() {
   const { connected } = useDashboard();
   const [conflicts, filter] = useState(false);
   const [query, search] = useState("");
@@ -82,7 +89,7 @@ function Memories() {
   const rows = conflicts ? data?.filter((m) => m.conflict_status === "unresolved") : data;
   return (
     <section>
-      <h2>记忆检索 · FTS5</h2>
+      <h2>记忆</h2>
       <form
         className="actions"
         onSubmit={(e) => {
@@ -95,7 +102,7 @@ function Memories() {
           filter(false);
         }}
       >
-        <Field label="搜索词" name="query" type="search" />
+        <Field label="搜索记忆" name="query" type="search" />
         <button className="primary" disabled={!connected}>
           检索
         </button>
@@ -110,7 +117,7 @@ function Memories() {
           仅未解决冲突
         </label>
       </form>
-      <p>全文检索排除 restricted 记忆。清空搜索词可浏览本地记录。</p>
+      <p>搜索不含受限记忆。清空搜索词可查看全部本地记录。</p>
       {error && <p role="alert">{error}</p>}
       {rows?.length === 0 && <p>没有符合条件的记忆。</p>}
       {rows?.map((m) => (
@@ -320,20 +327,12 @@ function Audit() {
     </section>
   );
 }
-const tabs = { 记忆检索: Memories, "只读 SQL": Sql, 任务与工具: History, 审计事件: Audit };
 export function Explorer() {
-  const [tab, select] = useState<keyof typeof tabs>("记忆检索");
-  const Panel = tabs[tab];
   return (
     <div className="stack">
-      <div className="actions">
-        {(Object.keys(tabs) as (keyof typeof tabs)[]).map((k) => (
-          <button key={k} aria-pressed={tab === k} onClick={() => select(k)}>
-            {k}
-          </button>
-        ))}
-      </div>
-      <Panel />
+      <Sql />
+      <History />
+      <Audit />
     </div>
   );
 }
