@@ -57,7 +57,9 @@ echo "Target commit: $SHORT_SHA ($COMMIT)"
 echo "Remote repo: $REPO_DIR"
 
 TMP_DIR="$(mktemp -d)"
+BUNDLE_REF="refs/dpp-bundle-tmp/${SHORT_SHA}-$$"
 cleanup() {
+  git update-ref -d "$BUNDLE_REF" >/dev/null 2>&1 || true
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
@@ -65,7 +67,9 @@ trap cleanup EXIT
 BUNDLE_NAME="dpp-sync-${SHORT_SHA}.bundle"
 BUNDLE_PATH="$TMP_DIR/$BUNDLE_NAME"
 echo "==> Creating git bundle for $SHORT_SHA"
-git bundle create "$BUNDLE_PATH" "$COMMIT"
+git update-ref "$BUNDLE_REF" "$COMMIT"
+git bundle create "$BUNDLE_PATH" "$BUNDLE_REF"
+git update-ref -d "$BUNDLE_REF"
 
 DRIVER_PATH="$TMP_DIR/remote-build-driver.ps1"
 PS_FLAGS=""
@@ -80,6 +84,7 @@ param()
 
 \$RepoDir = '$REPO_DIR'
 \$Bundle = Join-Path \$env:TEMP '$BUNDLE_NAME'
+\$BundleRef = '$BUNDLE_REF'
 \$Commit = '$COMMIT'
 
 try {
@@ -89,9 +94,9 @@ try {
   Set-Location \$RepoDir
   \$dirty = (& git status --porcelain)
   if (\$dirty) {
-    throw "Remote repo is dirty; refusing to overwrite local changes:`n\$(\$dirty -join "`n")"
+    throw ("Remote repo is dirty; refusing to overwrite local changes:" + [Environment]::NewLine + (\$dirty -join [Environment]::NewLine))
   }
-  & git fetch --quiet \$Bundle \$Commit
+  & git fetch --quiet \$Bundle \$BundleRef
   if (\$LASTEXITCODE -ne 0) { throw "git fetch from bundle failed: \$LASTEXITCODE" }
   & git checkout --quiet --detach \$Commit
   if (\$LASTEXITCODE -ne 0) { throw "git checkout failed: \$LASTEXITCODE" }
