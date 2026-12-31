@@ -42,6 +42,10 @@ pub(super) enum Control {
     Timeout(u64),
     OverlayReady(String),
     Maintenance(Maintenance),
+    PrepareUpdate {
+        from_version: String,
+        to_version: String,
+    },
     Shutdown,
 }
 type Reply = oneshot::Sender<Result<Value>>;
@@ -83,7 +87,12 @@ pub(super) fn emergency(app: &AppHandle) -> oneshot::Receiver<Result<Value>> {
 }
 
 pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let dir = pet_platform::app_data_dir().join("data");
+    let root = pet_platform::app_data_dir();
+    let pending_update = pet_agent::release::record_startup_attempt(&root)
+        .ok()
+        .flatten();
+    let _ = pet_agent::release::append_redacted_log(&root, now(), "INFO", "application starting");
+    let dir = root.join("data");
     std::fs::create_dir_all(&dir)?;
     let db = Arc::new(MemoryDb::open(dir.join("memory.db"))?);
     app.manage(db.clone());
@@ -98,7 +107,9 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     let platform: Arc<dyn PlatformAdapter> = pet_platform::create_platform_adapter().into();
     let runtime = AgentRuntime::new(db.clone(), platform.clone());
     let builtin = app.path().resource_dir()?.join("assets-builtin/skills");
-    app.manage(Workspace::desktop(&runtime, builtin).map_err(failure)?);
+    let workspace = Workspace::desktop(&runtime, builtin).map_err(failure)?;
+    workspace.set_pending_update(pending_update);
+    app.manage(workspace);
     let recovery = tauri::async_runtime::block_on(runtime.reconcile_on_startup())?;
     app.manage(Spike {
         platform,
@@ -578,6 +589,20 @@ impl Actor<'_> {
                 return Ok(Value::Null);
             }
             Maintenance(command) => return self.maintenance(command).await,
+            PrepareUpdate {
+                from_version,
+                to_version,
+            } => {
+                self.app.state::<Workspace>().emergency();
+                self.recover().await?;
+                self.shutdown().await?;
+                let marker = self
+                    .app
+                    .state::<Workspace>()
+                    .prepare_update(&from_version, &to_version)
+                    .map_err(failure)?;
+                return Ok(json!(marker));
+            }
             Shutdown => return self.shutdown().await,
         }
         .map_err(failure)?;

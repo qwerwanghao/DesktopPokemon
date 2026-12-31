@@ -7,7 +7,8 @@ import { Explorer } from "./Explorer";
 import { Trust } from "./Trust";
 import { Bundles, Privacy } from "./Privacy";
 import { Today } from "./Today";
-import { Emergency, Tag, Segments } from "./shared";
+import { version } from "../../../package.json";
+import { Confirm, Emergency, Tag, Segments } from "./shared";
 import { useAction, useDashboard } from "./session";
 
 const Lab = lazy(async () => ({ default: (await import("../preview3d/Preview")).Lab }));
@@ -29,6 +30,8 @@ export function Settings({ configure }: { configure: () => void }) {
   const [developer, set] = useState(false);
   const [index, select] = useState(0);
   const [revision, refresh] = useState(0);
+  const [updateInfo, setUpdateInfo] = useState<ipc.UpdateCheckResult | null>(null);
+  const [updateNote, setUpdateNote] = useState("");
   const recovery = director?.recovery;
   const ready = s?.providers.some(
     ({ config, descriptor, has_secret }) =>
@@ -77,6 +80,76 @@ export function Settings({ configure }: { configure: () => void }) {
           <small>
             启动时已恢复或清理 {recovery.restored} 项，已中断 {recovery.interrupted} 项，待核验{" "}
             {recovery.reverify} 项，需人工检查 {recovery.manual_review} 项
+          </small>
+        )}
+      </section>
+      <section>
+        <div className="spread">
+          <h2>启动与更新</h2>
+          <Tag>v{version}</Tag>
+        </div>
+        <label className="spread">
+          <span>开机自启</span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={!!s?.autostart}
+            disabled={disabled || !s || platform !== "win32"}
+            onChange={(e) => {
+              const enabled = e.target.checked;
+              void run(() => ipc.setAutostart(enabled), true);
+            }}
+          />
+        </label>
+        {platform !== "win32" && <small>开机自启仅在 Windows 桌面版可用。</small>}
+        <label className="spread">
+          <span>自动检查更新</span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={!!s?.updates.auto_check}
+            disabled={disabled || !s}
+            onChange={(e) => {
+              const auto_check = e.target.checked;
+              void run(() => ipc.saveUpdates({ auto_check }), true);
+            }}
+          />
+        </label>
+        <div className="actions">
+          <button
+            disabled={disabled}
+            onClick={() =>
+              run(async () => {
+                setUpdateNote("");
+                const result = await ipc.checkForUpdate();
+                setUpdateInfo(result);
+                if (result && !result.available) setUpdateNote("当前已是最新版本。");
+              })
+            }
+          >
+            检查更新
+          </button>
+          {updateInfo?.available && updateInfo.target_version && (
+            <Confirm
+              label={"备份并安装 v" + updateInfo.target_version}
+              title={"更新到 v" + updateInfo.target_version + "？"}
+              disabled={disabled}
+              confirm={() =>
+                run(async () => {
+                  const target = await ipc.installUpdate();
+                  setUpdateNote("已校验签名并启动 v" + target + " 安装程序。");
+                })
+              }
+            >
+              <p>安装前会自动验证签名，并创建数据库与配置快照，失败可回滚。</p>
+              {updateInfo.notes && <pre>{updateInfo.notes}</pre>}
+            </Confirm>
+          )}
+        </div>
+        {updateNote && <small role="status">{updateNote}</small>}
+        {updateInfo?.available && updateInfo.target_version && (
+          <small role="status">
+            发现新版本 v{updateInfo.target_version}（当前 v{updateInfo.current_version}）。
           </small>
         )}
       </section>

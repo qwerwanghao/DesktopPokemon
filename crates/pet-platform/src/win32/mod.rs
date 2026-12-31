@@ -18,7 +18,10 @@ use windows::{
     },
     UI::Notifications::{ToastNotification, ToastNotificationManager},
 };
-use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+use winreg::{
+    enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    RegKey,
+};
 mod credentials;
 pub(crate) mod job;
 mod sensors;
@@ -65,6 +68,71 @@ impl Drop for Apartment {
             unsafe { CoUninitialize() };
         }
     }
+}
+
+pub fn emergency_restore_volume_sync(level: f32, muted: bool) -> Result<(), PlatformError> {
+    validate_volume(level)?;
+    let _com = Apartment::enter()?;
+    let e = endpoint()?;
+    unsafe {
+        let old = e.GetMasterVolumeLevelScalar()?;
+        e.SetMasterVolumeLevelScalar(level, ptr::null())?;
+        if let Err(err) = e.SetMute(muted, ptr::null()) {
+            let _ = e.SetMasterVolumeLevelScalar(old, ptr::null());
+            return Err(err.into());
+        }
+    }
+    Ok(())
+}
+
+pub fn webview2_runtime_version() -> Option<String> {
+    const KEYS: &[(winreg::HKEY, &str)] = &[
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        ),
+    ];
+    for &(hive, path) in KEYS {
+        if let Ok(key) = RegKey::predef(hive).open_subkey(path) {
+            if let Ok(pv) = key.get_value::<String, _>("pv") {
+                let pv = pv.trim();
+                if !pv.is_empty() && pv != "0.0.0.0" {
+                    return Some(pv.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn host_os_version() -> String {
+    if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+    {
+        let display = key
+            .get_value::<String, _>("DisplayVersion")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let build = key
+            .get_value::<String, _>("CurrentBuild")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        match (display, build) {
+            (Some(d), Some(b)) => return format!("windows-{}-build-{}", d.trim(), b.trim()),
+            (None, Some(b)) => return format!("windows-build-{}", b.trim()),
+            (Some(d), None) => return format!("windows-{}", d.trim()),
+            (None, None) => {}
+        }
+    }
+    std::env::consts::OS.to_owned()
 }
 
 fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {

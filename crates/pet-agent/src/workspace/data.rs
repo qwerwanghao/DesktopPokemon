@@ -121,6 +121,13 @@ pub enum Admin {
     SaveVoice {
         voice: VoiceSettings,
     },
+    SaveUpdates {
+        updates: UpdateSettings,
+    },
+    SetAutostart {
+        enabled: bool,
+    },
+    DismissRollback,
 }
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -128,6 +135,7 @@ pub enum Maintenance {
     Restore {
         name: String,
     },
+    RollbackUpdate,
     FactoryWipe {
         confirmation: String,
         delete_pets: bool,
@@ -207,7 +215,7 @@ impl Workspace {
             json!({"markdown":text,"metadata":live.meta,"soul_sha256":live.soul_sha256,"valid":error.is_none(),"error":error}),
         )
     }
-    fn settings(&self, c: &Config) -> Result<Value> {
+    async fn settings(&self, c: &Config) -> Result<Value> {
         let mut providers = vec![];
         for p in c.providers.values() {
             let provider = self.provider(p)?;
@@ -224,11 +232,14 @@ impl Workspace {
             servers.push(json!({"config":s,"has_secret":key.is_some()}));
         }
         let [emergency, spotlight] = *self.hotkeys.lock().unwrap();
+        let autostart = self.platform.get_autostart().await.unwrap_or(false);
+        let warning_detail = self.warning_detail.read().unwrap().clone();
         Ok(
-            json!({"config_version":1,"config_warning":self.warning.load(Ordering::Acquire),"providers":providers,"servers":servers,
+            json!({"config_version":c.config_version,"config_warning":self.warning.load(Ordering::Acquire),"config_warning_detail":warning_detail,"providers":providers,"servers":servers,
             "routes":c.routes,"usage_totals":self.db.usage_totals(None,now())?,"policy":c.policy,"lock_screen_opt_in":crate::lock_screen_opt_in(&self.db,now()),
             "hotkeys":{"emergency":emergency,"spotlight":spotlight},"retention":c.retention,"voice":c.voice,"voice_status":self.voice_status()?,
-            "whisper_has_secret":self.secrets.get_secret("whisper","api_key")?.is_some()}),
+            "whisper_has_secret":self.secrets.get_secret("whisper","api_key")?.is_some(),
+            "updates":c.updates,"autostart":autostart,"pending_update":self.pending_update()}),
         )
     }
     fn skills(&self) -> Result<Value> {
@@ -245,7 +256,7 @@ impl Workspace {
         let c = self.current();
         let at = now();
         match command {
-            Settings => return self.settings(&c),
+            Settings => return self.settings(&c).await,
             SaveProvider { provider: p } => {
                 if let Some(old) = c.providers.get(&p.id) {
                     if old.endpoint != p.endpoint || old.protocol != p.protocol {
@@ -473,9 +484,9 @@ impl Workspace {
                 // Positive allowlist only. No free-form configuration, logs, paths or IDs.
                 let text = serde_json::to_string_pretty(
                     &json!({"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,
-                    "config_version":1,"providers":c.providers.len(),"servers":c.servers.len(),"usage_totals":self.db.usage_totals(None,at)?}),
+                    "config_version":c.config_version,"providers":c.providers.len(),"servers":c.servers.len(),"usage_totals":self.db.usage_totals(None,at)?}),
                 )?;
-                validate_export_bundle_clean(&text)?;
+                validate_diagnostic_bundle_clean(&text)?;
                 return Ok(json!(text));
             }
             SaveVoice { voice } => {
@@ -488,6 +499,18 @@ impl Workspace {
                     return Err("更改端点前请删除旧密钥".into());
                 }
                 self.change(|c| c.voice = voice)?;
+            }
+            SaveUpdates { updates } => self.change(|c| c.updates = updates)?,
+            SetAutostart { enabled } => {
+                self.platform.set_autostart(enabled).await?;
+                return Ok(
+                    json!({"autostart": self.platform.get_autostart().await.unwrap_or(false)}),
+                );
+            }
+            DismissRollback => {
+                crate::release::confirm_startup_healthy(&self.root, true)?;
+                self.set_pending_update(None);
+                return Ok(json!({"cleared": true}));
             }
         }
         Ok(Value::Null)
@@ -530,6 +553,12 @@ impl Workspace {
                 }
                 None
             }
+            Maintenance::RollbackUpdate => {
+                if crate::release::read_pending_marker(&self.root)?.is_none() {
+                    return Err("没有可回滚的待确认更新".into());
+                }
+                None
+            }
         };
         self.emergency();
         let mut runtime = self.runtime.lock().await;
@@ -540,13 +569,22 @@ impl Workspace {
         if !self.db.pending_snapshots()?.is_empty() {
             return Err("请先恢复桌面干预".into());
         }
-        if let Maintenance::Restore { name } = cmd {
-            pet_memory::restore_database(
-                self.root.join("backups").join(name),
-                self.root.join("data/memory.db"),
-            )?;
-            self.stopped.store(true, Ordering::Release);
-            return Ok(());
+        match cmd {
+            Maintenance::Restore { name } => {
+                pet_memory::restore_database(
+                    self.root.join("backups").join(name),
+                    self.root.join("data/memory.db"),
+                )?;
+                self.stopped.store(true, Ordering::Release);
+                return Ok(());
+            }
+            Maintenance::RollbackUpdate => {
+                crate::release::rollback_pending_update(&self.root, &self.db)?;
+                self.set_pending_update(None);
+                self.stopped.store(true, Ordering::Release);
+                return Ok(());
+            }
+            Maintenance::FactoryWipe { .. } => {}
         }
         self.stopped.store(true, Ordering::Release);
         self.db.close_for_wipe()?;

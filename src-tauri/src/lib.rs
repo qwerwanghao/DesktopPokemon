@@ -2,6 +2,7 @@ mod workspace_host;
 use workspace_host::*;
 mod director_host;
 mod tray;
+mod updater_host;
 use director_host::*;
 use pet_core::{AppConfig, AppInfo};
 use std::sync::{
@@ -9,6 +10,7 @@ use std::sync::{
     Arc,
 };
 use tauri::{AppHandle, Emitter};
+use updater_host::*;
 
 use pet_platform::{
     target_monitor, DpapiSmokeResult, MonitorRect, PlatformAdapter, PlatformError, PresenceSignals,
@@ -510,7 +512,40 @@ async fn watch_displays(app: tauri::AppHandle) {
     }
 }
 
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let root = pet_platform::app_data_dir();
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            let summary = info
+                .payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("panic");
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+            let bt = std::backtrace::Backtrace::capture().to_string();
+            let _ = pet_agent::release::record_crash_log(
+                &root,
+                now_ms,
+                summary,
+                location.as_deref(),
+                Some(&bt),
+            );
+            pet_agent::release::emergency_volume_restore_from_db(&root.join("data/memory.db"));
+        }));
+        previous(info);
+    }));
+}
+
 pub fn run() {
+    install_panic_hook();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -518,6 +553,7 @@ pub fn run() {
         .expect("tokio");
     tauri::async_runtime::set(runtime.handle().clone());
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             director_host::start(app.handle())?;
             tray::install(app)?;
@@ -529,6 +565,10 @@ pub fn run() {
             app_info,
             workspace_admin,
             workspace_maintenance,
+            export_diagnostic_zip,
+            confirm_startup_healthy,
+            check_for_update,
+            install_update,
             submit_prompt,
             resolve_approval,
             cancel_run,

@@ -40,8 +40,9 @@ const limits = {
   rph: 100,
 };
 export const settings: WorkspaceSettings = {
-  config_version: 1,
+  config_version: 2,
   config_warning: false,
+  config_warning_detail: null,
   usage_totals: usage,
   providers: [
     {
@@ -121,4 +122,7 @@ export const settings: WorkspaceSettings = {
     local_whisper_cpp: "Disabled",
   },
   whisper_has_secret: false,
+  updates: { auto_check: true },
+  autostart: false,
+  pending_update: null,
 };

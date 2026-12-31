@@ -18,6 +18,7 @@ mod director;
 pub mod packs;
 mod planning;
 mod recovery;
+pub mod release;
 mod runtime;
 mod skills;
 mod tools;

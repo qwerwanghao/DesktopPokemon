@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
@@ -89,7 +90,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            config_version: 1,
+            config_version: CURRENT_CONFIG_VERSION,
             allow_paid_fallback: false,
             lock_screen_opt_in: false,
             intervention_mode: InterventionMode::Standard,

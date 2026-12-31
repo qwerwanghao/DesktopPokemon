@@ -31,3 +31,40 @@ pub fn create_platform_adapter() -> Box<dyn PlatformAdapter> {
 
 #[cfg(windows)]
 pub mod speech;
+
+/// Synchronously restore master volume without requiring a Tokio runtime (safe in panic hooks).
+pub fn emergency_restore_volume_sync(level: f32, muted: bool) -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        win32::emergency_restore_volume_sync(level, muted)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (level, muted);
+        Err(PlatformError::Unsupported("sync volume restore"))
+    }
+}
+
+/// Installed Microsoft Edge WebView2 Runtime version, if detectable.
+pub fn webview2_runtime_version() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win32::webview2_runtime_version()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// OS version identifier for redacted diagnostics (never includes hostname or username).
+pub fn host_os_version() -> String {
+    #[cfg(windows)]
+    {
+        win32::host_os_version()
+    }
+    #[cfg(not(windows))]
+    {
+        format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+    }
+}

@@ -14,10 +14,16 @@ use uuid::Uuid;
 
 use crate::{sha256, DefaultSecretRedactor, MemoryError, Result, TextRedactor};
 
-const MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_init.sql",
-    include_str!("../../../migrations/0001_init.sql"),
-)];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MigrationStep {
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+pub(crate) const MIGRATIONS: &[MigrationStep] = &[MigrationStep {
+    name: "0001_init.sql",
+    sql: include_str!("../../../migrations/0001_init.sql"),
+}];
 
 pub struct MemoryDb {
     pub(crate) path: PathBuf,
@@ -62,17 +68,25 @@ impl MemoryDb {
     }
 
     pub fn with_redactor(path: impl AsRef<Path>, redactor: Arc<dyn TextRedactor>) -> Result<Self> {
+        Self::open_with_migrations(path, redactor, MIGRATIONS)
+    }
+
+    pub fn open_with_migrations(
+        path: impl AsRef<Path>,
+        redactor: Arc<dyn TextRedactor>,
+        migrations: &[MigrationStep],
+    ) -> Result<Self> {
         let path = std::path::absolute(path)?;
         fs::create_dir_all(parent(&path))?;
         let mut writer = Connection::open(&path)?;
         let nonempty = writer.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? > 0;
-        let applied = history(&writer)?;
+        let applied = history(&writer, migrations)?;
         writer.execute_batch(
             "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
             PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
         )?;
-        if applied < MIGRATIONS.len() {
+        if applied < migrations.len() {
             if nonempty {
                 let name = format!("pre-migrate-v{}", applied + 1);
                 let mut dest = backups(&path).join(format!("{name}.db"));
@@ -82,18 +96,18 @@ impl MemoryDb {
                 backup(&writer, &dest)?;
             }
             let tx = write_tx(&mut writer)?;
-            for (i, (name, sql)) in MIGRATIONS.iter().enumerate().skip(applied) {
-                tx.execute_batch(sql)?;
+            for (i, step) in migrations.iter().enumerate().skip(applied) {
+                tx.execute_batch(step.sql)?;
                 tx.execute(
                     "INSERT INTO schema_migrations(version,name,checksum_sha256,applied_at_ms)
                     VALUES(?1,?2,?3,CAST(unixepoch('subsec')*1000 AS INTEGER))",
-                    params![i as i64 + 1, name, checksum(sql)],
+                    params![i as i64 + 1, step.name, checksum(step.sql)],
                 )?;
             }
-            verified_schema(&tx)?;
+            verified_schema(&tx, migrations)?;
             tx.commit()?;
         } else {
-            verified_schema(&writer)?;
+            verified_schema(&writer, migrations)?;
         }
         crate::memory::register_decay(&writer)?;
         let reader = Mutex::new(readonly(&path)?);
@@ -181,29 +195,44 @@ fn schema(c: &Connection) -> Result<BTreeMap<String, String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn build_expected_schema(migrations: &[MigrationStep]) -> Result<BTreeMap<String, String>> {
+    let reference = Connection::open_in_memory()?;
+    for step in migrations {
+        reference.execute_batch(step.sql)?;
+    }
+    schema(&reference)
+}
+
 // A valid migration ledger alone doesn't prove that the isolation views,
 // triggers or FTS external content definitions are still intact.
-pub(crate) fn verified_schema(c: &Connection) -> Result<BTreeMap<String, String>> {
-    static EXPECTED: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-    if EXPECTED.get().is_none() {
-        let reference = Connection::open_in_memory()?;
-        for (_, sql) in MIGRATIONS {
-            reference.execute_batch(sql)?;
-        }
-        let _ = EXPECTED.set(schema(&reference)?);
-    }
+pub(crate) fn verified_schema(
+    c: &Connection,
+    migrations: &[MigrationStep],
+) -> Result<BTreeMap<String, String>> {
     let found = schema(c)?;
-    if EXPECTED.get().is_none_or(|required| {
+    let mismatch = if std::ptr::eq(migrations, MIGRATIONS) {
+        static EXPECTED: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+        if EXPECTED.get().is_none() {
+            let _ = EXPECTED.set(build_expected_schema(MIGRATIONS)?);
+        }
+        EXPECTED.get().is_none_or(|required| {
+            required
+                .iter()
+                .any(|(name, sql)| found.get(name) != Some(sql))
+        })
+    } else {
+        let required = build_expected_schema(migrations)?;
         required
             .iter()
             .any(|(name, sql)| found.get(name) != Some(sql))
-    }) {
-        return Err(MemoryError::MigrationMismatch(MIGRATIONS.len() as i64));
+    };
+    if mismatch {
+        return Err(MemoryError::MigrationMismatch(migrations.len() as i64));
     }
     Ok(found)
 }
 
-fn history(c: &Connection) -> Result<usize> {
+fn history(c: &Connection, migrations: &[MigrationStep]) -> Result<usize> {
     if !c.table_exists(None, "schema_migrations")? {
         return Ok(0);
     }
@@ -213,12 +242,12 @@ fn history(c: &Connection) -> Result<usize> {
     let mut applied = 0;
     while let Some(r) = rows.next()? {
         let version: i64 = r.get(0)?;
-        if version > MIGRATIONS.len() as i64 {
+        if version > migrations.len() as i64 {
             return Err(MemoryError::SchemaTooNew(version));
         }
         if version != applied as i64 + 1
-            || r.get::<_, String>(1)? != MIGRATIONS[applied].0
-            || r.get::<_, String>(2)? != checksum(MIGRATIONS[applied].1)
+            || r.get::<_, String>(1)? != migrations[applied].name
+            || r.get::<_, String>(2)? != checksum(migrations[applied].sql)
         {
             return Err(MemoryError::MigrationMismatch(version));
         }
@@ -269,9 +298,42 @@ fn backup(c: &Connection, dest: &Path) -> Result<()> {
 
 /// Run during maintenance with application writers stopped. SQLite's backup
 /// transaction replaces the target atomically, including any WAL state.
+/// Best-effort read-only lookup for crash-time volume restoration (safe without writer locks).
+pub fn latest_pending_volume_snapshot(
+    path: &Path,
+    now_ms: i64,
+    max_age_ms: i64,
+) -> Option<serde_json::Value> {
+    if !path.is_file() {
+        return None;
+    }
+    let conn = readonly(path).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
+    let cutoff = now_ms.saturating_sub(max_age_ms.max(0));
+    let raw: String = conn
+        .query_row(
+            "SELECT before_state_json FROM intervention_snapshots \
+             WHERE restored = 0 AND action_type = 'volume_adjust' \
+             AND created_at_ms >= ?1 AND created_at_ms <= ?2 \
+             ORDER BY created_at_ms DESC LIMIT 1",
+            params![cutoff, now_ms],
+            |r| r.get(0),
+        )
+        .ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 pub fn restore_database(
     backup_path: impl AsRef<Path>,
     target_path: impl AsRef<Path>,
+) -> Result<()> {
+    restore_database_with_migrations(backup_path, target_path, MIGRATIONS)
+}
+
+pub fn restore_database_with_migrations(
+    backup_path: impl AsRef<Path>,
+    target_path: impl AsRef<Path>,
+    migrations: &[MigrationStep],
 ) -> Result<()> {
     let src = backup_path.as_ref();
     let target = target_path.as_ref();
@@ -288,11 +350,11 @@ pub fn restore_database(
     let source = readonly(&staged)?;
     let tx = source.unchecked_transaction()?;
     if tx.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
-        || history(&tx)? != MIGRATIONS.len()
+        || history(&tx, migrations)? != migrations.len()
     {
         return Err(MemoryError::InvalidBackup);
     }
-    verified_schema(&tx)?;
+    verified_schema(&tx, migrations)?;
     let mut dest = Connection::open(target)?;
     if dest.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? > 0 {
         backup(
@@ -304,7 +366,7 @@ pub fn restore_database(
         return Err(MemoryError::InvalidState);
     }
     drop(dest);
-    MemoryDb::open(target)?;
+    MemoryDb::open_with_migrations(target, Arc::new(DefaultSecretRedactor), migrations)?;
     Ok(())
 }
 

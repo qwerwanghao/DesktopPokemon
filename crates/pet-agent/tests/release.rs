@@ -1,0 +1,368 @@
+//! [V1-Must] M9 release tests: config migration, Ed25519 updater verification, rollback, and redacted diagnostic ZIP.
+#![cfg(target_os = "linux")]
+use base64::Engine;
+use pet_agent::{
+    release::{
+        append_redacted_log, confirm_startup_healthy, record_crash_log, record_startup_attempt,
+        validate_update_endpoints, verify_update_signature, ReleaseError,
+    },
+    workspace::{Admin, Maintenance, Workspace},
+    AgentRuntime,
+};
+use pet_core::CURRENT_CONFIG_VERSION;
+use pet_memory::{Category, MemoryDb, MemoryInput, Source};
+use pet_security::{validate_diagnostic_bundle_clean, validate_diagnostic_text_clean, SecretStore};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{Cursor, Read},
+    process::Command,
+    sync::Arc,
+};
+use zip::ZipArchive;
+
+fn open_workspace(root: &tempfile::TempDir) -> (Workspace, Arc<MemoryDb>) {
+    let db = Arc::new(MemoryDb::open(root.path().join("data/memory.db")).unwrap());
+    let base = AgentRuntime::new(
+        db.clone(),
+        Arc::new(pet_platform::mock::MockPlatformAdapter::default()),
+    );
+    let secrets = Arc::new(SecretStore::new(Arc::new(
+        pet_platform::InMemorySecretBackend::default(),
+    )));
+    let ws = Workspace::new(
+        root.path().into(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets-builtin/skills"),
+        &base,
+        secrets,
+    )
+    .unwrap();
+    (ws, db)
+}
+
+#[tokio::test]
+async fn config_v1_migrates_to_v2_with_backup_and_preserves_settings() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("config")).unwrap();
+    let v1 = json!({
+        "config_version": 1,
+        "providers": {},
+        "routes": { "fast": null, "strong": null, "fallback": null, "allow_paid_fallback": false, "limits": {} },
+        "policy": {
+            "mode": "gentle",
+            "max_rung": "R1",
+            "volume_dim_percent": 35,
+            "grace_seconds": 120,
+            "allow_media_pause": false,
+            "allow_minimize": false,
+            "allow_overlay": true,
+            "allow_lock_screen": false
+        },
+        "servers": {},
+        "retention": [30, 90, 180],
+        "voice": {
+            "base_url": "",
+            "model": "whisper-1",
+            "language": "zh",
+            "remote_audio_upload_disclosed": false,
+            "usd_per_minute": 0.0,
+            "tts_enabled": false,
+            "voice": "default",
+            "rate": 1.0,
+            "pitch": 0.0,
+            "volume": 0.7
+        }
+    });
+    fs::write(
+        root.path().join("config/app.json"),
+        serde_json::to_vec_pretty(&v1).unwrap(),
+    )
+    .unwrap();
+
+    let (ws, _) = open_workspace(&root);
+    let settings = ws.admin(Admin::Settings).await.unwrap();
+    assert_eq!(settings["config_version"], CURRENT_CONFIG_VERSION);
+    assert_eq!(settings["config_warning"], false);
+    assert_eq!(settings["policy"]["mode"], "gentle");
+    assert_eq!(settings["policy"]["volume_dim_percent"], 35);
+    assert_eq!(settings["updates"]["auto_check"], true);
+    assert_eq!(settings["retention"], json!([30, 90, 180]));
+
+    let v1_bak = fs::read_to_string(root.path().join("config/app.json.v1.bak")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&v1_bak).unwrap()["config_version"],
+        1
+    );
+    let migrated = fs::read_to_string(root.path().join("config/app.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&migrated).unwrap()["config_version"],
+        CURRENT_CONFIG_VERSION
+    );
+}
+
+#[tokio::test]
+async fn corrupted_and_future_configs_fail_safe_without_silent_loss() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("config")).unwrap();
+    let corrupt_text = r#"{"config_version":2,"unknown_field":true}"#;
+    fs::write(root.path().join("config/app.json"), corrupt_text).unwrap();
+    let (ws, _) = open_workspace(&root);
+    let settings = ws.admin(Admin::Settings).await.unwrap();
+    assert_eq!(settings["config_warning"], true);
+    assert!(settings["config_warning_detail"].as_str().is_some());
+    assert_eq!(
+        fs::read_to_string(root.path().join("config/app.json")).unwrap(),
+        corrupt_text
+    );
+
+    let future_root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(future_root.path().join("config")).unwrap();
+    let future_text = serde_json::to_string_pretty(&json!({"config_version": 99})).unwrap();
+    fs::write(future_root.path().join("config/app.json"), &future_text).unwrap();
+    let (future_ws, _) = open_workspace(&future_root);
+    let settings = future_ws.admin(Admin::Settings).await.unwrap();
+    assert_eq!(settings["config_warning"], true);
+    assert!(future_ws
+        .admin(Admin::SaveUpdates {
+            updates: pet_agent::workspace::UpdateSettings { auto_check: false },
+        })
+        .await
+        .is_err());
+    assert_eq!(
+        fs::read_to_string(future_root.path().join("config/app.json")).unwrap(),
+        future_text
+    );
+}
+
+#[test]
+fn ed25519_update_verification_enforces_signature_version_and_https() {
+    assert!(validate_update_endpoints(&["https://example.org/latest.json"]).is_ok());
+    assert!(matches!(
+        validate_update_endpoints(&["http://example.org/latest.json"]),
+        Err(ReleaseError::InsecureEndpoint(_))
+    ));
+    assert!(matches!(
+        validate_update_endpoints(&[]),
+        Err(ReleaseError::InsecureEndpoint(_))
+    ));
+
+    let temp = tempfile::tempdir().unwrap();
+    let key_path = temp.path().join("test.key");
+    let pub_path = temp.path().join("test.key.pub");
+    let artifact_path = temp.path().join("installer.exe");
+    let sig_path = temp.path().join("installer.exe.sig");
+    let artifact = b"DesktopPokemonPet-fake-installer-payload-v0.2.0";
+    fs::write(&artifact_path, artifact).unwrap();
+
+    let tauri_bin =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/.bin/tauri");
+    let gen = Command::new(&tauri_bin)
+        .args(["signer", "generate", "--ci", "-w"])
+        .arg(&key_path)
+        .output()
+        .expect("run tauri signer generate");
+    assert!(
+        gen.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
+
+    let key_text = fs::read_to_string(&key_path).unwrap();
+    let pub_b64 = fs::read_to_string(&pub_path).unwrap();
+    let sign = Command::new(&tauri_bin)
+        .env("TAURI_SIGNING_PRIVATE_KEY", key_text.trim())
+        .args(["signer", "sign", "-f"])
+        .arg(&key_path)
+        .arg("--app-version")
+        .arg("0.2.0")
+        .arg(&artifact_path)
+        .output();
+    // Fall back to invoking signer with stdin/env when CLI rejects combining -f and env.
+    let sign = match sign {
+        Ok(out) if out.status.success() => out,
+        _ => Command::new(&tauri_bin)
+            .env("TAURI_SIGNING_PRIVATE_KEY", key_text.trim())
+            .args(["signer", "sign"])
+            .arg(&artifact_path)
+            .output()
+            .expect("run tauri signer sign"),
+    };
+    assert!(
+        sign.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+    let sig_b64 = fs::read_to_string(&sig_path).unwrap();
+    let sig_decoded = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(sig_b64.trim())
+            .unwrap(),
+    )
+    .unwrap();
+    let has_version = sig_decoded.contains("version:");
+
+    assert!(verify_update_signature(artifact, &sig_b64, &pub_b64, "0.2.0", has_version).is_ok());
+    assert!(matches!(
+        verify_update_signature(artifact, "", &pub_b64, "0.2.0", has_version),
+        Err(ReleaseError::UnsignedUpdate)
+    ));
+    let mut tampered = artifact.to_vec();
+    tampered[0] ^= 0x55;
+    assert!(matches!(
+        verify_update_signature(&tampered, &sig_b64, &pub_b64, "0.2.0", has_version),
+        Err(ReleaseError::InvalidSignature(_))
+    ));
+    if has_version {
+        assert!(matches!(
+            verify_update_signature(artifact, &sig_b64, &pub_b64, "9.9.9", true),
+            Err(ReleaseError::VersionMismatch { .. })
+        ));
+    }
+
+    // Wrong public key must fail verification.
+    let other_key = temp.path().join("other.key");
+    let other_pub = temp.path().join("other.key.pub");
+    let gen2 = Command::new(&tauri_bin)
+        .args(["signer", "generate", "--ci", "-w"])
+        .arg(&other_key)
+        .output()
+        .unwrap();
+    assert!(gen2.status.success());
+    let wrong_pub_b64 = fs::read_to_string(&other_pub).unwrap();
+    assert!(matches!(
+        verify_update_signature(artifact, &sig_b64, &wrong_pub_b64, "0.2.0", false),
+        Err(ReleaseError::InvalidSignature(_))
+    ));
+}
+
+#[tokio::test]
+async fn update_backup_two_failure_rollback_and_healthy_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let (ws, db) = open_workspace(&root);
+    let mem_id = db
+        .remember(
+            MemoryInput::new(Category::Fact, "更新前记忆"),
+            Source::UserExplicit,
+            None,
+            100,
+        )
+        .unwrap();
+    ws.prepare_update("0.1.0", "0.2.0").unwrap();
+
+    // Mutate both DB and config as if the new version ran partially.
+    db.purge_memory(&mem_id).unwrap();
+    ws.admin(Admin::SaveUpdates {
+        updates: pet_agent::workspace::UpdateSettings { auto_check: false },
+    })
+    .await
+    .unwrap();
+
+    let first = record_startup_attempt(root.path()).unwrap().unwrap();
+    assert_eq!(first.failed_starts, 1);
+    assert!(!first.rollback_recommended);
+
+    let second = record_startup_attempt(root.path()).unwrap().unwrap();
+    assert_eq!(second.failed_starts, 2);
+    assert!(second.rollback_recommended);
+    // Healthy confirmation must NOT silently dismiss once rollback is recommended.
+    assert!(!confirm_startup_healthy(root.path(), false).unwrap());
+
+    ws.set_pending_update(Some(second));
+    ws.maintain(Maintenance::RollbackUpdate).await.unwrap();
+
+    let (ws_after, db_after) = open_workspace(&root);
+    assert_eq!(db_after.memory(&mem_id).unwrap().data.content, "更新前记忆");
+    let settings = ws_after.admin(Admin::Settings).await.unwrap();
+    assert_eq!(settings["updates"]["auto_check"], true);
+    assert!(settings["pending_update"].is_null());
+
+    // Healthy first start clears pending update marker cleanly.
+    ws_after.prepare_update("0.1.0", "0.1.1").unwrap();
+    let one = record_startup_attempt(root.path()).unwrap().unwrap();
+    assert_eq!(one.failed_starts, 1);
+    assert!(confirm_startup_healthy(root.path(), false).unwrap());
+    assert!(record_startup_attempt(root.path()).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn diagnostic_zip_redacts_secrets_contacts_and_user_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let (ws, db) = open_workspace(&root);
+    db.remember(
+        MemoryInput::new(Category::Fact, "绝密私人记忆内容不应导出"),
+        Source::UserExplicit,
+        None,
+        10,
+    )
+    .unwrap();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    append_redacted_log(
+        root.path(),
+        now_ms,
+        "INFO",
+        r"connected user=alice@example.com phone=13812345678 win=C:\Users\wanghao\secret unix=/home/wanghao/secret key=sk-secret123",
+    )
+    .unwrap();
+    record_crash_log(
+        root.path(),
+        now_ms,
+        r"panic sk-secret123 at C:\Users\wanghao\src\main.rs",
+        Some("/home/wanghao/project/main.rs"),
+        Some("mail alice@example.com tel 13812345678"),
+    )
+    .unwrap();
+    // Simulate a raw unredacted file already sitting on disk in logs/.
+    fs::write(
+        root.path().join("logs/app-2099-01-01.log"),
+        r"raw sk-secret123 alice@example.com 13812345678 C:\Users\wanghao\x /home/wanghao/y",
+    )
+    .unwrap();
+
+    let (filename, bytes) = ws
+        .export_diagnostic_zip(Some(json!({"fps": 30.0, "draw_calls": 4})), Some("159.0"))
+        .unwrap();
+    assert!(filename.ends_with(".zip"));
+    assert!(root.path().join("diagnostics").join(&filename).is_file());
+
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut seen_summary = false;
+    let mut seen_log = false;
+    let mut seen_crash = false;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut text = String::new();
+        entry.read_to_string(&mut text).unwrap();
+        if name == "summary.json" {
+            validate_diagnostic_bundle_clean(&text)
+                .unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+        } else {
+            validate_diagnostic_text_clean(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+        }
+        for forbidden in [
+            "绝密私人记忆内容不应导出",
+            "sk-secret123",
+            "alice@example.com",
+            "13812345678",
+            "wanghao",
+            r"Users\",
+            "/home/",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{forbidden} leaked in {name}: {text}"
+            );
+        }
+        if name == "summary.json" {
+            seen_summary = true;
+        } else if name.starts_with("logs/") {
+            seen_log = true;
+        } else if name.starts_with("crashes/") {
+            seen_crash = true;
+        }
+    }
+    assert!(seen_summary && seen_log && seen_crash);
+}

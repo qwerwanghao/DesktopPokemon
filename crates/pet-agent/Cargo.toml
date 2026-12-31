@@ -29,6 +29,9 @@ jsonschema = { version = "0.68", default-features = false }
 uuid = { version = "1", features = ["v7"] }
 fastrand = "2"
 regex = "1"
+base64 = "0.23"
+minisign-verify = "0.3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tempfile = "3"
