@@ -63,19 +63,25 @@ pub struct GlobalHotkeyHandle {
 }
 
 impl GlobalHotkeyHandle {
+    pub fn register(callback: impl Fn() + Send + 'static) -> Result<Self, PlatformError> {
+        Self::bind(false, callback)
+    }
+    pub fn spotlight(callback: impl Fn() + Send + 'static) -> Result<Self, PlatformError> {
+        Self::bind(true, callback)
+    }
     #[cfg(not(windows))]
-    pub fn register(_: impl Fn() + Send + 'static) -> Result<Self, PlatformError> {
+    fn bind(_: bool, _: impl Fn() + Send + 'static) -> Result<Self, PlatformError> {
         Err(PlatformError::Unsupported("global hotkey"))
     }
 
     #[cfg(windows)]
-    pub fn register(callback: impl Fn() + Send + 'static) -> Result<Self, PlatformError> {
+    fn bind(spotlight: bool, callback: impl Fn() + Send + 'static) -> Result<Self, PlatformError> {
         use windows::Win32::{
             System::Threading::GetCurrentThreadId,
             UI::{
                 Input::KeyboardAndMouse::{
                     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-                    MOD_SHIFT, VK_ESCAPE,
+                    MOD_SHIFT, VK_ESCAPE, VK_SPACE,
                 },
                 WindowsAndMessaging::{GetMessageW, PeekMessageW, MSG, PM_NOREMOVE, WM_HOTKEY},
             },
@@ -83,7 +89,14 @@ impl GlobalHotkeyHandle {
         const ID: i32 = 1;
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
-            .name("emergency-key".into())
+            .name(
+                if spotlight {
+                    "spotlight-key"
+                } else {
+                    "emergency-key"
+                }
+                .into(),
+            )
             .spawn(move || unsafe {
                 // Create the queue before publishing the thread id, even on immediate Drop.
                 let mut msg = MSG::default();
@@ -91,8 +104,12 @@ impl GlobalHotkeyHandle {
                 if let Err(err) = RegisterHotKey(
                     None,
                     ID,
-                    MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
-                    u32::from(VK_ESCAPE.0),
+                    if spotlight {
+                        MOD_ALT | MOD_NOREPEAT
+                    } else {
+                        MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT
+                    },
+                    u32::from(if spotlight { VK_SPACE } else { VK_ESCAPE }.0),
                 ) {
                     let _ = tx.send(Err(PlatformError::OsFailure(err.to_string())));
                     return;
@@ -164,6 +181,10 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn no_emulated_global_hotkey() {
+        assert_eq!(
+            GlobalHotkeyHandle::spotlight(|| panic!()).unwrap_err(),
+            PlatformError::Unsupported("global hotkey")
+        );
         assert_eq!(
             GlobalHotkeyHandle::register(|| panic!()).unwrap_err(),
             PlatformError::Unsupported("global hotkey")

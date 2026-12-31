@@ -15,7 +15,8 @@ pub enum PermissionSource {
     Mcp,
     Scheduler,
 }
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SkillTrustLevel {
     #[default]
     Untrusted,
@@ -114,7 +115,7 @@ impl PermissionGrantStore for InMemoryGrantStore {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Rung {
     #[default]
     R0,
@@ -123,7 +124,7 @@ pub enum Rung {
     R3,
     R4,
 }
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CustomPolicy {
     pub max_rung: Rung,
     pub allow_minimize: bool,
@@ -170,7 +171,7 @@ impl PermissionRequest<'_> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ApprovalPrompt {
     pub source: PermissionSource,
     pub principal: String,
@@ -241,16 +242,23 @@ pub fn downgrade_on_failure(original_rung: Rung, reason: Reason) -> PermissionDe
 }
 
 pub struct PermissionGateway<'a> {
-    store: &'a dyn PermissionGrantStore,
+    store: Box<dyn Fn(i64) -> Result<Vec<PermissionGrantRecord>, StoreError> + Send + Sync + 'a>,
 }
 impl<'a> PermissionGateway<'a> {
     pub fn new(store: &'a dyn PermissionGrantStore) -> Self {
-        Self { store }
+        Self {
+            store: Box::new(move |ts| store.active_grants(ts)),
+        }
+    }
+    pub fn owned(store: std::sync::Arc<dyn PermissionGrantStore>) -> Self {
+        Self {
+            store: Box::new(move |ts| store.active_grants(ts)),
+        }
     }
 
     pub fn has_paid_opt_in(&self, provider: &str, now_ms: i64) -> Result<bool, StoreError> {
         let mut allowed = false;
-        for g in self.store.active_grants(now_ms)? {
+        for g in (self.store)(now_ms)? {
             if g.active(now_ms)
                 && g.scope_type == GrantScope::PaidFallbackOptIn
                 && g.scope_pattern == provider
@@ -308,7 +316,7 @@ impl<'a> PermissionGateway<'a> {
                 reason: Reason::InvalidRequest,
             };
         }
-        let Ok(grants) = self.store.active_grants(req.now_ms) else {
+        let Ok(grants) = (self.store)(req.now_ms) else {
             return Denied {
                 reason: Reason::StoreUnavailable,
             };

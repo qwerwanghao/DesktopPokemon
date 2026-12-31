@@ -96,8 +96,21 @@ pub fn set_lock_screen_opt_in(db: &MemoryDb, enabled: bool, now_ms: i64) -> Resu
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReminderEdit {
-    Create { rule_type: RuleType, minutes: u32 },
-    Toggle { id: String, enabled: bool },
+    Create {
+        rule_type: RuleType,
+        minutes: u32,
+    },
+    Custom {
+        id: Option<String>,
+        title: String,
+        minutes: u32,
+        condition: bool,
+        repeat: bool,
+    },
+    Toggle {
+        id: String,
+        enabled: bool,
+    },
 }
 
 pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result<()> {
@@ -126,6 +139,46 @@ pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result
                 next_due_ms: None,
                 created_by: "user".into(),
                 created_at_ms: now,
+                updated_at_ms: now,
+            }
+        }
+        ReminderEdit::Custom {
+            id,
+            title,
+            minutes,
+            condition,
+            repeat,
+        } => {
+            if title.trim().is_empty() || title.len() > 256 || !(1..=10080).contains(&minutes) {
+                return Err(MemoryError::Invalid("custom reminder"));
+            }
+            let previous = id.as_deref().map(|v| db.rule(v)).transpose()?;
+            if previous.as_ref().is_some_and(|r| {
+                !matches!(
+                    r.rule_type,
+                    RuleType::CustomSchedule | RuleType::CustomCondition
+                )
+            }) {
+                return Err(MemoryError::Invalid("custom rule"));
+            }
+            Rule {
+                id: id.unwrap_or_else(crate::uid),
+                rule_type: if condition {
+                    RuleType::CustomCondition
+                } else {
+                    RuleType::CustomSchedule
+                },
+                title,
+                description: None,
+                schedule_json: json!({"minutes":minutes,"repeat":repeat,"condition":condition.then_some("active_minutes")}),
+                verification_json: json!({}),
+                intervention_mode: None,
+                max_escalation_rung: 4,
+                enabled: previous.as_ref().is_none_or(|r| r.enabled),
+                last_triggered_ms: None,
+                next_due_ms: None,
+                created_by: "user".into(),
+                created_at_ms: previous.map_or(now, |r| r.created_at_ms),
                 updated_at_ms: now,
             }
         }

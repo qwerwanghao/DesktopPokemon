@@ -207,9 +207,15 @@ pub struct Package {
     pub references: BTreeMap<String, String>,
 }
 
+/// Validate before seeding, using the same link and reparse-point rules as discovery.
+pub fn checked_skill_directory(path: &Path) -> Result<PathBuf> {
+    checked(path, true)
+}
+
 pub struct SkillRegistry {
     store: Arc<dyn SkillRegistryStore>,
     builtin: PathBuf,
+    embedded: Option<&'static [(&'static str, &'static str)]>,
     user: PathBuf,
     // Serialize review, digest updates and trust resets for this registry.
     lock: Mutex<()>,
@@ -223,9 +229,18 @@ impl SkillRegistry {
         Self {
             store,
             builtin: builtin.into(),
+            embedded: None,
             user: user.into(),
             lock: Mutex::new(()),
         }
+    }
+    /// Never implicitly trust additional files in the writable extraction directory.
+    pub fn with_embedded_builtins(
+        mut self,
+        files: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        self.embedded = Some(files);
+        self
     }
     fn root(&self, s: SkillSource) -> &Path {
         match s {
@@ -289,6 +304,13 @@ impl SkillRegistry {
         }
         tree(&path)?;
         let text = read(&path, MAIN)?;
+        if source == SkillSource::Builtin
+            && self
+                .embedded
+                .is_some_and(|files| !files.contains(&(id, text.as_str())))
+        {
+            return Err(Error::Tampered);
+        }
         let (m, _) = parse(&text)?;
         if m.id != id {
             return Err(Error::Invalid);
@@ -323,6 +345,14 @@ impl SkillRegistry {
             if matches!(fs::symlink_metadata(root),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
             {
                 continue;
+            }
+            if source == SkillSource::Builtin {
+                if let Some(files) = self.embedded {
+                    for &(id, _) in files {
+                        self.register(id, source)?;
+                    }
+                    continue;
+                }
             }
             for e in fs::read_dir(checked(root, true)?)? {
                 self.register(e?.file_name().to_str().ok_or(Error::Unsafe)?, source)?;

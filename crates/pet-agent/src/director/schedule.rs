@@ -1,11 +1,14 @@
 use super::*;
 use pet_memory::{Origin, RuleType::*};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DirectorPolicy {
     pub mode: InterventionMode,
     pub custom: CustomPolicy,
     pub custom_grace_ms: i64,
+    pub volume_dim_percent: u8,
+    pub allow_media_pause: bool,
+    pub allow_overlay: bool,
     pub custom_reset_timer: bool,
 }
 
@@ -15,6 +18,9 @@ impl Default for DirectorPolicy {
             mode: InterventionMode::Standard,
             custom: CustomPolicy::default(),
             custom_grace_ms: 300_000,
+            volume_dim_percent: 50,
+            allow_media_pause: true,
+            allow_overlay: true,
             custom_reset_timer: false,
         }
     }
@@ -31,7 +37,11 @@ impl DirectorPolicy {
             Dnd => (i64::MAX, R0, false),
             Custom => (
                 self.custom_grace_ms.max(1),
-                self.custom.max_rung,
+                if self.allow_overlay {
+                    self.custom.max_rung
+                } else {
+                    self.custom.max_rung.min(R2)
+                },
                 self.custom_reset_timer,
             ),
         }
@@ -86,7 +96,10 @@ impl Scheduler {
                     return false;
                 }
                 match rule.rule_type {
-                    CustomCondition => false,
+                    CustomCondition => {
+                        rule.schedule_json["condition"] == "active_minutes"
+                            && interval(rule).is_some_and(|ms| self.credited[&rule.id] >= ms)
+                    }
                     CustomSchedule => {
                         rule.next_due_ms.is_some()
                             || interval(rule).is_some_and(|ms| {

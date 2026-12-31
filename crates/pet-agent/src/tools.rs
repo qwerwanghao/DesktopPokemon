@@ -24,6 +24,10 @@ impl Bindings {
     pub fn install(&self, tools: &mut ToolRegistry<'_>) -> Result<(), &'static str> {
         for id in [
             "rule_create_or_update",
+            "memory_write",
+            "rule_delete",
+            "rules_list",
+            "reply",
             "memory_search",
             "memory_get_health_stats",
             "memory_sql_query",
@@ -154,6 +158,28 @@ impl Builtin {
                 }
                 Ok(json!({"ids":ids}))
             }
+            "reply" => Ok(args),
+            "rules_list" => Ok(json!({"rules":db.list_rules(false).map_err(|_|"database")?})),
+            "rule_delete" => {
+                db.delete_rule(args["id"].as_str().ok_or("validation")?)
+                    .map_err(|_| "database")?;
+                Ok(args)
+            }
+            "memory_write" => {
+                let data = pet_memory::MemoryInput::new(
+                    pet_memory::Category::Fact,
+                    args["content"].as_str().ok_or("validation")?,
+                );
+                let id = db
+                    .remember(
+                        data,
+                        pet_memory::Source::ChatExtract,
+                        Some(&self.b.run_id),
+                        now(),
+                    )
+                    .map_err(|_| "database")?;
+                Ok(json!({"id":id}))
+            }
             "pet_switch" => {
                 db.activate_pet(args["id"].as_str().ok_or("validation")?, now())
                     .map_err(|_| "pet_unavailable")?;
@@ -215,6 +241,7 @@ impl ToolHandler for Builtin {
     }
     fn risk_level(&self) -> RiskLevel {
         match self.id {
+            "memory_write" | "rule_delete" => RiskLevel::L2,
             "rule_create_or_update" | "rules_set_enabled" | "pet_switch" | "system_volume_set" => {
                 RiskLevel::L1
             }
@@ -224,7 +251,11 @@ impl ToolHandler for Builtin {
     fn supports_verification(&self, kind: &VerificationKind) -> bool {
         use VerificationKind::*;
         match self.id {
-            "rule_create_or_update" | "rules_set_enabled" | "pet_switch" => {
+            "memory_write"
+            | "rule_delete"
+            | "rule_create_or_update"
+            | "rules_set_enabled"
+            | "pet_switch" => {
                 matches!(kind, SqliteRowExists)
             }
             "system_volume_set" => matches!(kind, PostConditionReadback),
@@ -235,13 +266,18 @@ impl ToolHandler for Builtin {
     fn resource(&self) -> Option<Resource> {
         match self.id {
             "system_volume_set" | "system_volume_get" => Some(Resource::Audio),
-            "rule_create_or_update" | "rules_set_enabled" => Some(Resource::SqliteWriter),
+            "memory_write" | "rule_delete" | "rule_create_or_update" | "rules_set_enabled" => {
+                Some(Resource::SqliteWriter)
+            }
             "pet_switch" => Some(Resource::PetAction),
             _ => None,
         }
     }
     fn is_idempotent(&self) -> bool {
-        !matches!(self.id, "confirm_drink" | "system_volume_set")
+        !matches!(
+            self.id,
+            "memory_write" | "rule_delete" | "confirm_drink" | "system_volume_set"
+        )
     }
     fn input_schema(&self) -> Value {
         let text = json!({"type":"string","minLength":1,"maxLength":8192});
@@ -255,6 +291,9 @@ impl ToolHandler for Builtin {
                 }),
                 vec!["id", "title", "rule_type", "minutes"],
             ),
+            "memory_write" => (json!({"content":text}), vec!["content"]),
+            "reply" => (json!({"text":text}), vec!["text"]),
+            "rule_delete" => (json!({"id":text}), vec!["id"]),
             "memory_search" => (json!({"query":text}), vec!["query"]),
             "memory_sql_query" => (json!({"sql":text,"purpose":text}), vec!["sql", "purpose"]),
             "system_volume_set" => (
@@ -304,6 +343,17 @@ impl ToolHandler for Builtin {
                             .is_ok_and(|r| Some(r.enabled) == args["enabled"].as_bool())
                     })
             }),
+            ("memory_write", SqliteRowExists) => db
+                .memory(output["id"].as_str().unwrap_or_default())
+                .is_ok_and(|r| {
+                    r.data.content == args["content"].as_str().unwrap_or_default().trim()
+                }),
+            ("rule_delete", SqliteRowExists) => matches!(
+                db.rule(args["id"].as_str().unwrap_or_default()),
+                Err(pet_memory::MemoryError::InvalidState)
+            ),
+            ("rules_list", SchemaOnlyRead) => output["rules"].is_array(),
+            ("reply", SchemaOnlyRead) => output["text"].is_string(),
             ("pet_switch", SqliteRowExists) => db
                 .pet(args["id"].as_str().unwrap_or_default())
                 .is_ok_and(|p| p.enabled && p.is_active),
@@ -336,7 +386,9 @@ impl ToolHandler for Builtin {
         };
         Ok(checked(
             passed,
-            if self.id == "confirm_drink" {
+            if self.id == "reply" {
+                VerificationClass::NotApplicable
+            } else if self.id == "confirm_drink" {
                 UserConfirmed
             } else {
                 SystemInferred
@@ -394,21 +446,17 @@ impl ToolHandler for McpToolHandler<'_> {
         args: Value,
         cancel: CancellationToken,
     ) -> Result<ToolExecutionResult, AppError> {
-        let mut client = self.client.lock().await;
-        let out = client.invoke_tool(&self.id, args, cancel).await;
-        Ok(match out {
-            Ok(v) if !v.truncated && v.untrusted_tool_output["isError"] != true => {
-                ToolExecutionResult::output(
-                    json!({"data":v.prompt_data(),"has_content":v.untrusted_tool_output["content"].is_array()}),
-                )
-            }
-            Err(McpError::Disconnected | McpError::Timeout) => {
-                ToolExecutionResult::failure("transient")
-            }
-            Err(McpError::Permission(_)) => ToolExecutionResult::failure("permission_denied"),
-            _ => ToolExecutionResult::failure("mcp_error"),
-        })
+        self.invoke(args, cancel, None).await
     }
+    async fn execute_approved(
+        &self,
+        args: Value,
+        cancel: CancellationToken,
+        prompt: pet_security::ApprovalPrompt,
+    ) -> Result<ToolExecutionResult, AppError> {
+        self.invoke(args, cancel, Some(prompt)).await
+    }
+
     async fn verify(
         &self,
         _: &Value,
@@ -427,5 +475,31 @@ impl ToolHandler for McpToolHandler<'_> {
                 "MCP postcondition not confirmed"
             },
         ))
+    }
+}
+
+impl McpToolHandler<'_> {
+    async fn invoke(
+        &self,
+        args: Value,
+        cancel: CancellationToken,
+        approved: Option<pet_security::ApprovalPrompt>,
+    ) -> Result<ToolExecutionResult, AppError> {
+        let mut client = self.client.lock().await;
+        let out = client
+            .invoke_checked(&self.id, args, cancel, approved)
+            .await;
+        Ok(match out {
+            Ok(v) if !v.truncated && v.untrusted_tool_output["isError"] != true => {
+                ToolExecutionResult::output(
+                    json!({"data":v.prompt_data(),"has_content":v.untrusted_tool_output["content"].is_array()}),
+                )
+            }
+            Err(McpError::Disconnected | McpError::Timeout) => {
+                ToolExecutionResult::failure("transient")
+            }
+            Err(McpError::Permission(_)) => ToolExecutionResult::failure("permission_denied"),
+            _ => ToolExecutionResult::failure("mcp_error"),
+        })
     }
 }

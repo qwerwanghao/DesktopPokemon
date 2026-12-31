@@ -80,3 +80,4 @@ mod tests {
         assert!(!names.contains(super::CRATE_NAME));
     }
 }
+pub mod workspace;

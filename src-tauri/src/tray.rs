@@ -25,6 +25,7 @@ fn show_main(app: &AppHandle) -> tauri::Result<()> {
 pub fn install(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let menu = MenuBuilder::new(app)
         .text("main", "打开主控面板")
+        .text("spotlight", "打开快捷对话 (Alt+Space)")
         .text("show", "显示桌宠")
         .text("hide", "隐藏桌宠")
         .separator()
@@ -53,6 +54,10 @@ pub fn install(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::
                     }
                     return;
                 }
+                "spotlight" => {
+                    toggle_spotlight(app);
+                    return;
+                }
                 "show" => Control::Window(Action::ShowStage, String::new(), false),
                 "hide" => Control::Window(Action::HideStage, String::new(), false),
                 "gentle" => Control::Mode(Gentle),
@@ -76,6 +81,13 @@ pub fn install(app: &tauri::App) -> std::result::Result<(), Box<dyn std::error::
 pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
     let app = window.app_handle();
     match (window.label(), event) {
+        (SPOTLIGHT, WindowEvent::Focused(false)) => {
+            let _ = window.hide();
+        }
+        (SPOTLIGHT, WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            let _ = window.hide();
+        }
         ("main", WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             if window.hide().is_ok() {

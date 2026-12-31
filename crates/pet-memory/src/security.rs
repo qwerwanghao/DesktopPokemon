@@ -171,7 +171,7 @@ impl UsageLedgerStore for MemoryDb {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PruneReport {
     pub presence_sessions: usize,
     pub tool_calls: usize,

@@ -1,4 +1,4 @@
-//! [V1-Must] The transport is private: tools/call is reachable only through invoke_tool.
+//! [V1-Must] The transport is private: tools/call is reachable only after gateway evaluation.
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 
@@ -314,7 +314,12 @@ impl<'a> McpClient<'a> {
         Ok(())
     }
 
-    fn authorize(&self, id: &str, args: &Value) -> Result<(), McpError> {
+    fn authorize(
+        &self,
+        id: &str,
+        args: &Value,
+        approval: Option<pet_security::ApprovalPrompt>,
+    ) -> Result<(), McpError> {
         let tool = self.tools.get(id);
         let read_only = tool.and_then(|t| t.read_only);
         // Bind narrow grants to the full arguments and reviewed schema. Arbitrary
@@ -355,6 +360,11 @@ impl<'a> McpClient<'a> {
             return Err(Namespace);
         }
         match decision {
+            PermissionDecision::RequiresApproval(ref expected)
+                if approval.as_ref() == Some(expected) =>
+            {
+                Ok(())
+            }
             PermissionDecision::Allowed | PermissionDecision::ApprovedRule => Ok(()),
             d => Err(Permission(Box::new(d))),
         }
@@ -365,10 +375,21 @@ impl<'a> McpClient<'a> {
         args: Value,
         cancel: CancellationToken,
     ) -> Result<UntrustedToolOutput, McpError> {
+        self.invoke_checked(id, args, cancel, None).await
+    }
+    /// The caller must have consumed a one-shot host approval. Explicit
+    /// denies still win. Do not honor approval across a schema change.
+    pub async fn invoke_checked(
+        &mut self,
+        id: &str,
+        args: Value,
+        cancel: CancellationToken,
+        approval: Option<pet_security::ApprovalPrompt>,
+    ) -> Result<UntrustedToolOutput, McpError> {
         if self.review.server_reviewed && self.version.is_none() {
             self.initialize(cancel.clone()).await?;
         }
-        self.authorize(id, &args)?;
+        self.authorize(id, &args, approval)?;
         let tool = self.tools.get(id).ok_or(Namespace)?;
         if !args.is_object() || !tool.validator.is_valid(&args) {
             return Err(Schema);

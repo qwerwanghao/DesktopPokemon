@@ -6,6 +6,11 @@ const root = createRoot(document.getElementById("root")!);
 
 async function mount() {
   switch (route.get("window")) {
+    case "spotlight": {
+      const { Spotlight } = await import("./windows/spotlight/Spotlight");
+      root.render(<Spotlight />);
+      break;
+    }
     case "preview3d": {
       const { Preview } = await import("./windows/preview3d/Preview");
       root.render(<Preview />);

@@ -67,6 +67,7 @@ pub trait TtsProvider: Send + Sync {
     fn stop(&self);
 }
 
+#[derive(Clone, Default)]
 pub struct UnconfiguredNativeTts;
 #[async_trait]
 impl TtsProvider for UnconfiguredNativeTts {
@@ -350,3 +351,41 @@ impl TtsProvider for ExternalHttpTtsProvider<'_> {
         }
     }
 }
+
+#[cfg(windows)]
+#[derive(Clone, Default)]
+pub struct NativeTts(pet_platform::speech::NativeSpeech);
+#[cfg(windows)]
+#[async_trait]
+impl TtsProvider for NativeTts {
+    fn descriptor(&self) -> &TtsDescriptor {
+        UnconfiguredNativeTts.descriptor()
+    }
+    fn availability(&self) -> VoiceAvailability {
+        VoiceAvailability::Ready
+    }
+    async fn speak(&self, req: TtsRequest, cancel: CancellationToken) -> Result<(), VoiceError> {
+        let p = req.profile;
+        self.0
+            .speak(
+                req.text,
+                p.voice_id.clone(),
+                p.rate(),
+                p.pitch(),
+                p.volume(),
+                cancel.clone(),
+            )
+            .await
+            .map_err(|_| VoiceError::Transport)?;
+        if cancel.is_cancelled() {
+            Err(VoiceError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+    fn stop(&self) {
+        self.0.stop()
+    }
+}
+#[cfg(not(windows))]
+pub type NativeTts = UnconfiguredNativeTts;

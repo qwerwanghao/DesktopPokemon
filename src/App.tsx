@@ -173,6 +173,7 @@ export default function App() {
           <aside>
             预览仅展示渲染效果，原生检测需启动桌面应用。
             <a href="?window=pet-stage">透明舞台</a>
+            <a href="?window=spotlight">快捷对话</a>
             <a href="?window=preview3d">3D 与技能预览</a>
             <a href="?window=vfx-overlay&mode=vfx">电弧</a>
             <a href="?window=vfx-overlay&mode=rest_mask">休息遮罩</a>

@@ -149,6 +149,8 @@ impl Desktop<'_> {
             }
             R3 => {
                 let pause = audio_active
+                    && (self.global.mode != InterventionMode::Custom
+                        || self.global.allow_media_pause)
                     && self.policy.mode != InterventionMode::Standard
                     && self.global.mode != InterventionMode::Standard;
                 let locks = tokio::select! {
@@ -320,7 +322,12 @@ impl Desktop<'_> {
         }
         self.snapshot(rem, ActionType::VolumeAdjust, json!(before))?;
         let target = VolumeSnapshot {
-            master_scalar: before.master_scalar * 0.5,
+            master_scalar: before.master_scalar
+                * if self.global.mode == InterventionMode::Custom {
+                    1.0 - f32::from(self.global.volume_dim_percent) / 100.
+                } else {
+                    0.5
+                },
             ..before
         };
         if !self.set_volume(&target).await {

@@ -1,5 +1,6 @@
 //! [V1-Must] One background owner for the runtime, director and window commands.
 use super::*;
+use pet_agent::workspace::{Maintenance, Workspace};
 use pet_agent::{
     AgentRuntime, DirectorAction, DirectorContext, DirectorTick, PetDirector, RecoveryReport,
     ReminderEdit,
@@ -40,6 +41,7 @@ pub(super) enum Control {
     Window(Action, String, bool),
     Timeout(u64),
     OverlayReady(String),
+    Maintenance(Maintenance),
     Shutdown,
 }
 type Reply = oneshot::Sender<Result<Value>>;
@@ -75,6 +77,8 @@ pub(super) fn emergency(app: &AppHandle) -> oneshot::Receiver<Result<Value>> {
             eprintln!("{e}");
         }
     });
+    let _ = app.emit_to(SPOTLIGHT, "spotlight-emergency", ());
+    app.state::<Workspace>().emergency();
     rx
 }
 
@@ -83,7 +87,6 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     std::fs::create_dir_all(&dir)?;
     let db = Arc::new(MemoryDb::open(dir.join("memory.db"))?);
     app.manage(db.clone());
-    pet_agent::ensure_default_workspace_seed(&db, now())?;
     #[cfg(windows)]
     let platform: Arc<dyn PlatformAdapter> = {
         let grants = db.clone();
@@ -94,6 +97,8 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     #[cfg(not(windows))]
     let platform: Arc<dyn PlatformAdapter> = pet_platform::create_platform_adapter().into();
     let runtime = AgentRuntime::new(db.clone(), platform.clone());
+    let builtin = app.path().resource_dir()?.join("assets-builtin/skills");
+    app.manage(Workspace::desktop(&runtime, builtin).map_err(failure)?);
     let recovery = tauri::async_runtime::block_on(runtime.reconcile_on_startup())?;
     app.manage(Spike {
         platform,
@@ -112,6 +117,10 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     });
     let handle = app.clone();
     let key = GlobalHotkeyHandle::register(move || drop(emergency(&handle)));
+    let handle = app.clone();
+    let spotlight = GlobalHotkeyHandle::spotlight(move || toggle_spotlight(&handle));
+    app.state::<Workspace>()
+        .set_hotkeys(key.is_ok(), spotlight.is_ok());
     let app = app.clone();
     let (ready, started) = std::sync::mpsc::sync_channel(1);
     tauri::async_runtime::spawn(async move {
@@ -147,11 +156,24 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
                     let _=reply.send(result);
                 }
                 Some((control,reply))=messages.recv()=>{
+                    if let Control::Maintenance(command)=control{
+                        let result=actor.maintenance(command).await;
+                        let exit=result.is_ok();
+                        let _=reply.send(result);
+                        if exit {
+                            drop((key, spotlight));
+                            // Let the Dashboard receive the maintenance reply before teardown.
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            actor.app.exit(0);
+                            break;
+                        }
+                        continue;
+                    }
                     if matches!(control,Control::Shutdown) {
                         let result=actor.shutdown().await;
                         if let Err(e)=&result {eprintln!("shutdown: {e}");}
                         let _=reply.send(result);
-                        drop(key);
+                        drop((key,spotlight));
                         actor.app.exit(0);
                         break;
                     }
@@ -249,9 +271,11 @@ impl Actor<'_> {
 
     async fn step(&mut self, event: Option<BehaviorEvent>) -> Result<Value> {
         let at = now();
+        let ctx = self.context(at);
         let tick = self
-            .director
-            .tick(at, self.context(at), event)
+            .app
+            .state::<Workspace>()
+            .tick(&mut self.director, at, ctx, event)
             .await
             .map_err(failure)?;
         self.apply(tick).await
@@ -379,7 +403,19 @@ impl Actor<'_> {
         Ok(json!({"elapsed_ms":report.elapsed_ms,"restored":report.restored_ids.len()}))
     }
 
+    async fn maintenance(&mut self, command: Maintenance) -> Result<Value> {
+        self.app.state::<Workspace>().emergency();
+        self.recover().await?;
+        self.shutdown().await?;
+        self.app
+            .state::<Workspace>()
+            .maintain(command)
+            .await
+            .map_err(failure)?;
+        Ok(Value::Null)
+    }
     async fn shutdown(&mut self) -> Result<Value> {
+        self.app.state::<Workspace>().emergency();
         let clear = clear_intervention(&self.app);
         let at = now();
         let tick = self
@@ -473,10 +509,10 @@ impl Actor<'_> {
                 return Ok(snapshot);
             }
             Mode(mode) => {
-                self.director.set_policy(pet_agent::DirectorPolicy {
-                    mode,
-                    ..self.director.policy()
-                });
+                self.app
+                    .state::<Workspace>()
+                    .set_mode(mode)
+                    .map_err(failure)?;
                 return self.step(None).await;
             }
             OptIn(enabled) => {
@@ -541,6 +577,7 @@ impl Actor<'_> {
                 self.overlay_run = Some((id, None));
                 return Ok(Value::Null);
             }
+            Maintenance(command) => return self.maintenance(command).await,
             Shutdown => return self.shutdown().await,
         }
         .map_err(failure)?;
