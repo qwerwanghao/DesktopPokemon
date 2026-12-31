@@ -67,6 +67,14 @@ pub trait PlatformAdapter: Send + Sync {
     async fn media_play_pause(&self) -> Result<(), PlatformError>;
     /// 非管理员进程遇管理员前景窗口必须返回 Err(PlatformError::PrivilegeInsufficientUipi)
     async fn minimize_foreground_window(&self) -> Result<WindowSnapshot, PlatformError>;
+    /// After dispatch, cancellation must preserve the target for rollback.
+    /// A cancelled call's snapshot is not evidence that minimize completed.
+    async fn minimize_for_reminder(
+        &self,
+        _cancel: &CancellationToken,
+    ) -> Result<WindowSnapshot, PlatformError> {
+        self.minimize_foreground_window().await
+    }
     async fn restore_window(&self, snap: &WindowSnapshot) -> Result<(), PlatformError>;
     /// Only after independent lock opt-in and permission evaluation. Never expose via spike IPC.
     async fn lock_workstation(&self) -> Result<(), PlatformError>;

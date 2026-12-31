@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { version } from "../package.json";
 import * as ipc from "./ipc";
 import { snapTarget } from "./geometry";
+import { visiblePolling } from "./polling";
+import { DirectorPanel } from "./DirectorPanel";
 import mark from "./mark.svg";
 
 const checks: [ipc.Probe, string][] = [
@@ -43,39 +45,80 @@ export default function App() {
     ["鼠标穿透", telemetry && (telemetry.ignore_cursor_events ? "开启" : "关闭")],
     ["WebGL 丢失", telemetry?.webgl_context_losses],
   ];
+  const [director, setDirector] = useState<ipc.DirectorSnapshot | null>(null);
   useEffect(() => {
-    let done = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
+    let done = false,
+      hostHidden = false,
+      connected = false;
+    const poll = visiblePolling(async (current) => {
       try {
         const [sample, displays, live] = await Promise.all([
           ipc.samplePresence(),
           ipc.listMonitors(),
           ipc.status(),
         ]);
-        if (done) return;
+        if (!current()) return;
         setSignals(sample);
         setMonitors(displays ?? []);
         setStatus(live);
         setError("");
       } catch (e) {
+        if (!current()) return;
         setError(message(e));
         setSignals(null);
         setStatus(null);
         setMonitors([]);
       }
-      if (!done) timer = setTimeout(refresh, 1000);
+    });
+    function visibility() {
+      const show = !done && connected && !hostHidden && !document.hidden;
+      if (show && !poll.visible) {
+        void ipc
+          .directorSnapshot()
+          .then((s) => {
+            if (!poll.visible) return;
+            setDirector(s);
+            if (s?.pause_refresh) {
+              hostHidden = true;
+              visibility();
+            }
+          })
+          .catch((e) => {
+            if (poll.visible) setError(message(e));
+          });
+      }
+      poll.setVisible(show);
     }
+    const listeners = [
+      ipc.onHost("main", "main-hidden", () => {
+        hostHidden = true;
+        visibility();
+      }),
+      ipc.onHost("main", "main-shown", () => {
+        hostHidden = false;
+        visibility();
+      }),
+      ipc.onHost<ipc.DirectorSnapshot>("main", "director-update", (s) => {
+        if (poll.visible) setDirector(s);
+      }),
+    ];
+    document.addEventListener("visibilitychange", visibility);
     Promise.all([ipc.getAppInfo(), ipc.platformKind()])
       .then(([app, kind]) => {
+        if (done) return;
         setInfo(app);
         setPlatform(kind);
-        if (kind) void refresh();
+        connected = !!kind;
+        visibility();
       })
-      .catch((e) => setError(message(e)));
+      .catch((e) => {
+        if (!done) setError(message(e));
+      });
     return () => {
       done = true;
-      clearTimeout(timer);
+      poll.setVisible(false);
+      document.removeEventListener("visibilitychange", visibility);
+      listeners.forEach((stop) => stop());
     };
   }, []);
   async function run(command: ipc.WindowAction | ipc.Probe) {
@@ -111,7 +154,7 @@ export default function App() {
         <header>
           <img src={mark} width="44" height="44" alt="" />
           <div>
-            <small>DesktopPokemonPet　/　M1</small>
+            <small>DesktopPokemonPet　/　M1 + M7</small>
             <h1>桌面诊断台</h1>
           </div>
           <span className="badge">
@@ -136,6 +179,7 @@ export default function App() {
           </aside>
         )}
         {error && <pre role="alert">{error}</pre>}
+        <DirectorPanel state={director} connected={!!platform} />
         <section className="stage-panel">
           <div className="row">
             <h2>

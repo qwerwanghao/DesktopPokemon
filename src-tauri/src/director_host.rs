@@ -1,0 +1,598 @@
+//! [V1-Must] One background owner for the runtime, director and window commands.
+use super::*;
+use pet_agent::{
+    AgentRuntime, DirectorAction, DirectorContext, DirectorTick, PetDirector, RecoveryReport,
+    ReminderEdit,
+};
+use pet_behavior::BehaviorEvent;
+use pet_core::InterventionMode;
+use pet_memory::MemoryDb;
+use pet_platform::GlobalHotkeyHandle;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Interaction {
+    PetHead,
+    DragStart,
+    SwitchPet(String),
+}
+
+pub(super) enum Control {
+    Snapshot,
+    Mode(InterventionMode),
+    OptIn(bool),
+    Confirm(String),
+    Skip(String),
+    Behavior(Interaction),
+    List,
+    Save(ReminderEdit),
+    Delete(String),
+    Window(Action, String, bool),
+    Timeout(u64),
+    OverlayReady(String),
+    Shutdown,
+}
+type Reply = oneshot::Sender<Result<Value>>;
+struct Host {
+    controls: mpsc::Sender<(Control, Reply)>,
+    emergency: mpsc::UnboundedSender<Reply>,
+    active: Mutex<Option<CancellationToken>>,
+}
+
+pub(super) async fn request(app: &AppHandle, control: Control) -> Result<Value> {
+    let (tx, rx) = oneshot::channel();
+    app.state::<Host>()
+        .controls
+        .send((control, tx))
+        .await
+        .map_err(|_| failure("director stopped"))?;
+    rx.await.map_err(failure)?
+}
+
+// Signal cancellation and tear down the UI independently of DB or sensor latency.
+pub(super) fn emergency(app: &AppHandle) -> oneshot::Receiver<Result<Value>> {
+    let host = app.state::<Host>();
+    if let Ok(active) = host.active.lock() {
+        if let Some(token) = active.as_ref() {
+            token.cancel();
+        }
+    }
+    let (tx, rx) = oneshot::channel();
+    let _ = host.emergency.send(tx);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Err(e) = clear_intervention(&handle) {
+            eprintln!("{e}");
+        }
+    });
+    rx
+}
+
+pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let dir = pet_platform::app_data_dir().join("data");
+    std::fs::create_dir_all(&dir)?;
+    let db = Arc::new(MemoryDb::open(dir.join("memory.db"))?);
+    pet_agent::ensure_default_workspace_seed(&db, now())?;
+    #[cfg(windows)]
+    let platform: Arc<dyn PlatformAdapter> = {
+        let grants = db.clone();
+        Arc::new(pet_platform::Win32PlatformAdapter::with_lock_gate(
+            move || pet_agent::lock_screen_opt_in(&grants, now()),
+        ))
+    };
+    #[cfg(not(windows))]
+    let platform: Arc<dyn PlatformAdapter> = pet_platform::create_platform_adapter().into();
+    let runtime = AgentRuntime::new(db.clone(), platform.clone());
+    let recovery = tauri::async_runtime::block_on(runtime.reconcile_on_startup())?;
+    app.manage(Spike {
+        platform,
+        telemetry: Mutex::default(),
+        stage_hidden: AtomicBool::new(true),
+        overlay_generation: Default::default(),
+        #[cfg(windows)]
+        probe: Mutex::default(),
+    });
+    let (controls, mut messages) = mpsc::channel(64);
+    let (urgent, mut emergencies) = mpsc::unbounded_channel();
+    app.manage(Host {
+        controls,
+        emergency: urgent,
+        active: Mutex::default(),
+    });
+    let handle = app.clone();
+    let key = GlobalHotkeyHandle::register(move || drop(emergency(&handle)));
+    let app = app.clone();
+    let (ready, started) = std::sync::mpsc::sync_channel(1);
+    tauri::async_runtime::spawn(async move {
+        let director = match PetDirector::for_workspace(&runtime, now()) {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = ready.send(Err(e));
+                return;
+            }
+        };
+        let mut actor = Actor {
+            app,
+            db,
+            director,
+            recovery,
+            hotkey_error: key.as_ref().err().map(ToString::to_string),
+            manual_hidden: false,
+            auto_hidden_for_dnd: false,
+            overlay_run: None,
+            main_paused: false,
+            tick: None,
+            last_error: None,
+        };
+        let _ = ready.send(Ok(()));
+        let mut clock = tokio::time::interval(Duration::from_secs(1));
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                Some(reply)=emergencies.recv()=>{
+                    let result=actor.recover().await;
+                    actor.publish(&result);
+                    let _=reply.send(result);
+                }
+                Some((control,reply))=messages.recv()=>{
+                    if matches!(control,Control::Shutdown) {
+                        let result=actor.shutdown().await;
+                        if let Err(e)=&result {eprintln!("shutdown: {e}");}
+                        let _=reply.send(result);
+                        drop(key);
+                        actor.app.exit(0);
+                        break;
+                    }
+                    let refresh=!matches!(control,Control::Snapshot|Control::List|Control::Timeout(_)|Control::OverlayReady(_));
+                    let result=actor.control(control).await;
+                    if refresh || result.is_err() { actor.publish(&result); }
+                    let _=reply.send(result);
+                }
+                _=clock.tick()=>{
+                    let result=actor.step(None).await;
+                    actor.publish(&result);
+                }
+            }
+        }
+    });
+    started.recv()??;
+    Ok(())
+}
+
+struct Actor<'a> {
+    app: AppHandle,
+    db: Arc<MemoryDb>,
+    director: PetDirector<'a>,
+    recovery: RecoveryReport,
+    hotkey_error: Option<String>,
+    manual_hidden: bool,
+    auto_hidden_for_dnd: bool,
+    overlay_run: Option<(String, Option<u64>)>,
+    main_paused: bool,
+    tick: Option<DirectorTick>,
+    last_error: Option<String>,
+}
+
+impl Actor<'_> {
+    fn context(&self, at: i64) -> DirectorContext {
+        let (local_hour, local_minute, day_bucket) = pet_platform::local_calendar(at);
+        DirectorContext {
+            local_hour,
+            local_minute,
+            day_bucket,
+            hidden: self.manual_hidden,
+            ..Default::default()
+        }
+    }
+
+    fn snapshot(&self) -> Value {
+        let t = self.tick.as_ref();
+        let b = self.director.behavior_state();
+        json!({
+            "pet_id":self.director.pet_id(), "mode":self.director.policy().mode,
+            "lock_opt_in":pet_agent::lock_screen_opt_in(&self.db,now()),
+            "presence":t.map(|t|t.presence.state).unwrap_or(pet_core::PresenceState::Unknown),
+            "confidence":t.map_or(0.,|t|t.presence.confidence),
+            "sitting_ms":t.map_or(0,|t|t.sitting_ms),
+            "manual_hidden":self.manual_hidden,"auto_hidden_for_dnd":self.auto_hidden_for_dnd,
+            "active":self.director.active_summary(),
+            "behavior":{"primary_emotion":b.primary_emotion,"energy":b.energy,"bond_score":b.bond_score},
+            "hotkey":{"registered":self.hotkey_error.is_none(),"error":self.hotkey_error},
+            "recovery":{"restored":self.recovery.restored.len(),"interrupted":self.recovery.interrupted.len(),
+                "manual_review":self.recovery.manual_review.len(),"reverify":self.recovery.reverify.len()},
+            "error":self.last_error,
+        })
+    }
+
+    fn main_visibility(&self) -> (bool, bool) {
+        let Some(main) = self.app.get_webview_window("main") else {
+            return (false, true);
+        };
+        let visible = main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(true);
+        // An occluded WebView2 can still report visible under a fullscreen game.
+        let paused = !visible || (self.auto_hidden_for_dnd && !main.is_focused().unwrap_or(false));
+        (visible, paused)
+    }
+
+    fn publish(&mut self, result: &Result<Value>) {
+        if let Err(e) = result {
+            self.last_error = Some(e.to_string());
+        }
+        if let Ok(mut active) = self.app.state::<Host>().active.lock() {
+            *active = self.director.active_token();
+        }
+        let (visible, paused) = self.main_visibility();
+        if !paused || (visible && !self.main_paused) {
+            let _ = self.app.emit_to("main", "director-update", self.snapshot());
+        }
+        if self.main_paused != paused {
+            self.main_paused = paused;
+            let _ = self.app.emit_to(
+                "main",
+                if paused { "main-hidden" } else { "main-shown" },
+                (),
+            );
+        }
+    }
+
+    async fn step(&mut self, event: Option<BehaviorEvent>) -> Result<Value> {
+        let at = now();
+        let tick = self
+            .director
+            .tick(at, self.context(at), event)
+            .await
+            .map_err(failure)?;
+        self.apply(tick).await
+    }
+
+    async fn apply(&mut self, mut tick: DirectorTick) -> Result<Value> {
+        let dnd = tick.presence.focus_or_fullscreen_dnd;
+        if dnd != self.auto_hidden_for_dnd {
+            if dnd || !self.manual_hidden {
+                stage_visibility(&self.app, dnd)?;
+            }
+            self.auto_hidden_for_dnd = dnd;
+            if dnd {
+                self.overlay_run = None;
+            }
+        }
+        // Wait for the first presence sample so a fullscreen app never sees
+        // the stage flash during startup.
+        if !dnd && !self.manual_hidden && self.app.get_webview_window(STAGE).is_none() {
+            if let Err(e) = open_window(&self.app, Action::OpenStage, "", None).await {
+                // Avoid repeatedly creating a broken webview every second.
+                self.manual_hidden = true;
+                return Err(e);
+            }
+        }
+        let actions = std::mem::take(&mut tick.actions);
+        self.tick = Some(tick);
+        self.effects(&actions).await?;
+        if !dnd && !self.manual_hidden {
+            if self
+                .tick
+                .as_ref()
+                .is_some_and(|t| t.directive.target_fps_tier == pet_behavior::FpsTier::PausedZero)
+            {
+                if let Some(sample) = self
+                    .app
+                    .state::<Spike>()
+                    .telemetry
+                    .lock()
+                    .map_err(failure)?
+                    .as_mut()
+                {
+                    sample.fps = 0.;
+                }
+            }
+            let update = json!({
+                "pet_id": self.director.pet_id(),
+                "directive": self.tick.as_ref().map(|t|&t.directive),
+                "active": self.director.active_summary(),
+                "actions": actions
+            });
+            self.app
+                .emit_to(STAGE, "director-update", update)
+                .map_err(failure)?;
+        }
+        Ok(Value::Null)
+    }
+
+    async fn effects(&mut self, actions: &[DirectorAction]) -> Result<()> {
+        for action in actions {
+            match action {
+                DirectorAction::RestOverlay { duration_ms } => {
+                    let id = self
+                        .director
+                        .active_run()
+                        .ok_or_else(|| failure("missing run"))?
+                        .id
+                        .clone();
+                    if let Err(e) =
+                        open_window(&self.app, Action::RestMask, "", Some((&id, *duration_ms)))
+                            .await
+                    {
+                        let result = self.director.overlay_failed(&id, now()).await;
+                        clear_intervention(&self.app)?;
+                        result.map_err(failure)?;
+                        return Err(e);
+                    }
+                    self.overlay_run = Some((id, Some(*duration_ms)));
+                }
+                DirectorAction::ClickThroughVfx => {
+                    open_window(&self.app, Action::Vfx, "", None).await?
+                }
+                DirectorAction::ClearIntervention => {
+                    self.overlay_run = None;
+                    clear_intervention(&self.app)?;
+                }
+                DirectorAction::Failed(name) => {
+                    self.last_error = Some(format!("操作失败 · {name}"))
+                }
+                DirectorAction::Denied(name) => {
+                    self.last_error = Some(format!("未获授权 · {name}"))
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn recover(&mut self) -> Result<Value> {
+        self.overlay_run = None;
+        let token = self.director.active_token().unwrap_or_default();
+        let report = self
+            .director
+            .emergency_recover(&token, now())
+            .await
+            .map_err(failure)?;
+        self.effects(&report.actions).await?;
+        if !report.failed_ids.is_empty() {
+            return Err(failure("部分系统状态未能恢复，请检查"));
+        }
+        Ok(json!({"elapsed_ms":report.elapsed_ms,"restored":report.restored_ids.len()}))
+    }
+
+    async fn shutdown(&mut self) -> Result<Value> {
+        let clear = clear_intervention(&self.app);
+        let at = now();
+        let tick = self
+            .director
+            .tick(at, self.context(at), Some(BehaviorEvent::Shutdown))
+            .await
+            .map_err(failure)?;
+        self.effects(&tick.actions).await?;
+        self.db.checkpoint_wal().map_err(failure)?;
+        clear?;
+        Ok(Value::Null)
+    }
+
+    async fn window(&mut self, action: Action, monitor: &str, from_overlay: bool) -> Result<Value> {
+        use Action::*;
+        match action {
+            HideStage | CloseStage => {
+                self.manual_hidden = true;
+                stage_visibility(&self.app, true)?;
+                self.overlay_run = None;
+                if matches!(action, CloseStage) {
+                    self.app
+                        .get_webview_window(STAGE)
+                        .ok_or_else(|| failure("stage closed"))?
+                        .destroy()
+                        .map_err(failure)?;
+                }
+                return self.step(None).await;
+            }
+            ShowStage | OpenStage => {
+                if self.auto_hidden_for_dnd {
+                    return Err(failure("全屏或专注期间暂停显示"));
+                }
+                if matches!(action, OpenStage) || self.app.get_webview_window(STAGE).is_none() {
+                    open_window(&self.app, OpenStage, monitor, None).await?;
+                } else {
+                    stage_visibility(&self.app, false)?;
+                }
+                self.manual_hidden = false;
+                return self.step(None).await;
+            }
+            CloseOverlay => {
+                if !from_overlay {
+                    if let Some((id, _)) = self.overlay_run.take() {
+                        let actions = self
+                            .director
+                            .skip_reminder(&id, now())
+                            .await
+                            .map_err(failure)?;
+                        self.effects(&actions).await?;
+                        return Ok(Value::Null);
+                    }
+                }
+                if let Some((id, Some(_))) = self.overlay_run.take() {
+                    let result = self.director.overlay_failed(&id, now()).await;
+                    clear_intervention(&self.app)?;
+                    result.map_err(failure)?;
+                    return Err(failure("遮罩在展示前已关闭"));
+                }
+                if let Some(w) = self.app.get_webview_window(OVERLAY) {
+                    w.destroy().map_err(failure)?;
+                }
+            }
+            Vfx | RestMask if self.auto_hidden_for_dnd => {
+                return Err(failure("全屏或专注期间暂停覆盖层"))
+            }
+            _ => open_window(&self.app, action, monitor, None).await?,
+        }
+        Ok(Value::Null)
+    }
+
+    async fn control(&mut self, control: Control) -> Result<Value> {
+        use Control::*;
+        let at = now();
+        let actions = match control {
+            Snapshot => {
+                // A WebView may finish loading after the first visibility event.
+                let mut snapshot = self.snapshot();
+                let (_, paused) = self.main_visibility();
+                self.main_paused = paused;
+                snapshot["pause_refresh"] = json!(paused);
+                return Ok(snapshot);
+            }
+            Mode(mode) => {
+                self.director.set_policy(pet_agent::DirectorPolicy {
+                    mode,
+                    ..self.director.policy()
+                });
+                return self.step(None).await;
+            }
+            OptIn(enabled) => {
+                pet_agent::set_lock_screen_opt_in(&self.db, enabled, at).map_err(failure)?;
+                return Ok(Value::Null);
+            }
+            Confirm(id) => self.director.confirm_reminder(&id, at).await,
+            Skip(id) => self.director.skip_reminder(&id, at).await,
+            List => return self.db.list_rules(false).map(|r| json!(r)).map_err(failure),
+            Save(edit) => {
+                pet_agent::save_reminder_rule(&self.db, edit, at).map_err(failure)?;
+                return self.step(None).await;
+            }
+            Delete(id) => self.director.delete_reminder_rule(&id, at).await,
+            Behavior(Interaction::PetHead) => return self.step(Some(BehaviorEvent::PetHead)).await,
+            Behavior(Interaction::DragStart) => {
+                return self.step(Some(BehaviorEvent::DragStart)).await
+            }
+            Behavior(Interaction::SwitchPet(id)) => {
+                let tick = self
+                    .director
+                    .switch_pet(&id, at, self.context(at))
+                    .await
+                    .map_err(failure)?;
+                return self.apply(tick).await;
+            }
+            Window(action, monitor, from_overlay) => {
+                return self.window(action, &monitor, from_overlay).await
+            }
+            Timeout(generation) => {
+                if self
+                    .app
+                    .state::<Spike>()
+                    .overlay_generation
+                    .load(Ordering::SeqCst)
+                    == generation
+                {
+                    if let Some((id, _)) = self.overlay_run.take() {
+                        let result = self.director.overlay_failed(&id, at).await;
+                        clear_intervention(&self.app)?;
+                        result.map_err(failure)?;
+                        return Err(failure("休息遮罩未正常响应，已解除"));
+                    }
+                    return self.window(Action::CloseOverlay, "", false).await;
+                }
+                return Ok(Value::Null);
+            }
+            OverlayReady(id) => {
+                let Some((run, Some(duration))) = &self.overlay_run else {
+                    return Err(failure("overlay not requested"));
+                };
+                if run != &id
+                    || !self
+                        .app
+                        .get_webview_window(OVERLAY)
+                        .is_some_and(|w| w.is_visible().unwrap_or(false))
+                {
+                    return Err(failure("overlay not displayed"));
+                }
+                self.director.overlay_started(&id, at).map_err(failure)?;
+                arm_watchdog(&self.app, duration.saturating_add(5000));
+                self.overlay_run = Some((id, None));
+                return Ok(Value::Null);
+            }
+            Shutdown => return self.shutdown().await,
+        }
+        .map_err(failure)?;
+        self.effects(&actions).await?;
+        Ok(Value::Null)
+    }
+}
+
+#[tauri::command]
+pub(super) async fn director_snapshot(window: WebviewWindow) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::Snapshot).await
+}
+#[tauri::command]
+pub(super) async fn director_set_mode(
+    window: WebviewWindow,
+    mode: InterventionMode,
+) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::Mode(mode)).await
+}
+#[tauri::command]
+pub(super) async fn director_set_lock_opt_in(
+    window: WebviewWindow,
+    enabled: bool,
+) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::OptIn(enabled)).await
+}
+#[tauri::command]
+pub(super) async fn director_confirm_reminder(
+    window: WebviewWindow,
+    run_id: String,
+) -> Result<Value> {
+    if window.label() != STAGE {
+        require(&window, "main")?;
+    }
+    request(window.app_handle(), Control::Confirm(run_id)).await
+}
+#[tauri::command]
+pub(super) async fn director_skip_reminder(window: WebviewWindow, run_id: String) -> Result<Value> {
+    if !matches!(window.label(), STAGE | OVERLAY) {
+        require(&window, "main")?;
+    }
+    request(window.app_handle(), Control::Skip(run_id)).await
+}
+#[tauri::command]
+pub(super) async fn director_overlay_ready(window: WebviewWindow, run_id: String) -> Result<Value> {
+    require(&window, OVERLAY)?;
+    request(window.app_handle(), Control::OverlayReady(run_id)).await
+}
+#[tauri::command]
+pub(super) async fn director_emergency_recover(window: WebviewWindow) -> Result<Value> {
+    require(&window, "main")?;
+    emergency(window.app_handle()).await.map_err(failure)?
+}
+#[tauri::command]
+pub(super) async fn director_behavior_event(
+    window: WebviewWindow,
+    event: Interaction,
+) -> Result<Value> {
+    require(&window, STAGE)?;
+    request(window.app_handle(), Control::Behavior(event)).await
+}
+#[tauri::command]
+pub(super) async fn director_list_rules(window: WebviewWindow) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::List).await
+}
+#[tauri::command]
+pub(super) async fn director_save_rule(window: WebviewWindow, edit: ReminderEdit) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::Save(edit)).await
+}
+#[tauri::command]
+pub(super) async fn director_delete_rule(window: WebviewWindow, id: String) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::Delete(id)).await
+}

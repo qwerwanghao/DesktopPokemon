@@ -1,4 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { PetId } from "../engine3d/types";
 
 export interface AppInfo {
   name: string;
@@ -70,3 +72,109 @@ export const petPointer = () => call<[number, number]>("pet_pointer");
 export const ignoreCursor = (ignore: boolean) => call<void>("set_pet_ignore_cursor_events", { ignore });
 export const dragPet = () => call<void>("drag_pet");
 export const report = (sample: Telemetry) => call<void>("spike_telemetry", { sample });
+
+// [V1-Must] M7 trusted-window commands. Rule edits cannot carry tool calls or permissions.
+export type Preset = "gentle" | "standard" | "strict" | "self_discipline" | "dnd";
+export type ReminderKind = "drink_water" | "stand_up" | "look_away";
+export type RuleKind = ReminderKind | "custom_schedule" | "custom_condition";
+export interface Rule {
+  id: string;
+  title: string;
+  rule_type: RuleKind;
+  schedule_json: { minutes?: number; interval_ms?: number };
+  enabled: boolean;
+}
+export type RuleEdit =
+  | { operation: "create"; rule_type: ReminderKind; minutes: number }
+  | { operation: "toggle"; id: string; enabled: boolean };
+export interface ActiveReminder {
+  run_id: string;
+  rule_id: string;
+  title: string;
+  rule_type: RuleKind;
+  rung: number;
+  verification_class:
+    "system_inferred" | "countdown_completed" | "user_confirmed" | "unverifiable" | "skipped" | null;
+  started_at_ms: number;
+}
+export type Emotion =
+  "happy" | "content" | "playful" | "mischievous" | "sleepy" | "bored" | "concerned" | "annoyed" | "proud";
+export interface DirectorSnapshot {
+  pet_id: PetId;
+  mode: Preset;
+  lock_opt_in: boolean;
+  presence: "Present" | "LikelyPresent" | "LikelyAway" | "Away" | "Locked" | "Suspended" | "Unknown";
+  confidence: number;
+  sitting_ms: number;
+  pause_refresh?: boolean;
+  manual_hidden: boolean;
+  auto_hidden_for_dnd: boolean;
+  active: ActiveReminder | null;
+  behavior: { primary_emotion: Emotion; energy: number; bond_score: number };
+  hotkey: { registered: boolean; error: string | null };
+  recovery: { restored: number; interrupted: number; manual_review: number; reverify: number };
+  error: string | null;
+}
+export interface StageUpdate {
+  pet_id: PetId;
+  active: ActiveReminder | null;
+  directive: {
+    animation_state: string;
+    expression: Emotion;
+    target_fps_tier: "paused_zero" | "low_sleep" | "idle" | "interactive";
+    bubble_text: string | null;
+  };
+  actions: (
+    | { kind: "bubble"; data: string }
+    | {
+        kind:
+          | "click_through_vfx"
+          | "clear_intervention"
+          | "quiet_badge"
+          | "toast"
+          | "rest_overlay"
+          | "window_minimized"
+          | "volume_adjusted"
+          | "media_pause_requested"
+          | "lock_requested"
+          | "cheat_caught"
+          | "verification"
+          | "failed"
+          | "denied";
+      }
+  )[];
+}
+export const directorSnapshot = () => call<DirectorSnapshot>("director_snapshot");
+export const setMode = (mode: Preset) => call<void>("director_set_mode", { mode });
+export const setLockOptIn = (enabled: boolean) => call<void>("director_set_lock_opt_in", { enabled });
+export const confirmReminder = (runId: string) => call<void>("director_confirm_reminder", { runId });
+export const skipReminder = (runId: string) => call<void>("director_skip_reminder", { runId });
+export const overlayReady = (runId: string) => call<void>("director_overlay_ready", { runId });
+export const emergencyRecover = () =>
+  call<{ elapsed_ms: number; restored: number }>("director_emergency_recover");
+export const behaviorEvent = (event: "pet_head" | "drag_start" | { switch_pet: PetId }) =>
+  call<void>("director_behavior_event", { event });
+export const listRules = () => call<Rule[]>("director_list_rules");
+export const saveRule = (edit: RuleEdit) => call<void>("director_save_rule", { edit });
+export const deleteRule = (id: string) => call<void>("director_delete_rule", { id });
+
+export function onHost<T>(target: "main" | "pet-stage", name: string, callback: (value: T) => void) {
+  if (!isTauri()) {
+    if (typeof window === "undefined") return () => {};
+    const handler = (event: Event) => callback((event as CustomEvent<T>).detail);
+    window.addEventListener(name, handler);
+    return () => window.removeEventListener(name, handler);
+  }
+  let disposed = false;
+  const pending = listen<T>(
+    name,
+    ({ payload }) => {
+      if (!disposed) callback(payload);
+    },
+    { target },
+  ).catch(console.error);
+  return () => {
+    disposed = true;
+    void pending.then((unlisten) => unlisten?.()).catch(console.error);
+  };
+}

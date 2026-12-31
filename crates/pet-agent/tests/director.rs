@@ -809,3 +809,117 @@ async fn emergency_rollback_ignores_intervention_ceiling_but_honors_explicit_den
         }
     }
 }
+
+#[tokio::test]
+async fn workspace_seed_is_atomic_and_does_not_resurrect_data() {
+    use pet_agent::{ensure_default_workspace_seed, save_reminder_rule, ReminderEdit};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(MemoryDb::open(dir.path().join("memory.db")).unwrap());
+    ensure_default_workspace_seed(&db, 1).unwrap();
+    assert_eq!(db.active_pet().unwrap().pet_id, "pikachu");
+    let mut maple = db.pet("maple").unwrap();
+    maple.display_name = "custom".into();
+    db.save_pet(&maple).unwrap();
+    let runtime = AgentRuntime::new(db.clone(), Arc::new(MockPlatformAdapter::default()));
+    let mut d = PetDirector::for_workspace(&runtime, 1).unwrap();
+    d.switch_pet("maple", 2, Default::default()).await.unwrap();
+    assert!(db.pet_state("pikachu").is_ok());
+    assert_eq!(d.pet_id(), "maple");
+    assert!(d.behavior_state().energy > 0.);
+    save_reminder_rule(
+        &db,
+        ReminderEdit::Create {
+            rule_type: LookAway,
+            minutes: 1,
+        },
+        3,
+    )
+    .unwrap();
+    tick(&mut d, 3).await;
+    tick(&mut d, 60_003).await;
+    let active = d.active_summary().unwrap();
+    assert_eq!(active.rule_type, LookAway);
+    d.delete_reminder_rule(&active.rule_id, 60_004)
+        .await
+        .unwrap();
+    assert!(d.active_summary().is_none());
+    ensure_default_workspace_seed(&db, 60_005).unwrap();
+    assert!(db.list_rules(false).unwrap().is_empty());
+    assert_eq!(db.active_pet().unwrap().display_name, "custom");
+    assert_eq!(db.pet("pikachu").unwrap().created_at_ms, 1);
+    let other = Fixture::new(DrinkWater);
+    ensure_default_workspace_seed(&other.db, 42).unwrap();
+    assert!(other.db.pet("pikachu").is_err());
+}
+
+#[tokio::test]
+async fn host_mode_and_revocation_do_not_bypass_live_lock_gate() {
+    use pet_agent::{lock_screen_opt_in, set_lock_screen_opt_in};
+    for authorized in [true, false] {
+        let f = Fixture::new(DrinkWater);
+        let mut d = f.director(Standard);
+        d.set_policy(DirectorPolicy {
+            mode: SelfDiscipline,
+            ..d.policy()
+        });
+        assert_eq!(d.policy().mode, SelfDiscipline);
+        assert!(!lock_screen_opt_in(&f.db, 0));
+        set_lock_screen_opt_in(&f.db, true, 1).unwrap();
+        assert!(lock_screen_opt_in(&f.db, 1));
+        trigger(&mut d).await;
+        r3(&mut d, 90_000).await;
+        if !authorized {
+            f.grant();
+            set_lock_screen_opt_in(&f.db, false, DUE + 300_000).unwrap();
+        }
+        assert_eq!(lock_screen_opt_in(&f.db, DUE + 360_000), authorized);
+        tick(&mut d, DUE + 360_000).await;
+        assert_eq!(f.platform.count("lock"), usize::from(authorized));
+        d.set_policy(DirectorPolicy {
+            mode: Dnd,
+            ..d.policy()
+        });
+        let quiet = tick(&mut d, DUE + 360_001).await;
+        assert_eq!(quiet.directive.target_fps_tier, FpsTier::PausedZero);
+        assert!(d.active_run().is_none());
+        assert!(f.db.pending_snapshots().unwrap().is_empty());
+        assert_eq!(
+            f.db.recent_audit_events("security", 10)
+                .unwrap()
+                .iter()
+                .filter(|e| e.actor == "user")
+                .count(),
+            if authorized { 1 } else { 2 }
+        );
+        assert_eq!(
+            f.db.usage_totals(None, DUE + 360_001).unwrap(),
+            UsageTotals::default()
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_display_and_non_eye_timers_do_not_claim_success() {
+    for failed in [false, true] {
+        let f = Fixture::new(if failed { LookAway } else { DrinkWater });
+        let mut d = f.director(Standard);
+        let id = trigger(&mut d).await;
+        r3(&mut d, 300_000).await;
+        let at = DUE + 900_001;
+        if failed {
+            assert!(d.overlay_failed("stale", at).await.is_err());
+            let actions = d.overlay_failed(&id, at).await.unwrap();
+            assert!(actions.contains(&ClearIntervention));
+            assert_eq!(
+                f.db.task_run(&id).unwrap().verification_class,
+                Some(Unverifiable)
+            );
+        } else {
+            d.overlay_started(&id, at).unwrap();
+            let elapsed = tick(&mut d, at + 180_000).await;
+            assert!(elapsed.actions.contains(&ClearIntervention));
+            assert_eq!(d.active_run().unwrap().verification_class, None);
+        }
+        assert!(f.db.pending_snapshots().unwrap().is_empty());
+    }
+}

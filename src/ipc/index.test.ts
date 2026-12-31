@@ -61,3 +61,50 @@ it("passes window identifiers and click-through state without renaming", async (
   expect(invoke.mock.calls[1].slice(0, 2)).toEqual(["set_pet_ignore_cursor_events", { ignore: true }]);
   expect(invoke.mock.calls[2][0]).toBe("spike_test_uipi");
 });
+
+it("preserves director IPC names, per-run identifiers, and typed host edits", async () => {
+  const ipc = await import("./index");
+  expect(await ipc.directorSnapshot()).toBeNull();
+  const invoke = vi.fn();
+  vi.stubGlobal("isTauri", true);
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+  const edit = { operation: "create", rule_type: "look_away", minutes: 20 } as const;
+  await ipc.directorSnapshot();
+  await ipc.setMode("self_discipline");
+  await ipc.setLockOptIn(false);
+  await ipc.confirmReminder("run");
+  await ipc.skipReminder("run");
+  await ipc.overlayReady("run");
+  await ipc.emergencyRecover();
+  await ipc.behaviorEvent({ switch_pet: "maple" });
+  await ipc.listRules();
+  await ipc.saveRule(edit);
+  await ipc.deleteRule("rule");
+  expect(invoke.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+    ["director_snapshot", {}],
+    ["director_set_mode", { mode: "self_discipline" }],
+    ["director_set_lock_opt_in", { enabled: false }],
+    ["director_confirm_reminder", { runId: "run" }],
+    ["director_skip_reminder", { runId: "run" }],
+    ["director_overlay_ready", { runId: "run" }],
+    ["director_emergency_recover", {}],
+    ["director_behavior_event", { event: { switch_pet: "maple" } }],
+    ["director_list_rules", {}],
+    ["director_save_rule", { edit }],
+    ["director_delete_rule", { id: "rule" }],
+  ]);
+});
+
+it("falls back to window events outside Tauri and is safe without window", async () => {
+  const { onHost } = await import("./index");
+  expect(() => onHost("pet-stage", "stage-hidden", () => {})()).not.toThrow();
+
+  const target = new EventTarget();
+  vi.stubGlobal("window", target);
+  const received: unknown[] = [];
+  const stop = onHost<string>("pet-stage", "stage-hidden", (value) => received.push(value));
+  target.dispatchEvent(new CustomEvent("stage-hidden", { detail: "ok" }));
+  stop();
+  target.dispatchEvent(new CustomEvent("stage-hidden", { detail: "ignored" }));
+  expect(received).toEqual(["ok"]);
+});

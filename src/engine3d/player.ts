@@ -80,6 +80,13 @@ export class Player {
   pet() {
     this.petUntil = this.elapsed + 1.25;
   }
+  clearEffects() {
+    this.burst = -1;
+    this.petUntil = 0;
+    this.charge = 0;
+    this.face = "neutral";
+    this.action = "idle";
+  }
   cast() {
     if (this.burst < 0) this.burst = 0;
   }

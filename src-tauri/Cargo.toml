@@ -8,10 +8,16 @@ publish = false
 [dependencies]
 pet-core.workspace = true
 pet-agent.workspace = true
-tauri.workspace = true
+tauri = { workspace = true, features = ["tray-icon"] }
+pet-memory.workspace = true
+pet-behavior.workspace = true
+pet-presence.workspace = true
+pet-security.workspace = true
+tokio-util.workspace = true
+serde_json.workspace = true
 pet-platform.workspace = true
 serde.workspace = true
-tokio = { version = "1", features = ["time", "rt-multi-thread"] }
+tokio = { version = "1", features = ["time", "rt-multi-thread", "sync", "macros"] }
 
 [build-dependencies]
 tauri-build.workspace = true

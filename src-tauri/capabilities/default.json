@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "M1 local windows use label-checked application commands only.",
+  "description": "M1/M7 local windows use label-checked application commands only.",
   "windows": ["main", "pet-stage", "vfx-overlay"],
-  "permissions": []
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

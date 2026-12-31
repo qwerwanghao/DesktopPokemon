@@ -260,7 +260,7 @@ impl Desktop<'_> {
                 ActionType::WindowMinimize,
                 json!({"target":"foreground","handle_pending":true}),
             )?;
-            match self.platform.minimize_foreground_window().await {
+            match self.platform.minimize_for_reminder(&rem.cancel).await {
                 Ok(window) => {
                     snap.before_state_json = json!(window);
                     if let Err(error) = self.db.save_snapshot(&snap) {
@@ -271,6 +271,9 @@ impl Desktop<'_> {
                                 .map_err(|_| MemoryError::Invalid("window rollback failed"))?;
                         }
                         return Err(error);
+                    }
+                    if rem.cancel.is_cancelled() {
+                        return Ok(R2);
                     }
                     actions.push(DirectorAction::WindowMinimized);
                 }
