@@ -1,4 +1,4 @@
-// [V1-Must] docs/00 §4.1. Runs before npm ci, using only Node and Cargo.
+// [V1-Must] docs/00 §4.1. Requires only Node and Cargo.
 import { execFileSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

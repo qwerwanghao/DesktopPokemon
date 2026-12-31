@@ -25,8 +25,8 @@
 - **修改范围**：`Cargo.toml`、`crates/*`（仅最小可编译模块骨架与核心类型 `pet-core`）、`src-tauri/`、`src/`（Vite + React + TS）、`.github/workflows/ci.yml`。
 - **交付物**：可编译运行的最小 Tauri v2 窗口、全 Workspace 空依赖 DAG 校验、统一 `lint/fmt/test` 脚本、GitHub Actions（Linux 测试 + Windows 编译与构建产物校验）。
 - **运行命令**：
-  - Linux：`cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`；`npm ci && npm run build`（或本阶段统一安装锁定 `pnpm`）。
-  - Windows CI：`cargo test --workspace && npm run tauri build -- --no-bundle`。
+  - Linux：`npm ci && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && npm test && npm run build`。
+  - Windows CI：`npm ci && cargo test --workspace && npm run tauri build -- --no-bundle`。
 - **自动化测试**：`pet-core` 枚举/Config 序列化单测；依赖 DAG 审计脚本（确认无 Crate 依赖 `tauri`、确认 `pet-behavior` 不依赖 `pet-providers`）。
 - **Windows 真机测试**：开发阶段已于 `2026-12-30` 在 Windows 11 内置 Administrator 单屏环境（4K `3840×2160`、`150%` 缩放，Actions Run `52720713651` 制品 `18230105631` / 提交 `a3b3679`）实测通过启动与退出（退出码 `0`、无主动提权提示）；**普通用户账户兼容性**记为 `Deferred`，延期至 `M9` 发布前验收（产品仍严格保持默认不请求 UAC）。
 - **人工验收点**：确认仓库结构与 [00-overview-and-architecture.md](./00-overview-and-architecture.md) 一致且 CI 双平台绿灯。
@@ -182,7 +182,7 @@
 - **修改范围**：`src-tauri/tauri.conf.json`（NSIS/MSI/Updater 公钥）、`crates/pet-memory/`（迁移回滚校验）、诊断包导出、`.github/workflows/release.yml`、`bench/results/soak-72h-*`。
 - **交付物**：签名可更新的 Per-User NSIS 与 MSI 安装包、自动配置/DB 迁移与失败回滚、Ed25519 验签自动更新器、一键脱敏诊断包、干净卸载器（保留/彻底清除双选项）、72 小时 Windows 连续稳定性压测报告与正式 V1 发布清单。
 - **运行命令**：
-  - Linux：`cargo test --workspace && npm run build`
+  - Linux：`npm ci && cargo test --workspace && npm run build`（签名测试需要项目内的 Tauri CLI）
   - Windows：`npm run tauri build`；`pwsh -File bench/measure-windows.ps1 -Scenario soak-72h`
 - **自动化测试**：模拟 `v1 -> v2` 配置与 DB 迁移/损坏自动回滚测试；未签名更新包拒装测试；诊断包敏感词扫描（断言零密钥/对话正文/用户名路径）。
 - **Windows 真机测试**：干净 Windows 11 **普通用户账户**安装（无 UAC）-> 开机自启 -> 更新演练（含预备份）-> 补齐自 `M0`/`M1` 延期的全部 `Deferred` 项（普通用户账户兼容性、UIPI 跨权限拒绝验证、多显示器混合 DPI、双屏热插拔、锁屏/休眠恢复）-> **72 小时连续长稳测试**（含 `>= 5` 次休眠唤醒、锁屏解锁、零 Token 24h 待机验证、零孤儿进程核验）-> 卸载保留/清除双路径验证。

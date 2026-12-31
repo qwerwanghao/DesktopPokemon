@@ -13,9 +13,17 @@ name: CI
         default: true
   pull_request:
     branches: [master]
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    inputs:
+      run_linux:
+        type: boolean
+        default: true
+      run_windows:
+        type: boolean
+        default: true
+      verify_installers:
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -50,11 +58,11 @@ jobs:
           fi
           sudo apt-get install -y libwebkit2gtk-4.1-dev "$indicator" libxdo-dev libssl-dev librsvg2-dev patchelf pkg-config build-essential
       - run: cargo fmt --all -- --check
+      - run: npm ci
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo check -p pet-core --features sidecar-ext
       - run: node scripts/check-crate-dag.mjs
-      - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -74,16 +82,32 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - run: npm ci
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: node scripts/check-crate-dag.mjs
-      - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npx tauri build --no-bundle
-      - uses: actions/upload-artifact@v6
+      - if: ${{ !inputs.verify_installers }}
+        run: npx tauri build --no-bundle
+      - if: ${{ !inputs.verify_installers }}
+        uses: actions/upload-artifact@v6
         with:
           name: DesktopPokemon-windows
           path: target/release/*.exe
           if-no-files-found: error
+      - name: Check NSIS and MSI packaging without publishing
+        if: ${{ inputs.verify_installers }}
+        shell: pwsh
+        run: |
+          # Test packages stay on the runner. Only the local build node signs updates.
+          $config = Join-Path $env:RUNNER_TEMP "packaging-check.json"
+          Set-Content $config '{"bundle":{"createUpdaterArtifacts":false}}' -Encoding utf8
+          npx.cmd tauri build --bundles nsis,msi --config $config
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($pattern in @("nsis/*-setup.exe", "msi/*.msi")) {
+            if (-not (Test-Path "target/release/bundle/$pattern" -PathType Leaf)) {
+              throw "Missing installer: $pattern"
+            }
+          }

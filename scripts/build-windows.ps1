@@ -92,6 +92,13 @@ if ($UseSccache) {
   Write-Output "Using sccache: $(& sccache --version) (cache size: $env:SCCACHE_CACHE_SIZE)"
 }
 
+if (-not $SkipNpmCi) {
+  Invoke-Step "npm ci" {
+    & npm.cmd ci
+  }
+} elseif (-not (Test-Path "node_modules\.bin\tauri.cmd" -PathType Leaf)) {
+  throw "Missing local Tauri CLI. Run npm ci or omit -SkipNpmCi."
+}
 Invoke-Step "cargo clippy --workspace --all-targets -- -D warnings" {
   & cargo clippy --workspace --all-targets -- -D warnings
 }
@@ -102,11 +109,6 @@ if (-not $SkipTests) {
 }
 Invoke-Step "node scripts/check-crate-dag.mjs" {
   & node scripts/check-crate-dag.mjs
-}
-if (-not $SkipNpmCi) {
-  Invoke-Step "npm ci" {
-    & npm.cmd ci
-  }
 }
 Invoke-Step "npm run typecheck" {
   & npm.cmd run typecheck

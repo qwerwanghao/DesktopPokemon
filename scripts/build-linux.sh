@@ -63,6 +63,14 @@ echo "Tools: $(rustc --version) | $(node --version) | npm $(npm --version)"
 
 run_step "cargo fmt --all -- --check" cargo fmt --all -- --check
 
+# pet-agent/tests/release.rs uses the lockfile's Tauri CLI even in domain-only mode.
+if ((SKIP_NPM_CI == 0)); then
+  run_step "npm ci" npm ci
+elif [[ ! -x node_modules/.bin/tauri ]]; then
+  echo "Missing node_modules/.bin/tauri. Run npm ci or omit --skip-npm-ci." >&2
+  exit 1
+fi
+
 if ((DOMAIN_ONLY == 1)); then
   run_step "cargo clippy --all-targets -- -D warnings" cargo clippy --all-targets -- -D warnings
   run_step "cargo test" cargo test
@@ -74,10 +82,6 @@ fi
 run_step "cargo check -p pet-core --features sidecar-ext" cargo check -p pet-core --features sidecar-ext
 run_step "cargo metadata check" bash -c 'cargo metadata --no-deps --format-version 1 > /dev/null'
 run_step "check-crate-dag.mjs" node scripts/check-crate-dag.mjs
-
-if ((SKIP_NPM_CI == 0)); then
-  run_step "npm ci" npm ci
-fi
 
 run_step "npm run typecheck" npm run typecheck
 run_step "npm test" npm test

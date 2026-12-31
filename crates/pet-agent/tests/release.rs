@@ -160,7 +160,7 @@ fn ed25519_update_verification_enforces_signature_version_and_https() {
         .args(["signer", "generate", "--ci", "-w"])
         .arg(&key_path)
         .output()
-        .expect("run tauri signer generate");
+        .expect("run node_modules/.bin/tauri signer generate (run npm ci before cargo test)");
     assert!(
         gen.status.success(),
         "{}",

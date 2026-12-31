@@ -1,106 +1,13 @@
-name: Release
+name: Release preflight
 
 "on":
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  linux-verify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-      - name: Install Tauri build dependencies
-        run: |
-          sudo apt-get update
-          indicator=libayatana-appindicator3-dev
-          if ! apt-get -s install "$indicator" >/dev/null 2>&1; then
-            indicator=libappindicator3-dev
-          fi
-          sudo apt-get install -y libwebkit2gtk-4.1-dev "$indicator" libxdo-dev libssl-dev librsvg2-dev patchelf pkg-config build-essential
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo check -p pet-core --features sidecar-ext
-      - run: node scripts/check-crate-dag.mjs
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-
-  windows-release:
-    needs: linux-verify
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-      - name: Verify updater signing secret is configured
-        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            throw "TAURI_SIGNING_PRIVATE_KEY secret is required to build signed release artifacts."
-          }
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: node scripts/check-crate-dag.mjs
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - name: Build signed Windows NSIS and MSI installers
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --bundles nsis,msi
-      - name: Stage release files and SHA256SUMS.txt
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          $files = @(
-            Get-ChildItem target/release/DesktopPokemon.exe -File
-            Get-ChildItem target/release/bundle/nsis/* -File -Include *.exe,*.sig
-            Get-ChildItem target/release/bundle/msi/* -File -Include *.msi,*.sig
-          )
-          $lines = @()
-          foreach ($f in $files) {
-            $dst = Join-Path dist-release $f.Name
-            Copy-Item $f.FullName $dst -Force
-            $hash = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLowerInvariant()
-            $lines += "$hash  $($f.Name)"
-          }
-          Set-Content -Path dist-release/SHA256SUMS.txt -Value ($lines -join "`n") -Encoding Ascii
-      - name: Create draft GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          files: dist-release/*
+  verify:
+    uses: ./.github/workflows/ci.yml
+    with:
+      verify_installers: true

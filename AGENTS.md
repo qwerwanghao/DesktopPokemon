@@ -51,13 +51,14 @@ Rust stable（至少 1.97，含 rustfmt、clippy）、Node 24、npm，保留两�
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
+# Linux 的 pet-agent 签名测试会调用 node_modules/.bin/tauri。
+npm ci
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo check -p pet-core --features sidecar-ext
 cargo metadata --no-deps --format-version 1 > /dev/null
 node scripts/check-crate-dag.mjs
-npm ci
 npm run typecheck && npm test && npm run build
 ```
 
@@ -75,4 +76,6 @@ npx tauri build --no-bundle
 - Windows 11 本机全量校验与 `.exe` 打包（产物带 `SHA256SUMS.txt` 与 `build-manifest.json`）：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1`（可选 `-SkipNpmCi`、`-SkipTests`、`-SkipBundle`）。
 - 从 Linux 经 LAN/Tailscale 驱动 Windows 11 构建机出包：`./scripts/build-remote-windows.sh`（默认走 `win`，回退 `win-ts`，不消耗 GitHub Actions 分钟数）。
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) 已配置 `Swatinem/rust-cache@v2` 与并发取消，仅在手动触发（`workflow_dispatch`）、向 `master` 提 PR 或推送 `v*` 标签时运行。交付时列出改动、实际命令与结果、未测风险和真机待验项。`M0` 与 `M1` 核心能力已在 Windows 11 Administrator 单屏环境完成实测（报告见 [bench/m1-windows-spike-report.md](bench/m1-windows-spike-report.md)，正式性能预算以 [bench/baseline-windows.json](bench/baseline-windows.json) 为准，隐藏/全屏 GPU 3D 目标校准为 `0.05%`，`M7` 托盘接入后复测并按需收紧回 `0%`）；普通账户兼容性、UIPI 跨权限、多屏混合 DPI/热插拔、锁屏/休眠恢复与 72h 长稳为 `Deferred → M9`，交付时不得记为通过。
+[.github/workflows/ci.yml](.github/workflows/ci.yml) 已配置 `Swatinem/rust-cache@v2` 与并发取消，在手动触发或向 `master` 提 PR 时运行。推送标签不会启动构建。[Release preflight](.github/workflows/release.yml) 仅手动调用两端 CI，在 Windows 上额外检查 NSIS/MSI 打包，不上传测试包、不创建 Release。正式签名与发布在本地完成，详见 [07 §6](docs/07-testing-performance-and-release.md)。
+
+交付时列出改动、实际命令与结果、未测风险和真机待验项。`M0` 与 `M1` 核心能力已在 Windows 11 Administrator 单屏环境完成实测（报告见 [bench/m1-windows-spike-report.md](bench/m1-windows-spike-report.md)，正式性能预算以 [bench/baseline-windows.json](bench/baseline-windows.json) 为准，隐藏/全屏 GPU 3D 目标校准为 `0.05%`，`M7` 托盘接入后复测并按需收紧回 `0%`）；普通账户兼容性、UIPI 跨权限、多屏混合 DPI/热插拔、锁屏/休眠恢复与 72h 长稳为 `Deferred → M9`，交付时不得记为通过。

@@ -260,7 +260,7 @@ pub trait SidecarPluginBridge: Send + Sync {
   - 编写并跑通所有 `crates/*` 单元测试、SQLite/Authorizer 对抗测试、PermissionGateway/预算不变量测试、CLI/MCP 集成测试（依赖 `MockPlatformAdapter`）。
   - 编写并在无头或桌面浏览器中调试 `src/engine3d/`（独立 Web 预览模式，输出 360° 旋转、多角度与真实桌面尺寸截图）。
 - **Windows 真机与 CI 轨道**：
-  - GitHub Actions `windows-latest` Runner 自动执行 `cargo check --workspace`、`cargo test --workspace` 与 Tauri NSIS/MSI 构建。
+  - GitHub Actions 在向 `master` 提 PR 或手动运行 CI 时验证 Linux 和 Windows（手动可选平台）。Windows 执行 Clippy、工作区测试、前端校验与 Tauri 可执行文件构建。手动运行 Release preflight 可验证 NSIS/MSI 打包，正式签名和发布留在本地构建机。
   - 涉及 Win32 透明穿透、DPI、多显示器、UIPI、全屏 DND、WebView2 内存/GPU、休眠唤醒、Job Object、DPAPI、PTT 全局热键与 72h 长稳压测的门禁，**必须**在 Windows 11 物理机完成验收（严格执行 Windows Native Gate Invariant）。
 
 ---

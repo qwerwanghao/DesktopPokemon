@@ -88,9 +88,13 @@
 
 ## 六、发布工程、运维、迁移与生命周期规范 `[V1-Must]`
 
+- **日常验证**：运行 `./scripts/build-linux.sh` 和 `scripts/build-windows.ps1`。首次构建或锁文件更新后执行 `npm ci`，脚本默认已包含此步骤。Linux 的 Rust 签名测试使用项目安装的 Tauri CLI 和临时测试密钥。
+- **云端预检**：标签推送不触发工作流。需要检查安装包构建时，手动运行 [Release preflight](../.github/workflows/release.yml)。它复用 CI，在临时 Windows 环境中关闭更新制品生成，仅检查 NSIS 和 MSI 是否生成，不上传安装包、不接触发布私钥、不创建发布。
+- **本地发布**：在 Windows 构建机的签名环境中运行 `scripts/build-windows.ps1`，核对 `build-manifest.json` 中的提交、测试和签名状态，检查两个安装包及对应的 `.sig`、`SHA256SUMS.txt` 和发布用 `latest.json`。未签名的本地测试包禁止用于正式发布。
+
 ### 6.1 自动更新与回滚
 
-- 使用 **Tauri Updater**，所有更新包强制 **Ed25519 签名验证**（公钥内置，私钥仅存于离线 CI Secret，禁用未签名更新源）。
+- 使用 **Tauri Updater**，所有更新包强制 **Ed25519 签名验证**（公钥内置，私钥仅由本地构建机的签名环境提供，禁用未签名更新源）。
 - 更新执行顺序：下载并验签 -> 优雅停机前自动创建 `VACUUM INTO` DB 备份 + `config/` 快照 -> 写入待更新回滚标记 -> 安装新版本 -> 启动健康检查（DB 迁移、主窗就绪 `15s`）-> 成功清除标记。若启动连续失败 2 次，自动提示用户一键回滚并从更新前备份恢复配置与数据库。
 
 ### 6.2 配置迁移与数据库迁移
