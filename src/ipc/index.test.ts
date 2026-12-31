@@ -193,6 +193,7 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
   await ipc.dismissRollback();
   await ipc.rollbackUpdate();
   await ipc.confirmStartupHealthy();
+  await ipc.spotlightHeight(122, 1.875);
   await ipc.checkForUpdate();
   await ipc.installUpdate();
   expect(invoke.mock.calls.slice(1).map((args) => args.slice(0, 2))).toEqual([
@@ -201,6 +202,7 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
     ["workspace_admin", { command: { op: "dismiss_rollback" } }],
     ["workspace_maintenance", { command: { op: "rollback_update" } }],
     ["confirm_startup_healthy", {}],
+    ["spotlight_height", { height: 122, dpr: 1.875 }],
     ["check_for_update", {}],
     ["install_update", {}],
   ]);

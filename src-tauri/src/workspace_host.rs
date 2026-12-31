@@ -107,11 +107,23 @@ pub(super) async fn open_spotlight(window: WebviewWindow) -> Result<()> {
     }
     show_spotlight(window.app_handle(), false).map_err(failure)
 }
+fn spotlight_logical_height(css_height: u32, os_scale: f64, dpr: Option<f64>) -> u32 {
+    let clamped = css_height.clamp(72, 540);
+    let zoom = match dpr {
+        Some(d) if d.is_finite() && d > 0.0 && os_scale.is_finite() && os_scale > 0.0 => {
+            (d / os_scale).clamp(1.0, 3.0)
+        }
+        _ => 1.0,
+    };
+    ((f64::from(clamped) * zoom).ceil() as u32).clamp(72, 720)
+}
 #[tauri::command]
-pub(super) fn spotlight_height(window: WebviewWindow, height: u32) -> Result<()> {
+pub(super) fn spotlight_height(window: WebviewWindow, height: u32, dpr: Option<f64>) -> Result<()> {
     require(&window, SPOTLIGHT)?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let logical_height = spotlight_logical_height(height, scale, dpr);
     window
-        .set_size(tauri::LogicalSize::new(600, height.clamp(72, 540)))
+        .set_size(tauri::LogicalSize::new(600, logical_height))
         .map_err(failure)
 }
 #[tauri::command]
@@ -144,14 +156,36 @@ fn show_spotlight(app: &AppHandle, toggle: bool) -> tauri::Result<()> {
         )
         .title("快捷对话")
         .decorations(false)
+        .shadow(false)
         .transparent(true)
         .always_on_top(true)
         .skip_taskbar(true)
-        .inner_size(600., 72.)
+        .inner_size(600., 160.)
         .resizable(false)
         .center()
         .focused(true)
         .build()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spotlight_logical_height;
+
+    #[test]
+    fn spotlight_height_scales_for_webview2_text_zoom() {
+        assert_eq!(spotlight_logical_height(122, 1.5, Some(1.875)), 153);
+        assert_eq!(spotlight_logical_height(122, 1.5, Some(1.5)), 122);
+        assert_eq!(spotlight_logical_height(122, 1.0, Some(1.5)), 183);
+    }
+
+    #[test]
+    fn spotlight_height_handles_invalid_dpr_and_bounds() {
+        assert_eq!(spotlight_logical_height(122, 1.5, None), 122);
+        assert_eq!(spotlight_logical_height(122, 1.5, Some(f64::NAN)), 122);
+        assert_eq!(spotlight_logical_height(122, 1.5, Some(0.0)), 122);
+        assert_eq!(spotlight_logical_height(10, 1.0, Some(1.0)), 72);
+        assert_eq!(spotlight_logical_height(999, 1.0, Some(3.0)), 720);
+    }
 }

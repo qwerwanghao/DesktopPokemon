@@ -570,5 +570,11 @@ export const resolveApproval = (runId: string, action: Approval) =>
 export const cancelRun = () => call<void>("cancel_run").catch(packFailure);
 export const openSpotlight = () => call<void>("open_spotlight").catch(packFailure);
 export const hideSpotlight = () => call<void>("hide_spotlight").catch(packFailure);
-export const spotlightHeight = (height: number) =>
-  call<void>("spotlight_height", { height: Math.ceil(height) }).catch(packFailure);
+export const spotlightHeight = (height: number, dpr?: number) => {
+  const rounded = Math.ceil(height);
+  const args =
+    typeof dpr === "number" && Number.isFinite(dpr) && dpr > 0
+      ? { height: rounded, dpr }
+      : { height: rounded };
+  return call<void>("spotlight_height", args).catch(packFailure);
+};

@@ -178,8 +178,26 @@ export function Spotlight() {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [history, pending, busy, error]);
   useEffect(() => {
+    const resetScroll = () => {
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    };
+    let lastHeight = 0;
+    let lastDpr = 0;
+    const syncHeight = () => {
+      if (!bar.current) return;
+      resetScroll();
+      const goal = Math.max(72, Math.min(540, Math.ceil(bar.current.getBoundingClientRect().height)));
+      const dpr = window.devicePixelRatio || 1;
+      if (goal === lastHeight && dpr === lastDpr) return;
+      lastHeight = goal;
+      lastDpr = dpr;
+      void ipc.spotlightHeight(goal, dpr).catch(fail);
+    };
     const show = () => {
-      field.current?.focus();
+      resetScroll();
+      field.current?.focus({ preventScroll: true });
+      syncHeight();
       void refresh();
     };
     const close = () => {
@@ -204,7 +222,7 @@ export function Spotlight() {
           if (id !== generation.current) return;
           if (!transcript) throw Error("语音识别未配置");
           setInput(transcript);
-          field.current?.focus();
+          field.current?.focus({ preventScroll: true });
         } catch (e) {
           if (id === generation.current) fail(e);
         } finally {
@@ -213,18 +231,13 @@ export function Spotlight() {
       },
       fail,
     );
-    let height = 72;
-    const observe = new ResizeObserver(() => {
-      const goal = Math.max(72, Math.min(540, Math.ceil(bar.current!.getBoundingClientRect().height)));
-      if (goal === height) return;
-      height = goal;
-      void ipc.spotlightHeight(goal).catch(fail);
-    });
+    const observe = new ResizeObserver(syncHeight);
     observe.observe(bar.current!);
     const shown = ipc.onHost("spotlight", "spotlight-shown", show);
     const emergency = ipc.onHost("spotlight", "spotlight-emergency", reset);
     window.addEventListener("keydown", key);
     window.addEventListener("blur", close);
+    window.addEventListener("resize", syncHeight);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", abort);
     document.addEventListener("visibilitychange", hidden);
@@ -238,6 +251,7 @@ export function Spotlight() {
       observe.disconnect();
       window.removeEventListener("keydown", key);
       window.removeEventListener("blur", close);
+      window.removeEventListener("resize", syncHeight);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", abort);
       document.removeEventListener("visibilitychange", hidden);
@@ -267,7 +281,7 @@ export function Spotlight() {
     } finally {
       if (id === generation.current) {
         setBusy("");
-        field.current?.focus();
+        field.current?.focus({ preventScroll: true });
       }
     }
   }
@@ -296,7 +310,7 @@ export function Spotlight() {
             onClick={() => {
               setHistory([]);
               setError("");
-              field.current?.focus();
+              field.current?.focus({ preventScroll: true });
             }}
           >
             清空

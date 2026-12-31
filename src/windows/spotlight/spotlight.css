@@ -1,6 +1,8 @@
 @import "../shared/sunlit.css";
-html:has(.spotlight) {
+html:has(.spotlight),
+body:has(.spotlight) {
   overflow: hidden;
+  background: transparent;
 }
 .spotlight {
   margin: auto;
@@ -9,8 +11,8 @@ html:has(.spotlight) {
   max-height: 540px;
   padding: 12px;
   background: var(--surface);
+  border: 1px solid rgba(28, 34, 45, 0.14);
   border-radius: 20px;
-  box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
 }

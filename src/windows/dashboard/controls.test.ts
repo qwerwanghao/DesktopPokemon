@@ -390,6 +390,32 @@ it.skipIf(!existsSync(chrome))(
       await send("Page.navigate", { url: url + "?window=spotlight" });
       await until('document.querySelectorAll(".suggestions button").length===3');
       await shot("spotlight");
+      const spotLayout = (await evaluate(`(() => {
+        const card = document.querySelector(".spotlight");
+        const chip = document.querySelector(".suggestions button");
+        const cr = card.getBoundingClientRect();
+        const br = chip.getBoundingClientRect();
+        return {
+          scrollTop: document.documentElement.scrollTop,
+          cardTop: cr.top,
+          radius: getComputedStyle(card).borderRadius,
+          chipTop: br.top,
+          chipBottom: br.bottom,
+          innerHeight: window.innerHeight,
+        };
+      })()`)) as {
+        scrollTop: number;
+        cardTop: number;
+        radius: string;
+        chipTop: number;
+        chipBottom: number;
+        innerHeight: number;
+      };
+      expect(spotLayout.scrollTop).toBe(0);
+      expect(spotLayout.cardTop).toBeGreaterThanOrEqual(0);
+      expect(spotLayout.radius).toBe("20px");
+      expect(spotLayout.chipTop).toBeGreaterThanOrEqual(10);
+      expect(spotLayout.chipBottom).toBeLessThanOrEqual(spotLayout.innerHeight);
       const barTop = await evaluate('document.querySelector(".spot-bar").getBoundingClientRect().top');
       await evaluate('fill(".spot-bar input","喝")');
       await delay(250);
