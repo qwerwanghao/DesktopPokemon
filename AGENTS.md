@@ -2,7 +2,7 @@
 
 ## 先读规格
 
-以 [docs/README.md](docs/README.md) 为权威索引，首次开工先读 00、06、05。按 05 逐个里程碑交付，标明 `[V1-Must]`、`[V1-Optional]` 或 `[Future]`。生产代码禁止空桩、伪成功和未实现宏，可选能力未启用时明确告知。`M1` 已于 `2026-12-30` 在 Windows 11 内置 Administrator 单屏开发环境按校准后的 [bench/baseline-windows.json](bench/baseline-windows.json) 有条件通过（解除 `M2` 开发冻结；普通账户兼容性、UIPI 跨权限、多屏混合 DPI、双屏热插拔、锁屏/休眠恢复、72h 长稳记为 `Deferred → M9`），`M2` 已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m2-pikachu-visual-report.md](bench/m2-pikachu-visual-report.md)），正式解除 `M8` 开发冻结；`M8-A` 耿鬼 3D、6 技能特效与 Web Audio 合成音效已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m8-gengar-visual-report.md](bench/m8-gengar-visual-report.md)）；`M8-B`（Spotlight、PTT/TTS、完整 Dashboard 与 UI 重构）已于 `2027-01-01` 通过 Windows 11 开发阶段人工验收；当前推进 `M9`（`M9-A` 发布工程已交付，待 `M9-B` Windows 11 安装/更新/卸载、5 大基准与 72h 长稳终验）。
+以 [docs/README.md](docs/README.md) 为权威索引，首次开工先读 00、06、05。按 05 逐个里程碑交付，标明 `[V1-Must]`、`[V1-Optional]` 或 `[Future]`。生产代码禁止空桩、伪成功和未实现宏，可选能力未启用时明确告知。`M1` 已于 `2026-12-30` 在 Windows 11 内置 Administrator 单屏开发环境按校准后的 [bench/baseline-windows.json](bench/baseline-windows.json) 有条件通过（解除 `M2` 开发冻结；普通账户兼容性、UIPI 跨权限、多屏混合 DPI、双屏热插拔、锁屏/休眠恢复、72h 长稳记为 `Deferred → M9`），`M2` 已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m2-pikachu-visual-report.md](bench/m2-pikachu-visual-report.md)），正式解除 `M8` 开发冻结；`M8-A` 耿鬼 3D、6 技能特效与 Web Audio 合成音效已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m8-gengar-visual-report.md](bench/m8-gengar-visual-report.md)）；`M8-B`（Spotlight、PTT/TTS、完整 Dashboard 与 UI 重构）已于 `2027-01-01` 通过 Windows 11 开发阶段人工验收；`M9-A` 发布工程已完成并由用户确认于 `2027-01-01` 发布 **`v0.1.0`**（Windows 11 NSIS 安装/卸载已实测通过；MSI、自启开关人工核验、更新/回滚演练、诊断包人工审阅、5 大性能基准含 `soak-72h` 与 6 项 `Deferred → M9` 门禁为未实测 / 用户放行，见 [bench/m9-release-acceptance-checklist.md](bench/m9-release-acceptance-checklist.md)）。
 
 | docs 编号 | 权威范围 |
 | --- | --- |

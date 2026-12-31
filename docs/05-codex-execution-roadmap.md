@@ -177,8 +177,8 @@
 
 - **范围标签与前置依赖**：`[V1-Must]`；前置：`M8`（已于 `2027-01-01` 通过开发阶段 Windows 11 验收）。
 - **当前验收状态（2027-01-01）**：
-  - **`M9-A` 发布工程交付完成**（本地分支 `qwerwanghao/m9-release-gate`）：完成 `config_version` v1→v2 迁移与高版本防写保护、SQLite v1→v2 失败回滚单测、Ed25519 签名验证与更新前备份/2 次启动失败回滚、Panic 日志与音量同步恢复、脱敏诊断 ZIP 导出、Dashboard「启动与更新」及回滚横幅、Per-User NSIS/MSI 安装包配置与卸载双路径（保留/彻底清除凭据与数据）、`.github/workflows/release.yml` 与 `bench/m9-release-acceptance-checklist.md`。
-  - **`M9-B` 待真机验收**：Per-User NSIS/MSI 安装卸载演练、更新/回滚演练、诊断包人工核验、`bench/measure-windows.ps1` 5 大基准场景（含托盘隐藏 GPU 3D 复测）及 6 项 `Deferred → M9` 门禁待执行（见 [bench/m9-release-acceptance-checklist.md](../bench/m9-release-acceptance-checklist.md)）；未经全部实测通过不合入远程 `master`、不发布 Release。
+  - **`M9-A` 发布工程交付完成**：完成 `config_version` v1→v2 迁移与高版本防写保护、SQLite v1→v2 失败回滚单测、Ed25519 签名验证与更新前备份/2 次启动失败回滚、Panic 日志与音量同步恢复、脱敏诊断 ZIP 导出、Dashboard「启动与更新」及回滚横幅、Per-User NSIS/MSI 安装包配置与卸载双路径（保留/彻底清除凭据与数据）、`.github/workflows/release.yml` 与 `bench/m9-release-acceptance-checklist.md`。
+  - **`v0.1.0` 发布与 `M9-B` 状态**：用户已于 `2027-01-01` 在 Windows 11 实测通过 NSIS 安装与卸载测试，并明确确认豁免其余未实测项发布 **`v0.1.0`**；MSI 安装、自启开关人工核验、更新/回滚演练、诊断包人工审阅、`bench/measure-windows.ps1` 5 大基准场景（含 `soak-72h` 与托盘隐藏 GPU 3D 复测）及 6 项 `Deferred → M9` 门禁均如实记为 **未实测 / 用户放行（`v0.1.0` 初始发布豁免，后续按需补测）**，详情见 [bench/m9-release-acceptance-checklist.md](../bench/m9-release-acceptance-checklist.md)。
 - **修改范围**：`src-tauri/tauri.conf.json`（NSIS/MSI/Updater 公钥）、`crates/pet-memory/`（迁移回滚校验）、诊断包导出、`.github/workflows/release.yml`、`bench/results/soak-72h-*`。
 - **交付物**：签名可更新的 Per-User NSIS 与 MSI 安装包、自动配置/DB 迁移与失败回滚、Ed25519 验签自动更新器、一键脱敏诊断包、干净卸载器（保留/彻底清除双选项）、72 小时 Windows 连续稳定性压测报告与正式 V1 发布清单。
 - **运行命令**：
