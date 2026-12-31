@@ -96,31 +96,84 @@ export function PetAvatar({ pet, size = 36 }: { pet: PetId; size?: number }) {
       {ghost ? (
         <g>
           <path
-            fill="#7457b2"
-            d="M12 31Q9.5 21 10 12.5Q10.5 8.5 14.5 10.5Q19.5 13 23.5 18Q25.5 12 28.5 16Q32 9.5 35.5 16Q38.5 12 40.5 18Q44.5 13 49.5 10.5Q53.5 8.5 54 12.5Q54.5 21 52 31C56.5 42 51 56.5 32 56.5C13 56.5 7.5 42 12 31Z"
+            fill="#7b5bc2"
+            stroke="#452b75"
+            strokeWidth="2"
+            strokeLinejoin="round"
+            d="M11.5 32.5Q8.5 22.8 8 15.8Q8 12.6 11.4 13.8Q16.2 15.4 20.6 19.2L22.5 15.2L25.8 18.2L28.5 13.6L30.8 17.2L32 12L33.2 17.2L35.5 13.6L38.2 18.2L41.5 15.2L43.4 19.2Q47.8 15.4 52.6 13.8Q56 12.6 56 15.8Q55.5 22.8 52.5 32.5C57.5 42.8 51.6 55.6 32 55.6C12.4 55.6 6.5 42.8 11.5 32.5Z"
           />
-          <ellipse cx="32" cy="23.5" rx="12" ry="4.5" fill="#9277cf" opacity="0.45" />
-          <path fill="#f44760" d="M15.5 29L27.5 33.5C26.5 39.5 16.5 39.5 15.5 29Z" />
-          <path fill="#f44760" d="M48.5 29L36.5 33.5C37.5 39.5 47.5 39.5 48.5 29Z" />
-          <ellipse cx="22.8" cy="34.2" rx="2.1" ry="2.6" fill="#2b1c42" />
-          <ellipse cx="41.2" cy="34.2" rx="2.1" ry="2.6" fill="#2b1c42" />
-          <circle cx="21.4" cy="33.1" r="1.45" fill="white" />
-          <circle cx="39.8" cy="33.1" r="1.45" fill="white" />
-          <ellipse cx="14.5" cy="39.5" rx="3.1" ry="1.7" fill="#f694b8" opacity="0.42" />
-          <ellipse cx="49.5" cy="39.5" rx="3.1" ry="1.7" fill="#f694b8" opacity="0.42" />
+          <ellipse cx="32" cy="23.8" rx="11.2" ry="3.8" fill="#9a7dde" opacity="0.32" />
           <path
-            fill="white"
-            stroke="#4e3580"
+            fill="#ff4b66"
+            stroke="#452b75"
             strokeWidth="1.2"
             strokeLinejoin="round"
-            d="M17.5 40.5Q32 44.5 46.5 40.5Q32 57.5 17.5 40.5Z"
+            d="M14 29.4Q21 31.6 27.9 33.6C27.2 41.1 14.5 41 14 29.4Z"
           />
           <path
-            stroke="#7b64a6"
+            fill="#ff4b66"
+            stroke="#452b75"
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+            d="M50 29.4Q43 31.6 36.1 33.6C36.8 41.1 49.5 41 50 29.4Z"
+          />
+          <ellipse cx="22.4" cy="34.9" rx="2.4" ry="3.1" fill="#2a1645" />
+          <ellipse cx="41.6" cy="34.9" rx="2.4" ry="3.1" fill="#2a1645" />
+          <circle cx="21.1" cy="33.3" r="1.65" fill="white" />
+          <circle cx="40.3" cy="33.3" r="1.65" fill="white" />
+          <circle cx="23.5" cy="36.3" r="0.72" fill="white" />
+          <circle cx="42.7" cy="36.3" r="0.72" fill="white" />
+          <ellipse cx="14" cy="40.8" rx="3.4" ry="1.8" fill="#f992bc" opacity="0.54" />
+          <ellipse cx="50" cy="40.8" rx="3.4" ry="1.8" fill="#f992bc" opacity="0.54" />
+          <path
+            fill="white"
+            stroke="#452b75"
+            strokeWidth="1.3"
+            strokeLinejoin="round"
+            d="M17 41.2Q32 45.2 47 41.2C44.5 52.8 19.5 52.8 17 41.2Z"
+          />
+          <path
+            stroke="#5f4592"
             strokeWidth="1.15"
             strokeLinecap="round"
-            d="M23.9 42v4.2M29.1 42.5v6.1M34.9 42.5v6.1M40.1 42v4.2"
+            d="M22.8 42.7v4.6M28.8 43.4v6.1M35.2 43.4v6.1M41.2 42.7v4.6"
           />
+          <g>
+            <ellipse
+              cx="13.5"
+              cy="49.2"
+              rx="4.4"
+              ry="3.8"
+              transform="rotate(-24 13.5 49.2)"
+              fill="#7b5bc2"
+              stroke="#452b75"
+              strokeWidth="1.75"
+            />
+            <path
+              stroke="#452b75"
+              strokeWidth="1.1"
+              strokeLinecap="round"
+              d="M11.6 47.4l1.1 1.6M13.9 46.7l0.6 1.7"
+            />
+          </g>
+          <g>
+            <ellipse
+              cx="50.5"
+              cy="49.2"
+              rx="4.4"
+              ry="3.8"
+              transform="rotate(24 50.5 49.2)"
+              fill="#7b5bc2"
+              stroke="#452b75"
+              strokeWidth="1.75"
+            />
+            <path
+              stroke="#452b75"
+              strokeWidth="1.1"
+              strokeLinecap="round"
+              d="M52.4 47.4l-1.1 1.6M50.1 46.7l-0.6 1.7"
+            />
+          </g>
         </g>
       ) : (
         <g>
