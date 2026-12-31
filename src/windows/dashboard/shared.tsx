@@ -1,0 +1,313 @@
+import { useRef, useState, type ReactNode, type InputHTMLAttributes } from "react";
+import * as ipc from "../../ipc";
+import { required, useAction, useDashboard } from "./session";
+
+export function Tag({ children, tone = "" }: { children: ReactNode; tone?: "good" | "warn" | "bad" | "" }) {
+  return <span className={"tag " + tone}>{children}</span>;
+}
+export function Check({
+  name,
+  label,
+  value = false,
+  disabled = false,
+}: {
+  name: string;
+  label: string;
+  value?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="check">
+      <input type="checkbox" name={name} defaultChecked={value} disabled={disabled} />
+      {label}
+    </label>
+  );
+}
+export function Field({ label, ...input }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
+  return (
+    <label>
+      {label}
+      <input autoComplete="off" {...input} />
+    </label>
+  );
+}
+export function Lines({ name, label, lines }: { name: string; label: string; lines?: string[] }) {
+  return (
+    <label>
+      {label}（每行一项）
+      <textarea name={name} rows={3} defaultValue={lines?.join("\n")} spellCheck={false} />
+    </label>
+  );
+}
+export function Select({
+  label,
+  name,
+  choices,
+  value,
+}: {
+  label: string;
+  name: string;
+  choices: readonly string[];
+  value?: string;
+}) {
+  return (
+    <label>
+      {label}
+      <select name={name} defaultValue={value}>
+        {choices.map((c) => (
+          <option key={c}>{c}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+export const field = (f: FormData, name: string) => String(f.get(name) ?? "").trim();
+export const lines = (f: FormData, name: string) =>
+  field(f, name)
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+export function Confirm({
+  label,
+  title,
+  children,
+  confirm,
+  disabled,
+  button = label,
+}: {
+  label: string;
+  title: string;
+  children: ReactNode;
+  confirm: () => void;
+  disabled?: boolean;
+  button?: string;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  return (
+    <>
+      <button type="button" className="danger" disabled={disabled} onClick={() => ref.current?.showModal()}>
+        {label}
+      </button>
+      <dialog ref={ref} aria-label={title}>
+        <h2>{title}</h2>
+        {children}
+        <div className="actions">
+          <button type="button" onClick={() => ref.current?.close()}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="urgent"
+            onClick={() => {
+              ref.current?.close();
+              confirm();
+            }}
+          >
+            {button}
+          </button>
+        </div>
+      </dialog>
+    </>
+  );
+}
+
+export function Secret({ target, has }: { target: ipc.SecretTarget; has: boolean }) {
+  const { run, disabled } = useAction();
+  const { platform } = useDashboard();
+  const input = useRef<HTMLInputElement>(null);
+  function submit(remove: boolean) {
+    const value = remove ? "" : input.current?.value;
+    if (input.current) input.current.value = "";
+    if (!remove && !value) return;
+    void run(async () => {
+      try {
+        const response = required(await (value ? ipc.saveSecret(target, value) : ipc.deleteSecret(target)));
+        if (response.has_secret !== !!value) throw Error();
+      } catch {
+        throw Error("凭据状态未确认，请检查存储和连接后重试");
+      }
+    }, true);
+  }
+  return (
+    <form
+      autoComplete="off"
+      className="actions secret"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit(false);
+      }}
+    >
+      <Tag tone={has ? "good" : ""}>has_secret · {String(has)}</Tag>
+      <label>
+        {platform === "linux_mock" ? "仅内存" : "DPAPI"} · 只写凭据
+        <input
+          ref={input}
+          type="password"
+          name="credential"
+          autoComplete="new-password"
+          required
+          disabled={disabled}
+        />
+      </label>
+      <button disabled={disabled}>保存密钥</button>
+      <Confirm
+        disabled={disabled || !has}
+        label="删除密钥"
+        title="删除已保存的凭据？"
+        confirm={() => submit(true)}
+      >
+        <p>此操作无法撤销，之后需要重新输入。</p>
+      </Confirm>
+    </form>
+  );
+}
+
+export function download(name: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+export function ImportFile({ label, load }: { label: string; load: (text: string) => Promise<void> }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const { run, disabled } = useAction();
+  return (
+    <>
+      <input
+        hidden
+        type="file"
+        accept=".json,application/json"
+        ref={ref}
+        aria-label={label}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void run(async () => load(await file.text()));
+        }}
+      />
+      <button type="button" disabled={disabled} onClick={() => ref.current?.click()}>
+        {label}
+      </button>
+    </>
+  );
+}
+
+export function Emergency() {
+  const { run, disabled } = useAction();
+  const { announce } = useDashboard();
+  return (
+    <button
+      className="urgent"
+      disabled={disabled}
+      title="Ctrl+Alt+Shift+Esc"
+      onClick={() =>
+        run(async () => {
+          const r = required(await ipc.emergencyRecover());
+          announce({
+            text: "恢复 " + r.restored + " 项快照，耗时 " + r.elapsed_ms + " ms。进入 15 分钟冷静期。",
+          });
+        })
+      }
+    >
+      紧急恢复 <kbd>Ctrl+Alt+Shift+Esc</kbd>
+    </button>
+  );
+}
+export function Hotkeys() {
+  const { settings, director } = useDashboard();
+  const status = (ok?: boolean) => (
+    <Tag tone={ok ? "good" : ok === false ? "warn" : ""}>
+      {ok ? "已注册" : ok === false ? "未注册" : "未知"}
+    </Tag>
+  );
+  return (
+    <div className="actions">
+      <kbd>Ctrl+Alt+Shift+Esc</kbd>
+      {status(director?.hotkey.registered ?? settings?.hotkeys.emergency)}
+      <kbd>Alt+Space</kbd>
+      {status(settings?.hotkeys.spotlight)}
+      {director?.hotkey.error && <p role="alert">{director.hotkey.error}</p>}
+    </div>
+  );
+}
+export function Reminder() {
+  const { director } = useDashboard();
+  const { run, disabled } = useAction();
+  const active = director?.active;
+  if (!active) return null;
+  return (
+    <div className="actions banner">
+      <strong>
+        {active.title} · R{active.rung}
+      </strong>
+      {active.verification_class === "system_inferred"
+        ? "系统推测已休息，待你确认"
+        : active.verification_class}
+      <button
+        disabled={disabled}
+        className="primary"
+        onClick={() => run(() => ipc.confirmReminder(active.run_id))}
+      >
+        确认已完成
+      </button>
+      <button disabled={disabled} onClick={() => run(() => ipc.skipReminder(active.run_id))}>
+        跳过
+      </button>
+    </div>
+  );
+}
+
+export function StageControls({ full = false }: { full?: boolean }) {
+  const { live, target, director } = useDashboard();
+  const status = live?.status;
+  const { run, disabled } = useAction();
+  const [delay, setDelay] = useState(false);
+  function control(action: ipc.WindowAction, title: string, blocked: boolean) {
+    return (
+      <button
+        disabled={disabled || !status || blocked}
+        onClick={() =>
+          run(async () => {
+            if (action === "vfx") {
+              setDelay(true);
+              await new Promise((resolve) => setTimeout(resolve, 3000));
+              setDelay(false);
+            }
+            await ipc.changeWindow(action, target?.id);
+          })
+        }
+      >
+        {title}
+      </button>
+    );
+  }
+  return (
+    <div className="actions">
+      <Tag>
+        {!status
+          ? "舞台未连接"
+          : !status.stage
+            ? "舞台已关闭"
+            : director?.auto_hidden_for_dnd
+              ? "专注隐藏"
+              : status.hidden
+                ? "舞台已隐藏"
+                : "舞台运行中"}
+      </Tag>
+      {status?.stage ? control("close_stage", "关闭舞台", false) : control("open_stage", "打开舞台", !target)}
+      {status?.hidden
+        ? control("show_stage", "显示舞台", !status.stage)
+        : control("hide_stage", "隐藏舞台", !status?.stage)}
+      {full && (
+        <>
+          {control("snap_stage", "贴靠目标屏", !target || !status?.stage)}
+          {control("vfx", delay ? "即将播放…" : "播放角色技能 · 延时 3s", !target || !!status?.overlay)}
+          {control("rest_mask", "休息遮罩", !target || !!status?.overlay)}
+          {control("close_overlay", "关闭覆盖层", !status?.overlay)}
+        </>
+      )}
+    </div>
+  );
+}
