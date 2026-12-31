@@ -1,3 +1,4 @@
+import { triangleGlb } from "./m2-glb-fixture.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, mkdir, writeFile, rm } from "node:fs/promises";
@@ -155,6 +156,47 @@ try {
     counts[pet] = current.triangles;
     console.log("QA switch", pet, current);
   }
+  // Exercise the same file input as a user, including an embedded texture.
+  const png = await evaluate(`(()=>{
+    const canvas=document.createElement("canvas");
+    canvas.width=canvas.height=2;
+    const c=canvas.getContext("2d");
+    c.fillStyle="#e47515";c.fillRect(0,0,2,2);
+    return canvas.toDataURL().split(",")[1];
+  })()`);
+  const glb = triangleGlb({ image: Buffer.from(png, "base64") });
+  const pick = (bytes) =>
+    evaluate(`(()=>{
+    const input=document.querySelector('input[type="file"]');
+    const data=new DataTransfer();
+    data.items.add(new File([new Uint8Array([${Array.from(new Uint8Array(bytes))}])],"test.glb"));
+    input.files=data.files;
+    input.dispatchEvent(new Event("change",{bubbles:true}));
+  })()`);
+  const sample = () => evaluate("JSON.parse(document.querySelector('[data-stats]').dataset.stats)");
+  await pick(glb);
+  const external = await waitFor(async () => {
+    const next = await sample();
+    return next.triangles === 1 && next;
+  });
+  assert(external.textures > 0 && external.calls === 1);
+  assert.match(await evaluate("document.querySelector('.pack-panel [role=status]').textContent"), /idle/);
+  await pick(glb.slice(0, 18));
+  await waitFor(() =>
+    evaluate("document.querySelector('.pack-panel [role=alert]')?.textContent.includes('保留')"),
+  );
+  assert.equal(await evaluate("document.querySelector('canvas').dataset.pet"), "glb");
+  await evaluate("document.querySelector('.fire').click()");
+  await waitFor(async () => (await sample()).calls > 1);
+  await waitFor(async () => (await sample()).triangles === 1);
+  await evaluate("document.querySelector('[data-choice=pikachu]').click()");
+  const restored = await waitFor(async () => {
+    const next = await sample();
+    return next.triangles === counts.pikachu && next;
+  });
+  assert.equal(restored.textures, stats.textures);
+  assert.equal(restored.geometries, stats.geometries);
+  console.log("QA GLB, corrupt replacement rejected, VFX and builtin restored", external, restored);
   for (const [sheet, count] of Object.entries({
     angles: 8,
     silhouette: 1,
@@ -173,7 +215,10 @@ try {
         "Measured heights",
         rows.map((r) => r.height),
       );
-    if (sheet === "actions-vfx") assert(rows.slice(-4).every((r) => r.calls > rows[0].calls));
+    if (sheet === "actions-vfx") {
+      console.log("VFX samples", rows.slice(-4));
+      assert(rows.slice(-4).every((r) => r.calls > rows[0].calls));
+    }
     const clip = await evaluate(`(()=>{
       const el=document.querySelector('.sheet');
       return {x:0,y:0,width:el.offsetWidth,height:el.offsetHeight,scale:1};
@@ -233,6 +278,48 @@ try {
     canvas.dispatchEvent(new MouseEvent('contextmenu',{clientX:innerWidth/2,clientY:innerHeight/2,bubbles:true}));
   })()`);
   await waitFor(() => evaluate("!!document.querySelector('.mesh-menu')"));
+  // Browser-only IPC fixture. Exercise the menu and director seam independently
+  // from native Tauri permissions, which require a separate OS acceptance run.
+  await evaluate(`(async()=>{
+    const {previewManifest}=await import("/src/engine3d/packManifest.ts");
+    const manifest=previewManifest("test.glb");
+    const bytes=new Uint8Array([${Array.from(new Uint8Array(glb))}]);
+    const json=new TextEncoder().encode(JSON.stringify(manifest));
+    const payload=new Uint8Array(4+json.length+bytes.length);
+    new DataView(payload.buffer).setUint32(0,json.length,true);
+    payload.set(json,4);payload.set(bytes,4+json.length);
+    const canvas=document.querySelector("canvas");
+    const gl=canvas.getContext("webgl2");
+    const draw=gl.drawArrays.bind(gl);
+    let submitted=false;
+    gl.drawArrays=(...args)=>{if(args[2]===3)submitted=true;return draw(...args)};
+    const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+    document.querySelector(".mesh-menu").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+    await sleep(100);
+    window.isTauri=true;
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="pet_packs_list")return {available:[manifest],rejected:[]};
+      if(cmd==="pet_pack_load_glb"&&args.packId===manifest.pack_id)return payload.buffer;
+      if(cmd==="spike_telemetry"||cmd==="director_behavior_event")return;
+      throw Error("Unexpected test call "+cmd);
+    }};
+    canvas.dispatchEvent(new MouseEvent("contextmenu",{clientX:160,clientY:160,bubbles:true}));
+    await sleep(150);
+    const select=document.querySelector('select[aria-label="角色"]');
+    const choose=id=>{select.value=id;select.dispatchEvent(new Event("change",{bubbles:true}))};
+    choose("glb:"+manifest.pack_id);
+    for(let i=0;i<50&&!submitted;i++)await sleep(100);
+    if(!submitted||canvas.dataset.pet!=="glb")throw Error("GLB menu failed "+document.body.innerText);
+    dispatchEvent(new CustomEvent("director-update",{detail:{
+      pet_id:"maple",active:null,actions:[],directive:{target_fps_tier:"idle",animation_state:"idle",expression:"content",bubble_text:null}
+    }}));
+    await sleep(120);
+    if(canvas.dataset.pet!=="glb")throw Error("Director replaced external rig");
+    choose("maple");await sleep(200);
+    if(canvas.dataset.pet!=="maple"||gl.getError())throw Error("Builtin restore failed");
+    delete window.isTauri;delete window.__TAURI_INTERNALS__;
+  })()`);
+  console.log("Stage GLB menu, director override and builtin restore passed with simulated IPC");
   assertClean();
   await mkdir(output, { recursive: true });
   for (const [name, buffer] of files) await writeFile(join(output, name), buffer);

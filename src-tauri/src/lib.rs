@@ -69,6 +69,40 @@ fn require(window: &WebviewWindow, label: &str) -> Result<()> {
     Ok(())
 }
 
+fn pack_caller(window: &WebviewWindow) -> Result<(Arc<pet_memory::MemoryDb>, String)> {
+    if window.label() != STAGE {
+        require(window, "main")?;
+    }
+    Ok((
+        window.state::<Arc<pet_memory::MemoryDb>>().inner().clone(),
+        window.package_info().version.to_string(),
+    ))
+}
+#[tauri::command]
+async fn pet_packs_list(window: WebviewWindow) -> Result<pet_agent::packs::Inventory> {
+    let (db, app) = pack_caller(&window)?;
+    tokio::task::spawn_blocking(move || pet_agent::packs::list(&db, &app))
+        .await
+        .map_err(failure)?
+        .map_err(failure)
+}
+#[tauri::command]
+async fn pet_pack_load_glb(window: WebviewWindow, pack_id: String) -> Result<tauri::ipc::Response> {
+    let (db, app) = pack_caller(&window)?;
+    tokio::task::spawn_blocking(move || {
+        let (manifest, bytes) = pet_agent::packs::load(&db, &app, &pack_id).map_err(failure)?;
+        // Raw IPC avoids converting up to 25 MiB into a JSON array of numbers.
+        let json = serde_json::to_vec(&manifest).map_err(failure)?;
+        let mut payload = Vec::with_capacity(4 + json.len() + bytes.len());
+        payload.extend((json.len() as u32).to_le_bytes());
+        payload.extend(json);
+        payload.extend(bytes);
+        Ok(tauri::ipc::Response::new(payload))
+    })
+    .await
+    .map_err(failure)?
+}
+
 #[tauri::command]
 fn platform_kind(state: State<'_, Spike>) -> &'static str {
     state.platform.platform_kind()
@@ -473,6 +507,8 @@ pub fn run() {
         .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
             app_info,
+            pet_packs_list,
+            pet_pack_load_glb,
             platform_kind,
             spike_sample_presence,
             spike_list_monitors,

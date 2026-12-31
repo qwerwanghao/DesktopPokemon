@@ -52,29 +52,38 @@ function body() {
     [1.341, 0.536, 0.713, -0.37],
     [1.412, 0.526, 0.679, -0.358],
     [1.5, 0.515, 0.659, -0.346],
-    [1.62, 0.5, 0.631, -0.323],
-    [1.745, 0.456, 0.564, -0.276],
-    [1.847, 0.369, 0.479, -0.203],
-    [1.924, 0.232, 0.373, -0.107],
-    [1.967, 0.119, 0.262, -0.001],
-    [1.982, 0, 0.133, 0.133],
+    [1.59, 0.506, 0.638, -0.335],
   ];
-  const profile = new T.CatmullRomCurve3(
-    stations.map(([y, r]) => new T.Vector3(r, y, 0)),
-    false,
-    "catmullrom",
-  );
-  const depth = new T.CatmullRomCurve3(
-    stations.map(([, , front, back]) => new T.Vector3(front, back, 0)),
-    false,
-    "catmullrom",
-  );
-  const steps = 86;
-  const rings = depth.getPoints(steps);
-  const g = new T.LatheGeometry(
-    profile.getPoints(steps).map((p) => new T.Vector2(p.x, p.y)),
-    88,
-  );
+  const lower = new T.CatmullRomCurve3(stations.map(([y, r]) => new T.Vector3(r, y, 0)));
+  const depths = new T.CatmullRomCurve3(stations.map(([, , f, b]) => new T.Vector3(f, b, 0)));
+  const profile: T.Vector2[] = [];
+  const rings: T.Vector2[] = [];
+  for (let i = 0; i < 56; i++) {
+    const t = i / 60,
+      p = lower.getPoint(t),
+      d = depths.getPoint(t);
+    profile.push(new T.Vector2(p.x, p.y));
+    rings.push(new T.Vector2(d.x, d.y));
+  }
+  // Ellipsoid sampled in polar angle, including a single welded pole.
+  // Quintic blend from the eye line has zero first and second derivatives at both ends.
+  for (let i = 0; i <= 30; i++) {
+    const a = (i * Math.PI) / 60,
+      c = i === 30 ? 0 : Math.cos(a);
+    const y = 1.5 + 0.482 * Math.sin(a);
+    const u = Math.min(1, (y - 1.5) / 0.13),
+      w = u ** 3 * (10 - 15 * u + 6 * u * u);
+    const center = 0.133 + 0.023 * c * c;
+    profile.push(new T.Vector2(T.MathUtils.lerp(0.515 - 0.1 * (y - 1.5), 0.515 * c, w), y));
+    rings.push(
+      new T.Vector2(
+        T.MathUtils.lerp(0.659 - 0.23 * (y - 1.5), center + 0.503 * c, w),
+        T.MathUtils.lerp(-0.346 + 0.14 * (y - 1.5), center - 0.503 * c, w),
+      ),
+    );
+  }
+  const steps = profile.length - 1;
+  const g = new T.LatheGeometry(profile, 88);
   const p = g.getAttribute("position");
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i),
@@ -92,8 +101,8 @@ function body() {
     const cheek = bell(ax - 0.414, 0.125) * bell(y - 1.27, 0.138);
     // Give the eye a shallow seat above the cheek. Keep the vertical
     // tangent flatter here so a circular pupil stays round in three-quarter view.
-    const orbit = (0.018 + 0.188 * (y - 1.479)) * bell(ax - 0.276, 0.151) * bell(y - 1.479, 0.142);
-    const facing = smooth(cos, 0, 0.69);
+    const orbit = (0.012 + 0.08 * (y - 1.479)) * bell(ax - 0.276, 0.151) * bell(y - 1.479, 0.142);
+    const facing = smooth(cos, 0, 0.69) * (1 - smooth(y, 1.58, 1.76));
     p.setXYZ(
       i,
       x * (1 + 0.08 * thigh + 0.038 * cheek * facing),
@@ -103,12 +112,18 @@ function body() {
         facing * (0.041 * muzzle - 0.01 * bridge + 0.026 * cheek + orbit),
     );
   }
-  return skinPart(g, 0, (_, y) =>
-    y < 0.59
-      ? ["pelvis", "spine", smooth(y, 0.29, 0.59)]
-      : y < 0.86
-        ? ["spine", "chest", smooth(y, 0.59, 0.86)]
-        : ["chest", "head", smooth(y, 0.87, 1.185)],
+  return skinPart(g, 0, (_, y, x) =>
+    y < 0.29
+      ? [
+          "pelvis",
+          x > 0 ? "leg_L" : "leg_R",
+          0.46 * smooth(Math.abs(x), 0.13, 0.36) * (1 - smooth(y, 0.11, 0.29)),
+        ]
+      : y < 0.59
+        ? ["pelvis", "spine", smooth(y, 0.29, 0.59)]
+        : y < 0.86
+          ? ["spine", "chest", smooth(y, 0.59, 0.86)]
+          : ["chest", "head", smooth(y, 0.87, 1.185)],
   );
 }
 
@@ -204,17 +219,17 @@ export function pikachuGeometry() {
     parts.push(
       loft(
         [
-          [0.304 * s, 1.748, 0.118],
-          [0.376 * s, 1.879, 0.094],
+          [0.25 * s, 1.668, 0.118],
+          [0.343 * s, 1.84, 0.094],
           [0.477 * s, 2.063, 0.041],
           [0.589 * s, 2.236, -0.035],
           [0.706 * s, 2.394, -0.115],
           [0.797 * s, 2.508, -0.171],
         ],
-        [0, 0.101, 0.126, 0.129, 0.082, 0],
+        [0, 0.123, 0.126, 0.129, 0.082, 0],
         0.91,
         1,
-        (t) => ["head", `ear_${side}`, smooth(t, 0.064, 0.332)],
+        (t) => ["head", `ear_${side}`, smooth(t, 0.14, 0.397)],
         26,
         24,
       ),
@@ -231,7 +246,7 @@ export function pikachuGeometry() {
         [0, 0.106, 0.142, 0.148, 0.119, 0.086, 0],
         0.91,
         2,
-        () => [`arm_${side}`],
+        (t) => ["chest", `arm_${side}`, smooth(t, 0, 0.28)],
         30,
         24,
         (x, t) => 0.009 * smooth(t, 0.78, 0.942) * Math.cos(x * 131),

@@ -15,6 +15,7 @@ pub const DOMAIN_DEPENDENCIES: &[&str] = &[
 
 mod contracts;
 mod director;
+pub mod packs;
 mod planning;
 mod recovery;
 mod runtime;

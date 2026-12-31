@@ -17,112 +17,235 @@ const { sin, cos, max, PI } = Math;
 const clamp = T.MathUtils.clamp;
 const nextBlink = () => 2.5 + 4 * Math.random();
 
-function pose(b: Record<Joint, T.Bone>, action: PetAnimationState, t: number) {
-  for (const name of names) b[name].rotation.set(0, 0, 0);
-  const breath = sin(2.3 * t),
-    stride = sin(t * 8),
-    flick = Math.pow(max(0, cos(2 * t)), 16);
-  b.root.position.set(0, 0, 0);
-  b.root.scale.set(1, 1, 1);
-  b.spine.scale.y = 1 + breath * 0.045;
-  b.head.rotation.z = 0.037 * sin(t * 1.5);
-  b.ear_L.rotation.z = 0.05 * breath - 0.19 * flick;
-  b.ear_R.rotation.z = 0.03 * breath + 0.15 * flick;
-  b.tail_0.rotation.y = 0.08 * sin(1.6 * t);
-  b.tail_1.rotation.z = 0.09 * sin(t * 2);
-  b.tail_2.rotation.z = 0.08 * sin(t * 2 - 0.5);
-  b.tail_3.rotation.z = 0.11 * sin(t * 2 - 1);
-  function arms(a: number) {
-    b.arm_L.rotation.z = a;
-    b.arm_R.rotation.z = -a;
+// Cubic ease between landmarks. Each cycle includes a recovery interval.
+function curve(phase: number, ...keys: [number, number][]) {
+  for (let i = 1; i < keys.length; i++) {
+    const [end, v] = keys[i],
+      [start, u] = keys[i - 1];
+    if (phase <= end) return T.MathUtils.lerp(u, v, T.MathUtils.smoothstep(phase, start, end));
   }
-  function ears(a: number) {
-    b.ear_L.rotation.z = -a;
-    b.ear_R.rotation.z = a;
-  }
+  return keys[keys.length - 1][1];
+}
+function pose(b: Record<Joint, T.Bone>, rest: T.Vector3[], action: PetAnimationState, t: number) {
+  names.forEach((name, i) => {
+    b[name].rotation.set(0, 0, 0);
+    b[name].position.copy(rest[i]);
+  });
+  const phase = (period: number) => (t % period) / period;
+  const breath = curve(phase(3.6), [0, 0], [0.36, 1], [0.48, 0.97], [0.91, -0.3], [1, 0]);
+  const flick = curve(phase(4.2), [0, 0], [0.64, 0], [0.69, 1], [0.76, -0.35], [0.85, 0], [1, 0]);
+  const accent = (period: number) =>
+    curve(phase(period), [0, 0], [0.15, -0.23], [0.34, 1], [0.46, 0.84], [0.57, 0.94], [0.87, 0], [1, 0]);
+  let lower = 0,
+    arms = 0.025 * breath,
+    fold = 0.015 * breath,
+    lean = 0.024 * breath;
+  b.chest.position.y += 0.012 * breath;
+  b.head.rotation.z = 0.022 * sin(1.7 * t);
+  b.ear_L.rotation.z = -0.15 * flick;
+  b.ear_R.rotation.z = 0.055 * flick;
+  b.tail_0.rotation.y = 0.054 * sin(1.67 * t);
+  b.tail_1.rotation.z = 0.025 * sin(2 * t);
+  b.tail_2.rotation.z = 0.023 * sin(2 * t - 0.55);
+  b.tail_3.rotation.z = 0.021 * sin(2 * t - 1);
   switch (action) {
     case "idle":
+      b.chest.rotation.y = 0.032 * sin(1.26 * t);
       break;
-    case "walk":
-      b.leg_L.rotation.x = 0.202 * stride;
-      b.leg_R.rotation.x = -0.202 * stride;
-      b.arm_L.rotation.x = -stride * 0.61;
-      b.arm_R.rotation.x = stride * 0.61;
-      b.chest.rotation.y = 0.12 * stride;
-      b.root.position.y = 0.088 * Math.abs(stride);
-      b.head.rotation.z = 0.08 * stride;
+    case "walk": {
+      const p = phase(0.88);
+      for (const side of [1, -1]) {
+        const s = side > 0 ? p : (p + 0.5) % 1;
+        const foot = side > 0 ? b.leg_L : b.leg_R,
+          arm = side > 0 ? b.arm_L : b.arm_R;
+        const lift = curve(s, [0, 0], [0.14, 0.087], [0.26, 0.109], [0.44, 0], [1, 0]);
+        const reach = curve(s, [0, -0.1], [0.11, -0.095], [0.39, 0.126], [0.5, 0.104], [1, -0.1]);
+        foot.position.y += lift;
+        foot.position.z += reach + lift * 0.91;
+        foot.position.x += side * lift * 0.45;
+        foot.rotation.x = -lift * 0.83;
+        arm.rotation.x = reach * 3.45;
+        arm.rotation.z = side * lift;
+      }
+      const step = curve(p, [0, -1], [0.43, 1], [0.5, 1], [0.93, -1], [1, -1]);
+      lower = curve((p * 2) % 1, [0, 0.035], [0.31, 0.002], [0.62, 0.012], [0.94, 0.039], [1, 0.035]);
+      b.pelvis.position.x = 0.038 * sin(2 * PI * p);
+      b.chest.rotation.y = 0.115 * step;
+      b.head.rotation.z = -0.052 * step;
+      lean = 0.08;
+      arms = 0.41;
       break;
-    case "bounce_happy":
-      b.root.position.y = 0.28 * Math.pow(max(0, sin(6 * t)), 1.4);
-      b.root.scale.y = 1 + 0.089 * Math.min(0, sin(6 * t));
-      arms(1.67 + 0.33 * sin(6 * t));
-      ears(0.17 * cos(6 * t));
+    }
+    case "bounce_happy": {
+      const p = phase(0.98);
+      const jump = curve(p, [0, 0], [0.14, 0], [0.36, 0.275], [0.59, 0], [0.78, 0.043], [0.9, 0], [1, 0]);
+      lower = curve(p, [0, 0], [0.11, 0.065], [0.2, 0], [0.51, 0], [0.61, 0.071], [0.75, 0], [1, 0]);
+      b.root.position.y = jump;
+      arms = 0.47 + 3.9 * jump;
+      fold = 0.22 - jump;
+      b.head.rotation.x = -0.45 * jump;
+      lean = 0.8 * lower;
       break;
-    case "petted":
-      b.head.rotation.set(0.105, 0.235 * sin(5 * t), 0.17 * cos(5 * t));
-      b.root.scale.y = 0.93 + 0.03 * sin(5 * t);
-      ears(0.38);
-      arms(0.52);
+    }
+    case "petted": {
+      const rub = accent(1.42);
+      lower = 0.035 + 0.019 * rub;
+      b.head.rotation.set(0.12 - 0.12 * rub, 0.22 * sin(4.42 * t), 0.17 * cos(4.42 * t));
+      lean = 0.09 + 0.065 * rub;
+      fold = 0.26 + 0.14 * rub;
+      arms = 0.26 + 0.12 * rub;
       break;
-    case "sleepy":
-      b.head.rotation.x = 0.16 + 0.15 * sin(2 * t);
-      b.arm_L.rotation.x = -1.18 - 0.16 * sin(2 * t);
-      b.arm_L.rotation.z = -0.63;
-      ears(0.28);
+    }
+    case "sleepy": {
+      const yawn = accent(3.1);
+      b.head.rotation.x = 0.18 - 0.31 * yawn;
+      b.arm_L.rotation.set(-0.36 - 0.68 * yawn, -0.11, -0.13 * yawn);
+      lower = 0.024 + 0.022 * yawn;
+      lean = 0.19 - 0.14 * yawn;
+      fold = 0.32 - 0.13 * yawn;
       break;
-    case "sleep":
-      b.root.scale.set(1.02, 0.84 + 0.015 * sin(t * 1.4), 1.04);
-      b.spine.rotation.x = 0.81;
-      b.head.rotation.x = -0.48;
-      b.arm_L.rotation.x = b.arm_R.rotation.x = -0.62;
-      b.head.rotation.z = 0.13;
-      ears(0.51);
-      b.tail_0.rotation.z = -0.16;
+    }
+    case "sleep": {
+      const settle = accent(5.4);
+      lower = 0.064 - 0.012 * settle;
+      lean = 0.88 - 0.07 * settle;
+      b.head.rotation.set(-0.46 + 0.035 * settle, 0.095, 0.14);
+      b.arm_L.rotation.x = b.arm_R.rotation.x = -0.96;
+      fold = 0.48 + 0.035 * settle;
+      arms = 0.22;
+      b.tail_0.rotation.z = -0.094;
       break;
-    case "angry":
-      b.leg_L.rotation.x = -0.21 * max(0, stride);
-      b.root.position.y = 0.06 * max(0, stride);
-      b.head.rotation.x = 0.14;
-      b.head.rotation.z = 0.057 * stride;
-      arms(0.7);
-      ears(0.43);
+    }
+    case "angry": {
+      const p = phase(0.78);
+      const stamp = curve(p, [0, 0], [0.15, 0.02], [0.38, 0.151], [0.47, 0.134], [0.57, 0], [1, 0]);
+      lower = curve(p, [0, 0.025], [0.35, 0], [0.51, 0.017], [0.61, 0.071], [0.75, 0.01], [1, 0.025]);
+      b.leg_L.position.y += stamp;
+      b.leg_L.position.z += stamp * 1.42;
+      b.leg_L.position.x += stamp * 0.69;
+      b.leg_L.rotation.x = -stamp * 0.82;
+      b.chest.rotation.z = 0.068 - 0.9 * stamp;
+      b.head.rotation.x = 0.085 + lower;
+      lean = 0.1 + 0.91 * lower;
+      arms = 0.69 + stamp;
+      fold = 0.39 - 0.93 * stamp;
       break;
-    case "surprised":
-      b.root.scale.y = 1.04;
-      b.head.rotation.x = -0.13;
-      arms(1.23);
-      ears(-0.25);
-      b.tail_1.rotation.z = 0.21;
+    }
+    case "surprised": {
+      const recoil = accent(1.63);
+      lower = 0.035 * (1 - recoil);
+      lean = 0.045 - 0.21 * recoil;
+      b.head.rotation.x = -0.112 * recoil;
+      arms = 0.52 + 0.59 * recoil;
+      b.arm_L.rotation.x = b.arm_R.rotation.x = -0.67 * recoil;
+      fold = -0.07 - 0.18 * recoil;
+      b.tail_1.rotation.z += 0.083 * recoil;
       break;
-    case "charge":
-      b.root.scale.y = 0.84 + 0.02 * breath;
-      b.spine.rotation.x = 0.155;
-      arms(0.71);
-      ears(0.52);
-      b.arm_L.rotation.x = b.arm_R.rotation.x = 0.54;
-      b.tail_2.rotation.z = 0.28;
+    }
+    case "charge": {
+      const coil = accent(1.55);
+      lower = 0.05 + 0.024 * coil;
+      lean = 0.18 + 0.116 * coil;
+      b.head.rotation.x = -0.09 - 0.11 * coil;
+      arms = 0.73 + 0.24 * coil;
+      fold = 0.31 + 0.153 * coil;
+      b.arm_L.rotation.x = b.arm_R.rotation.x = 0.19 + 0.105 * coil;
+      b.tail_2.rotation.z += 0.064 * coil;
       break;
-    case "cast_primary":
-      b.chest.rotation.x = -0.12;
-      arms(1.25);
-      b.arm_L.rotation.x = b.arm_R.rotation.x = -0.86;
-      ears(-0.105);
+    }
+    case "cast_primary": {
+      const strike = curve(
+        phase(1.38),
+        [0, 0],
+        [0.08, -0.24],
+        [0.21, 1],
+        [0.36, 0.75],
+        [0.52, 0.84],
+        [0.87, 0],
+        [1, 0],
+      );
+      lower = 0.042 * (1 - strike);
+      lean = 0.145 - 0.28 * strike;
+      arms = 0.64 + 0.69 * strike;
+      fold = 0.22 - 0.36 * strike;
+      b.arm_L.rotation.x = b.arm_R.rotation.x = -0.29 - 0.46 * strike;
+      b.head.rotation.x = 0.11 * strike;
       break;
-    case "cast_secondary":
-      b.chest.rotation.y = -0.37;
-      b.head.rotation.y = 0.24;
-      b.arm_R.rotation.z = -2.25;
-      b.arm_L.rotation.x = -0.64;
-      b.root.rotation.z = 0.117;
+    }
+    case "cast_secondary": {
+      const sweep = accent(1.43);
+      b.chest.rotation.y = 0.185 - 0.54 * sweep;
+      b.head.rotation.y = 0.21 * sweep;
+      b.chest.rotation.z = 0.082 * sweep;
+      b.arm_R.rotation.set(-0.38 - 0.47 * sweep, -0.24 * sweep, -0.33 - 1.09 * sweep);
+      b.arm_L.rotation.x = -0.39 + 0.51 * sweep;
+      lower = 0.031 + 0.023 * sweep;
+      fold = 0.16 - 0.18 * sweep;
+      lean = 0.08 + 0.084 * sweep;
       break;
-    case "peek_cursor":
-      b.root.position.x = 0.13;
-      b.head.rotation.z = -0.25;
-      b.chest.rotation.z = -0.12;
-      b.arm_L.rotation.z = 1.77 + 0.22 * stride;
-      ears(0.14);
+    }
+    case "peek_cursor": {
+      const peek = accent(2.42);
+      b.head.rotation.z = -0.13 - 0.132 * peek;
+      b.chest.rotation.z = -0.074 - 0.11 * peek;
+      b.arm_L.rotation.z = 0.51 + 0.81 * peek;
+      fold = 0.17 - 0.11 * peek;
+      lean = 0.106 + 0.105 * peek;
       break;
+    }
   }
+  b.spine.rotation.x = 0.57 * lean;
+  b.chest.rotation.x = 0.43 * lean;
+  b.arm_L.rotation.z += arms;
+  b.arm_R.rotation.z -= arms;
+  b.ear_L.rotation.z -= fold;
+  b.ear_R.rotation.z += fold;
+  b.pelvis.position.y -= lower;
+  // Keep the supporting sole stationary while the hips settle over it.
+  for (const foot of [b.leg_L, b.leg_R]) {
+    foot.position.y += lower;
+    foot.position.x -= b.pelvis.position.x;
+  }
+}
+
+const secondary = ["ear_L", "ear_R", "tail_0", "tail_1", "tail_2", "tail_3"] as const;
+function springs(b: Record<Joint, T.Bone>) {
+  const initialHip = b.pelvis.position.y;
+  const states = secondary.map(() => ({ offset: 0, speed: 0, last: 0, velocity: 0 }));
+  const base = secondary.map((n) => b[n].quaternion.clone());
+  return {
+    base,
+    update(dt: number) {
+      const hip = b.root.position.y + b.pelvis.position.y - initialHip;
+      const head = hip + 0.23 * (b.spine.rotation.x + b.chest.rotation.x + b.head.rotation.x);
+      secondary.forEach((name, i) => {
+        const s = states[i],
+          ear = i < 2;
+        // Opposite signs fan the ears out on landing. Tail links trail at lower frequencies.
+        const drive = ear
+          ? (i === 0 ? head : -head) + 0.31 * b.head.rotation.z
+          : hip + 0.37 * b.pelvis.position.x;
+        if (dt > 0) {
+          const velocity = clamp((drive - s.last) / dt, -2, 2);
+          const accel = clamp((velocity - s.velocity) / dt, -25, 25);
+          s.last = drive;
+          s.velocity = velocity;
+          const freq = ear ? 19 - i * 2 : 16 - (i - 2) * 1.65;
+          const force = -(ear ? 1 : 0.26) * (accel + 3 * velocity);
+          const span = Math.min(dt, 0.5),
+            steps = Math.ceil(span * 90),
+            h = span / steps;
+          for (let j = 0; j < steps; j++) {
+            s.speed += h * (force - freq * freq * s.offset - 1.02 * freq * s.speed);
+            const limit = ear ? 0.15 : 0.045;
+            s.offset = clamp(s.offset + h * s.speed, -limit, limit);
+          }
+        }
+        base[i].copy(b[name].quaternion);
+        b[name].rotation.z += s.offset;
+      });
+    },
+  };
 }
 
 export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas(petId)): IPetRig {
@@ -158,9 +281,11 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
         core: ["chest", new T.Vector3(0, 0.8, 0)],
       };
   for (const [name, point] of Object.values(anchors)) point.sub(new T.Vector3(...joints[name]));
+  const rest = skin.bones.map((b) => b.position.clone());
+  const follow = springs(bones);
+  let localTime = 0;
   const from = skin.bones.map((b) => ({
     q: b.quaternion.clone(),
-    s: b.scale.clone(),
     p: b.position.clone(),
   }));
   let action: PetAnimationState = "idle",
@@ -178,11 +303,12 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
       if (state === action) return;
       skin.bones.forEach((b, i) => {
         from[i].p.copy(b.position);
-        from[i].q.copy(b.quaternion);
-        from[i].s.copy(b.scale);
+        const index = secondary.findIndex((name) => name === b.name);
+        from[i].q.copy(index < 0 ? b.quaternion : follow.base[index]);
       });
       duration = clamp(crossFadeSec, 0.15, 0.35);
       action = state;
+      localTime = 0;
       blend = 0;
     },
     setExpression(expr: PetExpression) {
@@ -202,39 +328,8 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
     },
     update(dt, t) {
       if (disposed) return;
-      pose(bones, action, t);
-      if (pika) {
-        for (const tail of [bones.tail_1, bones.tail_2, bones.tail_3]) tail.rotation.z *= 0.16;
-        bones.tail_0.rotation.y *= 0.5;
-        if (action === "idle") {
-          bones.head.rotation.z *= 0.32;
-          bones.ear_L.rotation.z *= 0.45;
-          bones.ear_R.rotation.z *= 0.45;
-        }
-        if (action === "angry") bones.leg_L.rotation.z = 0.61;
-        if (action === "sleepy") {
-          bones.head.rotation.x *= 0.63;
-          bones.arm_L.rotation.set(-1.079 - 0.087 * sin(2 * t), -0.134, -0.134);
-        }
-        if (action === "bounce_happy") {
-          bones.arm_L.rotation.z += 0.34;
-          bones.arm_R.rotation.z -= 0.34;
-        }
-        if (action === "cast_secondary") bones.arm_R.rotation.z = -2.61;
-        if (action === "charge") {
-          bones.arm_L.rotation.z = 1.06;
-          bones.arm_R.rotation.z = -1.06;
-          bones.arm_L.rotation.x = bones.arm_R.rotation.x = 0.27;
-        }
-        if (action === "walk") {
-          bones.arm_L.rotation.z = 0.54;
-          bones.arm_R.rotation.z = -0.54;
-          bones.arm_L.rotation.x *= 0.53;
-          bones.arm_R.rotation.x *= 0.53;
-          bones.leg_L.rotation.z = 0.22;
-          bones.leg_R.rotation.z = -0.22;
-        }
-      }
+      localTime += dt;
+      pose(bones, rest, action, action === "idle" ? t : localTime);
       const gaze = uniforms.gaze.value.lerp(aim, 1 - Math.exp(-dt * 9));
       bones.head.rotation.y += (gaze.x * PI) / 15;
       bones.head.rotation.x += (gaze.y * PI) / 15;
@@ -244,9 +339,9 @@ export function createRig(petId: PetId = "pikachu", atlas: T.Texture = faceAtlas
         skin.bones.forEach((b, i) => {
           b.quaternion.slerp(from[i].q, weight);
           b.position.lerp(from[i].p, weight);
-          b.scale.lerp(from[i].s, weight);
         });
       }
+      follow.update(dt);
       blinkAt -= dt;
       if (blinkAt <= 0) blinkAt = nextBlink();
       uniforms.blink.value = max(0, 1 - Math.abs(blinkAt - 0.085) / 0.085);
