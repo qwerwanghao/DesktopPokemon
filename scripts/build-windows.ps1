@@ -75,14 +75,14 @@ function Invoke-Step {
 }
 
 $TotalWatch = [System.Diagnostics.Stopwatch]::StartNew()
-$GitSha = (& git rev-parse HEAD).Trim()
-$ShortSha = (& git rev-parse --short HEAD).Trim()
-$GitBranch = (& git branch --show-current).Trim()
+$GitSha = ((& git rev-parse HEAD) -join "").Trim()
+$ShortSha = ((& git rev-parse --short HEAD) -join "").Trim()
+$GitBranch = ((& git branch --show-current) -join "").Trim()
 if (-not $GitBranch) { $GitBranch = "detached" }
 $GitDirty = [bool](& git status --porcelain)
-$RustcVersion = (& rustc --version).Trim()
-$NodeVersion = (& node --version).Trim()
-$NpmVersion = (& npm.cmd --version).Trim()
+$RustcVersion = ((& rustc --version) -join "").Trim()
+$NodeVersion = ((& node --version) -join "").Trim()
+$NpmVersion = ((& npm.cmd --version) -join "").Trim()
 
 Write-Output "Windows build node: $([Environment]::MachineName)"
 Write-Output "VS C++ path: $vcInstall"
