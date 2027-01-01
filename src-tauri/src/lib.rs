@@ -249,12 +249,26 @@ fn set_pet_ignore_cursor_events(window: WebviewWindow, ignore: bool) -> Result<(
     window.set_ignore_cursor_events(ignore).map_err(failure)
 }
 
+fn cursor_sample(
+    position: tauri::Result<PhysicalPosition<f64>>,
+) -> Result<Option<PhysicalPosition<f64>>> {
+    match position {
+        Ok(p) => Ok(Some(p)),
+        // A desktop switch can temporarily make GetCursorPos unavailable.
+        // No hit lets the stage pass clicks through until the next valid poll.
+        Err(tauri::Error::Runtime(tauri_runtime::Error::FailedToGetCursorPosition)) => Ok(None),
+        Err(e) => Err(failure(e)),
+    }
+}
+
 // DOM pointermove stops once click-through is enabled. Return only normalized
 // coordinates relative to our canvas. Never persist cursor samples.
 #[tauri::command]
 fn pet_pointer(window: WebviewWindow) -> Result<Option<[f64; 2]>> {
     require(&window, STAGE)?;
-    let p = window.cursor_position().map_err(failure)?;
+    let Some(p) = cursor_sample(window.cursor_position())? else {
+        return Ok(None);
+    };
     let origin = window.inner_position().map_err(failure)?;
     let size = window.inner_size().map_err(failure)?;
     let x = (p.x - f64::from(origin.x)) / f64::from(size.width);
@@ -618,4 +632,29 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("failed to run DesktopPokemon");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_sample_returns_none_while_unavailable_and_recovers() {
+        let point = PhysicalPosition::new(-200.0, 80.0);
+        assert_eq!(cursor_sample(Ok(point)), Ok(Some(point)));
+        for _ in 0..2 {
+            let unavailable = tauri_runtime::Error::FailedToGetCursorPosition;
+            assert_eq!(cursor_sample(Err(unavailable.into())), Ok(None));
+        }
+        assert_eq!(cursor_sample(Ok(point)), Ok(Some(point)));
+    }
+
+    #[test]
+    fn cursor_sample_preserves_runtime_transport_errors() {
+        let disconnected = tauri_runtime::Error::FailedToReceiveMessage;
+        assert!(matches!(
+            cursor_sample(Err(disconnected.into())),
+            Err(PlatformError::OsFailure(_))
+        ));
+    }
 }
