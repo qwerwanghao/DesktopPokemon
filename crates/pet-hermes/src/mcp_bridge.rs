@@ -28,7 +28,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -49,6 +49,8 @@ pub const MCP_HTTP_PATH: &str = "/mcp";
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Maximum incoming HTTP JSON-RPC request body size (256 KiB).
 const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
+/// Bound on reading HTTP headers and body to prevent slowloris stalls.
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ── PetControlBridge trait & tool DTOs ──────────────────────────────────────
 
@@ -238,7 +240,10 @@ impl McpBridgeServer {
                                 let st = Arc::clone(&state);
                                 async move { Ok::<_, std::convert::Infallible>(handle_http_request(st, req).await) }
                             });
-                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            let conn = http1::Builder::new()
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(HTTP_READ_TIMEOUT)
+                                .serve_connection(io, svc);
                             tokio::pin!(conn);
                             tokio::select! {
                                 _ = conn_cancel.cancelled() => {
@@ -355,20 +360,32 @@ async fn handle_http_request(
         }
     }
 
-    // 6. Read bounded request body.
-    let body_bytes = match read_bounded_body(req.into_body(), MAX_HTTP_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(BodyReadError::TooLarge) => {
+    // 6. Read bounded request body with timeout.
+    let body_bytes = match tokio::time::timeout(
+        HTTP_READ_TIMEOUT,
+        read_bounded_body(req.into_body(), MAX_HTTP_BODY_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(b)) => b,
+        Ok(Err(BodyReadError::TooLarge)) => {
             return json_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 json!({ "error": "payload too large" }),
                 None,
             );
         }
-        Err(BodyReadError::Io) => {
+        Ok(Err(BodyReadError::Io)) => {
             return json_response(
                 StatusCode::BAD_REQUEST,
                 json!({ "error": "failed to read request body" }),
+                None,
+            );
+        }
+        Err(_) => {
+            return json_response(
+                StatusCode::REQUEST_TIMEOUT,
+                json!({ "error": "request body read timed out" }),
                 None,
             );
         }
@@ -415,7 +432,15 @@ async fn read_bounded_body(mut body: Incoming, max: usize) -> Result<Vec<u8>, Bo
 }
 
 fn validate_host_header(headers: &HeaderMap, port: u16) -> bool {
-    let Some(raw) = headers.get("host").and_then(|v| v.to_str().ok()) else {
+    let mut iter = headers.get_all("host").iter();
+    let Some(first) = iter.next() else {
+        return false;
+    };
+    // Reject duplicate Host headers to prevent ambiguity / smuggling.
+    if iter.next().is_some() {
+        return false;
+    }
+    let Ok(raw) = first.to_str() else {
         return false;
     };
     let lower = raw.trim().to_ascii_lowercase();
@@ -425,21 +450,27 @@ fn validate_host_header(headers: &HeaderMap, port: u16) -> bool {
 }
 
 fn validate_origin_header(headers: &HeaderMap) -> bool {
-    let Some(raw) = headers.get("origin").and_then(|v| v.to_str().ok()) else {
-        // Non-browser MCP clients (Hermes Python httpx, curl, tests) omit Origin.
-        return true;
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
+    // Non-browser MCP clients (Hermes Python httpx, curl, tests) omit Origin.
+    // Fail closed if ANY Origin header is non-UTF8, duplicate-evil, or non-loopback.
+    for val in headers.get_all("origin") {
+        let Ok(raw) = val.to_str() else {
+            return false;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Ok(parsed) = url::Url::parse(trimmed) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return false;
+        }
+        if !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+            return false;
+        }
     }
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return false;
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return false;
-    }
-    matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+    true
 }
 
 fn authorize_bearer(headers: &HeaderMap, expected: &RedactedSecret) -> bool {
@@ -907,4 +938,49 @@ pub async fn unregister_desktoppokemon_mcp_cli(
             out.stderr.trim().to_string()
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::HeaderValue;
+
+    #[test]
+    fn origin_validation_rejects_non_utf8_and_duplicate_evil_headers() {
+        // Absent Origin is allowed (non-browser MCP clients).
+        let empty = HeaderMap::new();
+        assert!(validate_origin_header(&empty));
+
+        // Valid loopback Origin is allowed.
+        let mut valid = HeaderMap::new();
+        valid.append("origin", HeaderValue::from_static("http://127.0.0.1:5173"));
+        assert!(validate_origin_header(&valid));
+
+        // Invalid non-UTF8 Origin MUST fail closed (never treated as absent!).
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.append("origin", HeaderValue::from_bytes(b"\xff\xfe").unwrap());
+        assert!(!validate_origin_header(&non_utf8));
+
+        // Duplicate Origin where first is loopback and second is evil MUST fail closed.
+        let mut dup_evil = HeaderMap::new();
+        dup_evil.append("origin", HeaderValue::from_static("http://127.0.0.1:5173"));
+        dup_evil.append("origin", HeaderValue::from_static("https://evil.example"));
+        assert!(!validate_origin_header(&dup_evil));
+    }
+
+    #[test]
+    fn host_validation_rejects_duplicate_and_non_utf8_headers() {
+        let mut ok = HeaderMap::new();
+        ok.append("host", HeaderValue::from_static("127.0.0.1:4321"));
+        assert!(validate_host_header(&ok, 4321));
+
+        let mut dup = HeaderMap::new();
+        dup.append("host", HeaderValue::from_static("127.0.0.1:4321"));
+        dup.append("host", HeaderValue::from_static("evil.example"));
+        assert!(!validate_host_header(&dup, 4321));
+
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.append("host", HeaderValue::from_bytes(b"\xff\xfe").unwrap());
+        assert!(!validate_host_header(&non_utf8, 4321));
+    }
 }

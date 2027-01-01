@@ -483,7 +483,7 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                             "id": id,
                                             "result": {
                                                 "sessions": [
-                                                    { "id": "sess-1", "title": "First chat", "preview": "hello", "message_count": 2 }
+                                                    { "id": "sess-1", "session_id": "sess-1", "title": "First chat", "preview": Value::Null, "message_count": 2 }
                                                 ]
                                             }
                                         }),
@@ -498,9 +498,68 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                                     "stored_session_id": format!("stored-{n}"),
                                                     "message_count": 0,
                                                     "messages": [],
-                                                    "info": { "model": "gpt-5" }
+                                                    "info": { "model": "gpt-5" },
+                                                    "revision": 1,
+                                                    "execution_generation": 1,
+                                                    "open_requests": Value::Null
                                                 }
                                             })
+                                        }
+                                        "session.mutate" => {
+                                            // Enforce real Hermes canonical contract: SessionMutateParams forbids `profile`.
+                                            if params.get("profile").is_some() {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4001,
+                                                        "message": "invalid_params",
+                                                        "data": { "reason": "invalid_params", "fields": ["profile"] }
+                                                    }
+                                                })
+                                            } else {
+                                                let rev = params["expected_revision"].as_u64().unwrap_or(0) + 1;
+                                                let op = params["operation"].as_str().unwrap_or("");
+                                                let title = params["payload"].get("title").cloned().unwrap_or(Value::Null);
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "session_id": params["session_id"],
+                                                        "operation": op,
+                                                        "revision": rev,
+                                                        "title": title
+                                                    }
+                                                })
+                                            }
+                                        }
+                                        "session.prune" => {
+                                            let ids: Vec<String> = params
+                                                .get("ids")
+                                                .and_then(Value::as_array)
+                                                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                                                .unwrap_or_default();
+                                            if ids.iter().any(|s| s == "sess-busy-skip") {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "deleted": 0,
+                                                        "skipped": 1,
+                                                        "skipped_ids": ids
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "deleted": ids.len(),
+                                                        "skipped": 0,
+                                                        "skipped_ids": []
+                                                    }
+                                                })
+                                            }
                                         }
                                         "session.resume" => {
                                             let sid = params["session_id"].as_str().unwrap_or("sess-1");
@@ -535,11 +594,26 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                                 "session_key": params["session_id"]
                                             }
                                         }),
-                                        "session.delete" => json!({
-                                            "jsonrpc": "2.0",
-                                            "id": id,
-                                            "result": { "deleted": params["session_id"] }
-                                        }),
+                                        "session.delete" => {
+                                            if cfg.session_authority {
+                                                // Canonical sockets reject legacy session.delete with -32601.
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": -32601,
+                                                        "message": "unknown method: session.delete",
+                                                        "data": { "reason": "unknown_method" }
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": { "deleted": params["session_id"] }
+                                                })
+                                            }
+                                        }
                                         "prompt.submit" => json!({
                                             "jsonrpc": "2.0",
                                             "id": id,
@@ -2047,4 +2121,191 @@ esac
     assert!(logged.contains("gateway service-status --json\n"));
     assert!(logged.contains("-p u76ae-u5361-u4e18 gateway attach --json --recover --timeout 15\n"));
     assert!(logged.contains("-p u76ae-u5361-u4e18 memory reset --yes --target user\n"));
+}
+
+// ── Test 12: Canonical session.mutate omits `profile` & session.prune skipped fails ──
+
+#[tokio::test]
+async fn canonical_session_mutate_omits_profile_and_prune_skipped_returns_error() {
+    let gw = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        ..MockGatewayConfig::default()
+    })
+    .await;
+    let client = HermesClient::start_direct(
+        gw.ws_url(),
+        RedactedTicket::new("tok-canonical").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    client.wait_connected(Duration::from_secs(3)).await.unwrap();
+
+    // 1. session.create returns `"open_requests": null` and `revision: 1`, `execution_generation: 1`.
+    let created = client
+        .create_session(CreateSessionParams {
+            profile: Some("u76ae-u5361-u4e18".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(created.open_requests.is_empty());
+
+    // 2. list_sessions handles `"preview": null` cleanly.
+    let listed = client
+        .list_sessions(ListSessionsParams::default())
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].preview, "");
+
+    // 3. Canonical rename, rewind+submit, and delete MUST NOT send `profile` in `session.mutate`.
+    let renamed = client
+        .rename_session(
+            &created.session_id,
+            "Canonical Title",
+            Some("u76ae-u5361-u4e18"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.title, "Canonical Title");
+
+    let _submitted = client
+        .submit_prompt(SubmitPromptParams {
+            session_id: created.session_id.clone(),
+            text: "Rewind canonical".into(),
+            profile: Some("u76ae-u5361-u4e18".into()),
+            regenerate_from_row_id: Some(7),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let deleted = client
+        .delete_session(&created.session_id, Some("u76ae-u5361-u4e18"))
+        .await
+        .unwrap();
+    assert_eq!(deleted.deleted, created.session_id);
+
+    // 4. Canonical fallback to `session.prune` when no fence is cached: skipped session MUST fail!
+    let skip_err = client
+        .delete_session("sess-busy-skip", Some("u76ae-u5361-u4e18"))
+        .await
+        .expect_err("skipped prune must return error, not false Ok");
+    assert!(matches!(skip_err, HermesError::Rpc(_)));
+
+    // Confirm all 3 session.mutate calls omitted `profile`.
+    let mutate_rpcs: Vec<_> = gw
+        .rpcs()
+        .into_iter()
+        .filter(|r| r.method == "session.mutate")
+        .collect();
+    assert_eq!(mutate_rpcs.len(), 3);
+    for rpc in &mutate_rpcs {
+        assert!(
+            rpc.params.get("profile").is_none(),
+            "session.mutate must not contain profile: {:?}",
+            rpc.params
+        );
+    }
+
+    client.disconnect().await;
+    gw.shutdown();
+}
+
+// ── Test 13: Explicit JSON `null` deserialization across Hermes wire models ──
+
+#[test]
+fn wire_models_deserialize_explicit_json_nulls_cleanly() {
+    let snap: pet_hermes::SessionSnapshot = serde_json::from_value(json!({
+        "session_id": "s1",
+        "message_count": null,
+        "messages": null,
+        "open_requests": null
+    }))
+    .expect("SessionSnapshot with nulls");
+    assert_eq!(snap.session_id, "s1");
+    assert!(snap.messages.is_empty());
+    assert!(snap.open_requests.is_empty());
+
+    let row: pet_hermes::SessionSummary = serde_json::from_value(json!({
+        "id": "s1",
+        "title": null,
+        "preview": null,
+        "message_count": null
+    }))
+    .expect("SessionSummary with nulls");
+    assert_eq!(row.title, "");
+    assert_eq!(row.preview, "");
+
+    let since: pet_hermes::SessionEventsSinceResult = serde_json::from_value(json!({
+        "events": null,
+        "latest_seq": null,
+        "truncated": null,
+        "count": null,
+        "open_requests": null
+    }))
+    .expect("SessionEventsSinceResult with nulls");
+    assert!(since.events.is_empty());
+    assert!(since.open_requests.is_empty());
+
+    let resumed: pet_hermes::SessionResumedResult = serde_json::from_value(json!({
+        "capabilities_result": null,
+        "skin_etag": null,
+        "per_session_replay": null,
+        "open_requests": null
+    }))
+    .expect("SessionResumedResult with nulls");
+    assert!(resumed.per_session_replay.is_empty());
+    assert!(resumed.open_requests.is_empty());
+}
+
+// ── Test 14: Duplicate Origin/Host over raw HTTP rejected with 403 ──────────
+
+#[tokio::test]
+async fn mcp_bridge_rejects_duplicate_origin_and_host_headers_over_tcp() {
+    let bridge = Arc::new(MockPetBridge::default());
+    let cancel = CancellationToken::new();
+    let server = McpBridgeServer::start(bridge, cancel).await.unwrap();
+    let addr = server.addr();
+    let auth = format!("Bearer {}", server.token().expose());
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}"#;
+
+    // Duplicate Origin: first loopback, second evil -> 403 Forbidden.
+    let raw_dup_origin = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:3000\r\nOrigin: https://evil.example\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        addr.port(),
+        body.len()
+    );
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(raw_dup_origin.as_bytes()).await.unwrap();
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).await.unwrap();
+    let first_line = String::from_utf8_lossy(&resp)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert!(first_line.contains("403"), "expected 403, got {first_line}");
+
+    // Duplicate Host -> 403 Forbidden.
+    let raw_dup_host = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nHost: evil.example\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        addr.port(),
+        body.len()
+    );
+    let mut stream2 = TcpStream::connect(addr).await.unwrap();
+    stream2.write_all(raw_dup_host.as_bytes()).await.unwrap();
+    let mut resp2 = Vec::new();
+    stream2.read_to_end(&mut resp2).await.unwrap();
+    let first_line2 = String::from_utf8_lossy(&resp2)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        first_line2.contains("403") || first_line2.contains("400"),
+        "expected 403/400 on duplicate Host, got {first_line2}"
+    );
+
+    server.shutdown().await;
 }

@@ -14,7 +14,7 @@
 use crate::discover::{
     attach_gateway_with_options, validate_gateway_ws_url, AttachOptions, AttachResult,
 };
-use crate::error::{HermesError, JSON_RPC_METHOD_NOT_FOUND};
+use crate::error::{HermesError, RpcError, JSON_RPC_METHOD_NOT_FOUND};
 use crate::persona::{self, ProfileMemoryFiles};
 use crate::protocol::{
     disclosure_from_config_show, disclosure_from_full_config, ApprovalRequestPayload,
@@ -898,9 +898,6 @@ impl HermesClient {
                 map.insert("expected_revision".into(), json!(expected_revision));
                 map.insert("operation".into(), Value::String("rename".into()));
                 map.insert("payload".into(), json!({ "title": title }));
-                if let Some(p) = profile {
-                    map.insert("profile".into(), Value::String(p.into()));
-                }
                 match self
                     .call_rpc::<Value>("session.mutate", Value::Object(map))
                     .await
@@ -976,9 +973,6 @@ impl HermesClient {
                 }
                 map.insert("operation".into(), Value::String("delete".into()));
                 map.insert("payload".into(), json!({}));
-                if let Some(p) = profile {
-                    map.insert("profile".into(), Value::String(p.into()));
-                }
                 match self
                     .call_rpc_with_timeout::<Value>("session.mutate", Value::Object(map), timeout)
                     .await
@@ -995,13 +989,27 @@ impl HermesClient {
                 match self.call_legacy_delete(session_id, profile, timeout).await {
                     Ok(res) => Ok(res),
                     Err(HermesError::Rpc(err)) if err.is_method_not_found() => {
-                        let _val: Value = self
+                        let val: Value = self
                             .call_rpc_with_timeout(
                                 "session.prune",
                                 json!({ "ids": [session_id] }),
                                 timeout,
                             )
                             .await?;
+                        let deleted_count = val.get("deleted").and_then(Value::as_u64).unwrap_or(0);
+                        let was_skipped = val
+                            .get("skipped_ids")
+                            .and_then(Value::as_array)
+                            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(session_id)));
+                        if deleted_count == 0 || was_skipped {
+                            return Err(HermesError::Rpc(RpcError {
+                                code: 4001,
+                                message: format!(
+                                    "session '{session_id}' was not deleted (skipped by gateway)"
+                                ),
+                                data: Some(val),
+                            }));
+                        }
                         Ok(DeleteSessionResult {
                             deleted: session_id.to_string(),
                         })
@@ -1100,9 +1108,6 @@ impl HermesClient {
                     }
                     rewind.insert("operation".into(), Value::String("rewind".into()));
                     rewind.insert("payload".into(), json!({ "target_message_id": row_id }));
-                    if let Some(p) = &params.profile {
-                        rewind.insert("profile".into(), Value::String(p.clone()));
-                    }
                     let rewound: Value = self
                         .call_rpc("session.mutate", Value::Object(rewind))
                         .await?;
@@ -1829,6 +1834,10 @@ async fn perform_handshake(
                 Err(HermesError::Rpc(err)) if err.is_method_not_found() => {
                     // Graceful same-socket fallback to `client.capabilities` + `session.events.since`.
                 }
+                Err(HermesError::Disconnected(_) | HermesError::NotConnected) => {
+                    flush_all_replay_holds(&inner);
+                    return;
+                }
                 Err(_) => {
                     // Other refusal / timeout on hello: fall back on same socket rather than redialing.
                 }
@@ -1838,7 +1847,7 @@ async fn perform_handshake(
 
     if !hello_succeeded {
         // Legacy capabilities announcement.
-        if let Ok(raw_caps) = inner
+        match inner
             .raw_rpc(
                 "client.capabilities",
                 json!({ "server_requests": true }),
@@ -1846,8 +1855,21 @@ async fn perform_handshake(
             )
             .await
         {
-            if let Ok(caps) = serde_json::from_value::<ClientCapabilitiesResult>(raw_caps) {
-                adopt_capabilities(&inner, caps);
+            Ok(raw_caps) => {
+                if let Ok(caps) = serde_json::from_value::<ClientCapabilitiesResult>(raw_caps) {
+                    adopt_capabilities(&inner, caps);
+                }
+            }
+            Err(
+                HermesError::Disconnected(_)
+                | HermesError::NotConnected
+                | HermesError::RpcTimeout { .. },
+            ) => {
+                flush_all_replay_holds(&inner);
+                return;
+            }
+            Err(HermesError::Rpc(_)) | Err(_) => {
+                // Older backend may refuse `client.capabilities` with -32601; continue on same socket.
             }
         }
 

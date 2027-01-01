@@ -7,10 +7,19 @@
 
 use crate::error::RpcError;
 use crate::secret::RedactedSecret;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
+
+/// Deserialize a field as `T::default()` when missing OR explicitly JSON `null`.
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Canonical WebSocket subprotocol name echoed by Hermes gateway on `/api/ws`.
 pub const GATEWAY_WS_PROTOCOL: &str = "hermes-gateway-v1";
@@ -118,19 +127,19 @@ pub struct ClientCapabilitiesParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ClientCapabilitiesResult {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub server_requests: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub declines_not_shown: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub canonical_clarify_batch: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub client_activity: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub client_activity_connection: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub project_sessions_paging: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub device_bridge: bool,
 }
 
@@ -158,9 +167,9 @@ pub struct OpenRequestEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionReplaySnapshot {
     pub session_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub events: Vec<RawGatewayEvent>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub latest_seq: u64,
     #[serde(default)]
     pub last_sequence: Option<u64>,
@@ -168,11 +177,11 @@ pub struct SessionReplaySnapshot {
     pub epoch: Option<String>,
     #[serde(default)]
     pub replay_epoch: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub truncated: bool,
     #[serde(default)]
     pub snapshot_required: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub count: usize,
     #[serde(default)]
     pub error: Option<String>,
@@ -182,33 +191,33 @@ pub struct SessionReplaySnapshot {
 pub struct SessionResumedResult {
     #[serde(default)]
     pub capabilities_result: Option<ClientCapabilitiesResult>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub skin_etag: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub per_session_replay: Vec<SessionReplaySnapshot>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub open_requests: Vec<OpenRequestEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SessionEventsSinceResult {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub events: Vec<RawGatewayEvent>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub latest_seq: u64,
     #[serde(default)]
     pub last_sequence: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub truncated: bool,
     #[serde(default)]
     pub snapshot_required: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub count: usize,
     #[serde(default)]
     pub epoch: Option<String>,
     #[serde(default)]
     pub replay_epoch: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub open_requests: Vec<OpenRequestEntry>,
 }
 
@@ -217,15 +226,15 @@ pub struct SessionEventsSinceResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProfileSessionPreview {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub preview: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub started_at: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub last_active: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub message_count: usize,
     #[serde(default)]
     pub live_message_count: Option<usize>,
@@ -235,25 +244,25 @@ pub struct ProfileSessionPreview {
 pub struct ProfileRow {
     pub name: String,
     pub path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub is_default: bool,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub display_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub display_name_from_machine: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub skill_count: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub previous_names: Vec<String>,
     #[serde(default)]
     pub last_session: Option<ProfileSessionPreview>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub has_avatar: bool,
     #[serde(default)]
     pub ui_meta: Option<Value>,
@@ -261,11 +270,11 @@ pub struct ProfileRow {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ProfilesListResult {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub profiles: Vec<ProfileRow>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub bot_mode_protocol: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub install_id: String,
 }
 
@@ -294,15 +303,15 @@ pub struct CreateProfileParams {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct CreateProfileResult {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub ok: bool,
     pub name: String,
     pub path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub soul_written: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub model_set: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub warnings: Vec<String>,
 }
 
@@ -346,9 +355,9 @@ pub struct ConfigureProfileResult {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ProfileModelPin {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub provider: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub default: String,
 }
 
@@ -371,19 +380,19 @@ pub struct ProfileMcpEntry {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ProfileDescription {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub soul: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub model: ProfileModelPin,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub skills: Vec<ProfileCapabilityEntry>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub toolsets: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub toolsets_pinned: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub mcp_servers: Vec<ProfileMcpEntry>,
 }
 
@@ -417,13 +426,13 @@ pub struct SessionSummary {
     pub session_id: Option<String>,
     #[serde(default)]
     pub resolved_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub preview: String,
     #[serde(default)]
     pub started_at: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub message_count: usize,
     #[serde(default)]
     pub live_message_count: Option<usize>,
@@ -488,9 +497,9 @@ pub struct SessionSnapshot {
     pub session_id: String,
     #[serde(default)]
     pub stored_session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub message_count: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub messages: Vec<TranscriptMessage>,
     #[serde(default)]
     pub info: Value,
@@ -510,13 +519,15 @@ pub struct SessionSnapshot {
     pub last_sequence: Option<u64>,
     #[serde(default)]
     pub subscription_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub open_requests: Vec<OpenRequestEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SessionHistory {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub count: usize,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub messages: Vec<TranscriptMessage>,
     #[serde(default)]
     pub fork_after_row_id: Option<i64>,
@@ -596,9 +607,9 @@ pub enum TurnStatus {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PersistedTurn {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub row_ids: Vec<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub complete: bool,
     #[serde(default)]
     pub user_row_id: Option<i64>,
@@ -662,12 +673,13 @@ pub struct ApprovalJob {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ApprovalRequestPayload {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub request_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub command: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub choices: Vec<ApprovalChoice>,
     #[serde(default)]
     pub allow_permanent: Option<bool>,
@@ -705,13 +717,13 @@ pub struct ClarifyQuestion {
     pub question: String,
     #[serde(default)]
     pub choices: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub multi_select: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClarifyRequestPayload {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub questions: Vec<ClarifyQuestion>,
     #[serde(default)]
     pub answers: Option<BTreeMap<String, Option<String>>>,
@@ -721,7 +733,7 @@ pub struct ClarifyRequestPayload {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SudoRequestPayload {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub command: String,
 }
 
@@ -943,13 +955,13 @@ pub struct ConfigGetResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigSection {
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub rows: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ConfigShowResult {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub sections: Vec<ConfigSection>,
 }
 
@@ -1112,12 +1124,12 @@ pub struct McpProbeTool {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct McpServersTestResult {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub ok: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tools: Vec<McpProbeTool>,
     #[serde(default)]
     pub error: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub oauth_needed: bool,
 }

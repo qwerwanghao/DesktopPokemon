@@ -246,12 +246,26 @@ pub fn write_profile_soul(profile_dir: &Path, content: &str) -> Result<(), Herme
         HermesError::InvalidProfilePath("SOUL.md target has no parent directory".into())
     })?;
 
-    // Write to a uniquely named temporary sibling in the same directory for atomic replace.
+    // Create a uniquely named temporary sibling with O_CREAT|O_EXCL and fsync before atomic replace.
     let tmp_name = format!(".SOUL.md.tmp.{}", Uuid::new_v4().simple());
     let tmp_path = parent.join(tmp_name);
-    std::fs::write(&tmp_path, content.as_bytes())?;
+    {
+        use std::io::Write as _;
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        if let Err(err) = tmp_file
+            .write_all(content.as_bytes())
+            .and_then(|()| tmp_file.sync_all())
+        {
+            drop(tmp_file);
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(HermesError::Io(err));
+        }
+    }
 
-    // Re-check target is not a symlink right before rename.
+    // Re-check target is not a symlink right before rename; propagate non-NotFound errors.
     match std::fs::symlink_metadata(&target) {
         Ok(meta) if meta.file_type().is_symlink() => {
             let _ = std::fs::remove_file(&tmp_path);
@@ -260,7 +274,12 @@ pub fn write_profile_soul(profile_dir: &Path, content: &str) -> Result<(), Herme
                 target.display()
             )));
         }
-        Ok(_) | Err(_) => {}
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(HermesError::Io(err));
+        }
     }
 
     if let Err(err) = std::fs::rename(&tmp_path, &target) {

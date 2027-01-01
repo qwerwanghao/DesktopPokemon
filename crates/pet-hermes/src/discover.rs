@@ -533,7 +533,11 @@ pub fn parse_attach_json(
     })
 }
 
-/// Validate that a gateway URL uses `ws://` or `wss://` with a valid host.
+/// Validate that a gateway URL uses `ws://` (loopback only) or `wss://` with a valid host.
+///
+/// SECURITY: Cleartext `ws://` is restricted strictly to loopback addresses so the
+/// single-use session ticket (`hermes-gateway-ticket.<secret>`) is never sent unencrypted
+/// over a non-loopback network.
 pub fn validate_gateway_ws_url(raw: &str) -> Result<url::Url, HermesError> {
     let parsed = url::Url::parse(raw)
         .map_err(|e| HermesError::InvalidUrl(format!("failed to parse URL: {e}")))?;
@@ -543,8 +547,21 @@ pub fn validate_gateway_ws_url(raw: &str) -> Result<url::Url, HermesError> {
             parsed.scheme()
         )));
     }
-    if parsed.host_str().is_none() {
+    let Some(host) = parsed.host() else {
         return Err(HermesError::InvalidUrl("URL is missing host".into()));
+    };
+    if parsed.scheme() == "ws" {
+        let is_loopback = match host {
+            url::Host::Ipv4(ip) => ip.is_loopback(),
+            url::Host::Ipv6(ip) => ip.is_loopback(),
+            url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        };
+        if !is_loopback {
+            return Err(HermesError::InvalidUrl(
+                "cleartext ws:// is only allowed for loopback hosts; use wss:// for remote gateways"
+                    .into(),
+            ));
+        }
     }
     Ok(parsed)
 }
@@ -710,5 +727,26 @@ mod tests {
         assert!(validate_profile_name("../etc").is_err());
         assert!(validate_profile_name("a/b").is_err());
         assert!(validate_profile_name("a\\b").is_err());
+    }
+
+    #[test]
+    fn ws_url_validation_restricts_cleartext_ws_to_loopback() {
+        assert!(validate_gateway_ws_url("ws://127.0.0.1:8642/api/ws").is_ok());
+        assert!(validate_gateway_ws_url("ws://localhost:8642/api/ws").is_ok());
+        assert!(validate_gateway_ws_url("ws://[::1]:8642/api/ws").is_ok());
+        assert!(validate_gateway_ws_url("wss://hermes.example.com/api/ws").is_ok());
+
+        assert!(matches!(
+            validate_gateway_ws_url("ws://192.168.1.50:8642/api/ws"),
+            Err(HermesError::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            validate_gateway_ws_url("ws://hermes.example.com/api/ws"),
+            Err(HermesError::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            validate_gateway_ws_url("http://127.0.0.1:8642/api/ws"),
+            Err(HermesError::InvalidUrl(_))
+        ));
     }
 }
