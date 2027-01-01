@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { petLabels, pets, type PetId } from "../../engine3d/types";
 import { userMessage } from "../shared/errors";
 import {
@@ -47,6 +47,11 @@ const GATEWAY_LABELS: Record<HermesStatus["gateway_state"], string> = {
 
 const PROFILE_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
+export function formatHermesVersion(version: string): string {
+  const clean = version.trim().replace(/^v/i, "");
+  return clean ? `v${clean}` : "";
+}
+
 export function Hermes({
   api,
   initialStatus,
@@ -90,6 +95,9 @@ export function Hermes({
   const isConnected = isEnabled && status.connection_state === "connected";
   const connMeta = connectionStateMeta[status.connection_state];
   const soulDirty = persona !== null && soulDraft !== persona.soul_markdown;
+  const loadedConnectedRef = useRef(false);
+  const activeProfileRef = useRef<string | undefined>(status.active_profile ?? undefined);
+  activeProfileRef.current = status.active_profile ?? undefined;
 
   function notify(text: string, isError = false) {
     setFeedback(isError ? null : text);
@@ -98,17 +106,23 @@ export function Hermes({
   }
 
   async function loadConnectedData(client: HermesHubApi, preferredProfile?: string) {
-    const nextProfiles = await client.listProfiles();
-    setProfiles(nextProfiles);
-    const chosen =
-      preferredProfile && nextProfiles.some((p) => p.name === preferredProfile)
-        ? preferredProfile
-        : nextProfiles.find((p) => p.is_default)?.name ?? nextProfiles[0]?.name ?? "default";
-    setSelectedProfile(chosen);
-    if (nextProfiles.length > 0 || preferredProfile) {
-      const nextPersona = await client.getPersonaMemory(chosen);
-      setPersona(nextPersona);
-      setSoulDraft(nextPersona.soul_markdown);
+    loadedConnectedRef.current = true;
+    try {
+      const nextProfiles = await client.listProfiles();
+      setProfiles(nextProfiles);
+      const chosen =
+        preferredProfile && nextProfiles.some((p) => p.name === preferredProfile)
+          ? preferredProfile
+          : nextProfiles.find((p) => p.is_default)?.name ?? nextProfiles[0]?.name ?? "default";
+      setSelectedProfile(chosen);
+      if (nextProfiles.length > 0 || preferredProfile) {
+        const nextPersona = await client.getPersonaMemory(chosen);
+        setPersona(nextPersona);
+        setSoulDraft(nextPersona.soul_markdown);
+      }
+    } catch (e) {
+      loadedConnectedRef.current = false;
+      throw e;
     }
   }
 
@@ -121,7 +135,7 @@ export function Hermes({
         if (!alive) return;
         setStatus(nextStatus);
         setSettings(nextSettings);
-        if (nextSettings.enabled && nextStatus.connection_state === "connected") {
+        if (nextSettings.enabled && nextStatus.connection_state === "connected" && !loadedConnectedRef.current) {
           await loadConnectedData(api, nextStatus.active_profile ?? undefined);
         }
       } catch (e) {
@@ -146,6 +160,23 @@ export function Hermes({
     };
   }, [api]);
 
+  // Reload profiles & persona whenever connection transitions to connected (e.g. via connection_changed event).
+  useEffect(() => {
+    if (!api) return;
+    if (!isConnected) {
+      loadedConnectedRef.current = false;
+      return;
+    }
+    if (loadedConnectedRef.current) return;
+    let alive = true;
+    void loadConnectedData(api, activeProfileRef.current).catch((e) => {
+      if (alive) setLocalError(userMessage(e, "无法加载 Hermes 智能体列表，请稍后重试。"));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [api, isConnected]);
+
   async function handleProbe() {
     if (!api) return;
     setProbing(true);
@@ -153,9 +184,10 @@ export function Hermes({
     try {
       const next = await api.probe();
       setStatus(next);
+      const ver = next.version ? ` ${formatHermesVersion(next.version)}` : "";
       notify(
         next.installed
-          ? `已检测到本机 Hermes${next.version ? ` v${next.version}` : ""}（网关：${GATEWAY_LABELS[next.gateway_state]}）。`
+          ? `已检测到本机 Hermes${ver}（网关：${GATEWAY_LABELS[next.gateway_state]}）。`
           : "未在本机检测到 Hermes CLI。",
       );
     } catch (e) {
@@ -340,7 +372,9 @@ export function Hermes({
             <Tag tone={!isEnabled ? "" : isConnected ? "good" : connMeta.tone}>
               {!isEnabled ? "未开启" : connMeta.label}
             </Tag>
-            {status.version && <Tag>v{status.version}</Tag>}
+            {status.version && formatHermesVersion(status.version) && (
+              <Tag>{formatHermesVersion(status.version)}</Tag>
+            )}
           </div>
           <label className="check">
             <input

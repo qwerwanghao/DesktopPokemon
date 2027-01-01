@@ -275,7 +275,7 @@ export function MessageStreamView({
               </div>
               {msg.error && (
                 <p className="chat-msg-error" role="alert">
-                  {msg.error}
+                  {userMessage(msg.error, "回复生成失败，请稍后重试。")}
                 </p>
               )}
               {!msg.streaming && msg.content && (
@@ -447,7 +447,7 @@ export function VoiceComposerBar({
       {(voice?.available === false || voice?.error) && (
         <p className="chat-voice-fallback" role="status">
           {voice?.error
-            ? `${voice.error} · 已保留文字输入，可直接打字。`
+            ? `${userMessage(voice.error, "语音暂时不可用")} · 已保留文字输入，可直接打字。`
             : "麦克风不可用，已切换为文字输入。"}
         </p>
       )}
@@ -518,6 +518,90 @@ export function VoiceComposerBar({
       </div>
     </form>
   );
+}
+
+export function applyConnectionChangedEvent(
+  prev: HermesStatus | undefined,
+  event: Extract<HermesEvent, { type: "connection_changed" }>,
+  fallbackProfile?: string,
+): HermesStatus {
+  const gatewayState =
+    event.gateway_state ??
+    prev?.gateway_state ??
+    (event.connection_state === "connected" ? "running" : "unknown");
+  if (!prev) {
+    return {
+      enabled: true,
+      installed: true,
+      version: null,
+      gateway_state: gatewayState,
+      connection_state: event.connection_state,
+      active_profile: fallbackProfile ?? null,
+      error: event.error ?? null,
+      mcp_bridge_running: false,
+    };
+  }
+  return {
+    ...prev,
+    connection_state: event.connection_state,
+    gateway_state: gatewayState,
+    error: event.error ?? null,
+  };
+}
+
+export interface VoiceTranscriptDedupeState {
+  turnId: number;
+  turnActive: boolean;
+  turnCommitted: boolean;
+  lastText: string;
+  lastAt: number;
+}
+
+export function shouldCommitVoiceTranscript(
+  state: VoiceTranscriptDedupeState,
+  rawTranscript: string,
+  nowMs: number = Date.now(),
+  stopTurnId?: number,
+): string | null {
+  const text = rawTranscript.trim();
+  if (!text) return null;
+  if (stopTurnId !== undefined) {
+    if (stopTurnId !== state.turnId || state.turnCommitted) return null;
+    state.turnCommitted = true;
+    state.turnActive = false;
+    state.lastText = text;
+    state.lastAt = nowMs;
+    return text;
+  }
+  if (state.turnActive && state.turnCommitted) return null;
+  if (state.lastText === text && nowMs - state.lastAt < 2000) return null;
+  if (state.turnActive) state.turnCommitted = true;
+  state.lastText = text;
+  state.lastAt = nowMs;
+  return text;
+}
+
+export function planRegenerate(
+  messages: readonly ChatMessage[],
+  assistantMessageId: string,
+): { promptText: string; sliced: ChatMessage[]; snapshot: ChatMessage[]; rowId?: number } | null {
+  const idx = messages.findIndex((m) => m.id === assistantMessageId);
+  if (idx <= 0) return null;
+  const target = messages[idx];
+  let promptText = "";
+  for (let i = idx - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      promptText = messages[i].content;
+      break;
+    }
+  }
+  if (!promptText) return null;
+  return {
+    promptText,
+    sliced: messages.slice(0, idx),
+    snapshot: [...messages],
+    rowId: target.row_id,
+  };
 }
 
 export interface ChatWindowProps {
@@ -592,10 +676,15 @@ export function ChatWindow({
   activeSessionRef.current = activeSessionId;
   const settingsRef = useRef<HermesSettings | undefined>(settings);
   settingsRef.current = settings;
-  const profileRef = useRef<string | undefined>(profile ?? status?.active_profile ?? undefined);
-  profileRef.current = profile ?? status?.active_profile ?? undefined;
   const ephemeralRef = useRef(ephemeral);
   ephemeralRef.current = ephemeral;
+  const voiceDedupeRef = useRef<VoiceTranscriptDedupeState>({
+    turnId: 0,
+    turnActive: false,
+    turnCommitted: false,
+    lastText: "",
+    lastAt: 0,
+  });
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -621,17 +710,20 @@ export function ChatWindow({
 
     const loadInitial = async () => {
       try {
-        const [nextStatus, nextSettings, nextSessions, nextVoice] = await Promise.all([
+        const [nextStatus, nextSettings, nextVoice] = await Promise.all([
           api.getStatus?.(),
           api.getSettings?.(),
-          api.listSessions(profile),
           api.getVoiceState?.(),
         ]);
         if (!alive) return;
         if (nextStatus) setStatus(nextStatus);
         if (nextSettings) setSettings(nextSettings);
-        setSessions(nextSessions);
         if (nextVoice) setVoice(nextVoice);
+        const resolvedProfile =
+          profile ?? nextSettings?.pet_profiles[pet] ?? nextStatus?.active_profile ?? undefined;
+        const nextSessions = await api.listSessions(resolvedProfile);
+        if (!alive) return;
+        setSessions(nextSessions);
       } catch (e) {
         if (alive) setError(userMessage(e, "无法加载 Hermes 对话状态，请检查连接。"));
       }
@@ -641,16 +733,7 @@ export function ChatWindow({
     const handleEvent = (event: HermesEvent) => {
       switch (event.type) {
         case "connection_changed":
-          setStatus((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  connection_state: event.connection_state,
-                  gateway_state: event.gateway_state ?? prev.gateway_state,
-                  error: event.error ?? null,
-                }
-              : prev,
-          );
+          setStatus((prev) => applyConnectionChangedEvent(prev, event, boundProfileRef.current));
           break;
         case "message_start":
           if (event.session_id === activeSessionRef.current) {
@@ -666,7 +749,7 @@ export function ChatWindow({
                   content: "",
                   created_at: Date.now(),
                   streaming: true,
-                  profile: event.profile ?? profileRef.current,
+                  profile: event.profile ?? boundProfileRef.current,
                   pet_id: pet,
                   tools: [],
                 },
@@ -727,7 +810,7 @@ export function ChatWindow({
             );
             if (settingsRef.current?.voice_auto_tts && event.content && api.speakText) {
               setSpeakingMessageId(event.message_id);
-              void api.speakText(event.message_id, event.content, profileRef.current).catch(() => {
+              void api.speakText(event.message_id, event.content, boundProfileRef.current).catch(() => {
                 setSpeakingMessageId(null);
               });
             }
@@ -829,14 +912,8 @@ export function ChatWindow({
           }));
           break;
         case "voice_transcript": {
-          const transcript = event.transcript.trim();
           setVoice((prev) => ({ ...prev, recording: false, partial: "", level: 0 }));
-          if (!transcript) break;
-          if (settingsRef.current?.voice_auto_send) {
-            void sendPromptText(transcript);
-          } else {
-            setComposerText((prev) => (prev ? `${prev} ${transcript}` : transcript));
-          }
+          commitVoiceTranscript(event.transcript);
           break;
         }
         case "voice_interrupted":
@@ -884,7 +961,29 @@ export function ChatWindow({
     return created.id;
   }
 
-  async function sendPromptText(text: string, regenerateFromRowId?: number) {
+  function commitVoiceTranscript(rawTranscript: string, stopTurnId?: number) {
+    const transcript = shouldCommitVoiceTranscript(
+      voiceDedupeRef.current,
+      rawTranscript,
+      Date.now(),
+      stopTurnId,
+    );
+    if (!transcript) return;
+    if (settingsRef.current?.voice_auto_send) {
+      void sendPromptText(transcript);
+    } else {
+      setComposerText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+    }
+  }
+
+  async function sendPromptText(
+    text: string,
+    options?: {
+      regenerateFromRowId?: number;
+      isRegenerate?: boolean;
+      restoreMessagesOnError?: ChatMessage[];
+    },
+  ) {
     if (!api) {
       setError("未连接 Hermes 服务，无法发送消息。");
       return;
@@ -894,7 +993,7 @@ export function ChatWindow({
     if (!trimmed) return;
     try {
       const sid = await ensureSession();
-      if (regenerateFromRowId === undefined) {
+      if (!options?.isRegenerate) {
         const userMsg: ChatMessage = {
           id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           role: "user",
@@ -910,10 +1009,13 @@ export function ChatWindow({
         text: trimmed,
         profile: boundProfileRef.current,
         ephemeral: ephemeralRef.current,
-        regenerateFromRowId,
+        regenerateFromRowId: options?.regenerateFromRowId,
       });
     } catch (e) {
       setStreaming(false);
+      if (options?.restoreMessagesOnError) {
+        setMessages(options.restoreMessagesOnError);
+      }
       setError(userMessage(e, "发送失败，请稍后重试。"));
     }
   }
@@ -1018,25 +1120,21 @@ export function ChatWindow({
   }
 
   function handleRegenerate(assistantMsg: ChatMessage) {
-    const idx = messages.findIndex((m) => m.id === assistantMsg.id);
-    if (idx <= 0) return;
-    let promptText = "";
-    for (let i = idx - 1; i >= 0; i--) {
-      if (messages[i].role === "user") {
-        promptText = messages[i].content;
-        break;
-      }
-    }
-    if (!promptText) return;
-    setMessages((prev) => prev.slice(0, idx));
-    void sendPromptText(promptText, assistantMsg.row_id);
+    const plan = planRegenerate(messages, assistantMsg.id);
+    if (!plan) return;
+    setMessages(plan.sliced);
+    void sendPromptText(plan.promptText, {
+      regenerateFromRowId: plan.rowId,
+      isRegenerate: true,
+      restoreMessagesOnError: plan.snapshot,
+    });
   }
 
   async function handleSpeak(messageId: string, text: string) {
     if (!api?.speakText) return;
     setSpeakingMessageId(messageId);
     try {
-      await api.speakText(messageId, text, boundProfile);
+      await api.speakText(messageId, text, boundProfileRef.current);
     } catch (e) {
       setSpeakingMessageId(null);
       setError(userMessage(e, "朗读失败。"));
@@ -1056,10 +1154,18 @@ export function ChatWindow({
   async function handleVoiceStart() {
     if (!api?.startVoiceRecord) return;
     setError(null);
+    voiceDedupeRef.current = {
+      turnId: voiceDedupeRef.current.turnId + 1,
+      turnActive: true,
+      turnCommitted: false,
+      lastText: "",
+      lastAt: 0,
+    };
     setVoice((prev) => ({ ...prev, recording: true, partial: "", error: null }));
     try {
       await api.startVoiceRecord(activeSessionId ?? undefined);
     } catch (e) {
+      voiceDedupeRef.current.turnActive = false;
       setVoice((prev) => ({
         ...prev,
         recording: false,
@@ -1071,17 +1177,17 @@ export function ChatWindow({
 
   async function handleVoiceStop(cancel = false) {
     if (!api?.stopVoiceRecord) return;
+    const stopTurnId = voiceDedupeRef.current.turnId;
     setVoice((prev) => ({ ...prev, recording: false, partial: "", level: 0 }));
     try {
       const transcript = await api.stopVoiceRecord(activeSessionId ?? undefined, cancel);
-      if (!cancel && typeof transcript === "string" && transcript.trim()) {
-        if (settings?.voice_auto_send) {
-          void sendPromptText(transcript.trim());
-        } else {
-          setComposerText((prev) => (prev ? `${prev} ${transcript.trim()}` : transcript.trim()));
-        }
+      if (!cancel && typeof transcript === "string") {
+        commitVoiceTranscript(transcript, stopTurnId);
+      } else {
+        voiceDedupeRef.current.turnActive = false;
       }
     } catch (e) {
+      voiceDedupeRef.current.turnActive = false;
       setVoice((prev) => ({
         ...prev,
         error: userMessage(e, "语音识别失败"),

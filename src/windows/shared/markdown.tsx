@@ -582,11 +582,13 @@ export function parseMarkdownBlocks(markdown: string, depth = 0): MarkdownBlock[
       continue;
     }
 
-    // ATX heading
-    const heading = line.match(/^[ ]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*$/);
-    if (heading && (line.trimStart().startsWith("# ") || /^#{1,6}[ \t]/.test(line.trimStart()) || heading[2] === undefined)) {
+    // ATX heading (CommonMark: closing hashes require preceding whitespace)
+    const heading = line.match(/^[ ]{0,3}(#{1,6})(?:[ \t]+(.*))?[ \t]*$/);
+    if (heading) {
       const level = heading[1].length as 1 | 2 | 3 | 4 | 5 | 6;
-      blocks.push({ type: "heading", level, text: (heading[2] ?? "").replace(/[ \t]+#+$/, "").trim() });
+      const raw = (heading[2] ?? "").replace(/[ \t]+$/, "");
+      const text = /^#+$/.test(raw) ? "" : raw.replace(/[ \t]+#+$/, "").trim();
+      blocks.push({ type: "heading", level, text });
       i++;
       continue;
     }

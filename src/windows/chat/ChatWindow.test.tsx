@@ -10,11 +10,15 @@ import {
   type HermesVoiceState,
 } from "../shared/hermesTypes";
 import {
+  applyConnectionChangedEvent,
   ApprovalCard,
   ChatWindow,
   HermesApprovalCard,
   MessageStreamView,
+  planRegenerate,
+  shouldCommitVoiceTranscript,
   VoiceComposerBar,
+  type VoiceTranscriptDedupeState,
 } from "./ChatWindow";
 
 const NOW = new Date(2027, 0, 10, 15, 0, 0).getTime();
@@ -249,5 +253,102 @@ describe("ChatWindow", () => {
     expect(html).toContain("已连接");
     expect(html).toContain("皮卡！有什么可以帮你的？");
     expect(html).not.toContain("dangerouslySetInnerHTML");
+  });
+
+  it("sanitizes msg.error and voice.error before rendering", () => {
+    const msgHtml = renderToStaticMarkup(
+      <MessageStreamView
+        messages={[
+          {
+            id: "e1",
+            role: "assistant",
+            content: "",
+            created_at: NOW,
+            error: "Bearer sk-secret-123 /home/user/.hermes",
+          },
+        ]}
+      />,
+    );
+    expect(msgHtml).toContain("回复生成失败，请稍后重试。");
+    expect(msgHtml).not.toContain("sk-secret-123");
+    expect(msgHtml).not.toContain("/home/user");
+
+    const voiceHtml = renderToStaticMarkup(
+      <VoiceComposerBar
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        voice={{
+          available: false,
+          recording: false,
+          speaking: false,
+          level: 0,
+          partial: "",
+          remote: false,
+          provider_label: null,
+          fee_notice: null,
+          error: "token=abc123 runtime error",
+        }}
+      />,
+    );
+    expect(voiceHtml).toContain("语音暂时不可用");
+    expect(voiceHtml).not.toContain("abc123");
+  });
+
+  it("initializes status on connection_changed when previous status was undefined", () => {
+    const next = applyConnectionChangedEvent(
+      undefined,
+      { type: "connection_changed", connection_state: "connected" },
+      "u76ae-u5361-u4e18",
+    );
+    expect(next.connection_state).toBe("connected");
+    expect(next.gateway_state).toBe("running");
+    expect(next.active_profile).toBe("u76ae-u5361-u4e18");
+  });
+
+  it("deduplicates voice transcripts across event and stop return without dropping new turns", () => {
+    const state: VoiceTranscriptDedupeState = {
+      turnId: 1,
+      turnActive: true,
+      turnCommitted: false,
+      lastText: "",
+      lastAt: 0,
+    };
+    // Event arrives first, then stop returns same utterance (or slightly punctuated variant)
+    expect(shouldCommitVoiceTranscript(state, "你好皮卡丘", 1000)).toBe("你好皮卡丘");
+    expect(shouldCommitVoiceTranscript(state, "你好皮卡丘", 1100, 1)).toBeNull();
+    expect(shouldCommitVoiceTranscript(state, "你好皮卡丘！", 1150, 1)).toBeNull();
+
+    // Stop resolves first, then event echoes same utterance
+    state.turnId = 2;
+    state.turnActive = true;
+    state.turnCommitted = false;
+    state.lastText = "";
+    state.lastAt = 0;
+    expect(shouldCommitVoiceTranscript(state, "喝水提醒", 2000, 2)).toBe("喝水提醒");
+    expect(shouldCommitVoiceTranscript(state, "喝水提醒", 2100)).toBeNull();
+
+    // Deliberate repeat in a new PTT turn commits cleanly
+    state.turnId = 3;
+    state.turnActive = true;
+    state.turnCommitted = false;
+    state.lastText = "";
+    state.lastAt = 0;
+    expect(shouldCommitVoiceTranscript(state, "喝水提醒", 2300)).toBe("喝水提醒");
+    // Stale stop from turn 2 is rejected
+    expect(shouldCommitVoiceTranscript(state, "旧内容", 2350, 2)).toBeNull();
+  });
+
+  it("plans regenerate with snapshot restore even when row_id is undefined", () => {
+    const msgs: ChatMessage[] = [
+      { id: "u1", role: "user", content: "解释 trait", created_at: 1 },
+      { id: "a1", role: "assistant", content: "初版答案", created_at: 2 },
+    ];
+    const plan = planRegenerate(msgs, "a1");
+    expect(plan).not.toBeNull();
+    expect(plan!.promptText).toBe("解释 trait");
+    expect(plan!.rowId).toBeUndefined();
+    expect(plan!.sliced.map((m) => m.id)).toEqual(["u1"]);
+    expect(plan!.snapshot.map((m) => m.id)).toEqual(["u1", "a1"]);
   });
 });

@@ -132,6 +132,13 @@ describe("MarkdownView", () => {
     expect(html).not.toContain("<table");
   });
 
+  it("preserves trailing # in ATX headings unless preceded by whitespace", () => {
+    expect(renderToStaticMarkup(<MarkdownView content="## C#" />)).toContain(">C#</h2>");
+    expect(renderToStaticMarkup(<MarkdownView content="## C# ##" />)).toContain(">C#</h2>");
+    expect(renderToStaticMarkup(<MarkdownView content="## ###" />)).toContain("></h2>");
+    expect(renderToStaticMarkup(<MarkdownView content="###hashtag" />)).toContain("<p");
+  });
+
   it("exports CopyButton and CodeBlock with crisp labels", () => {
     const copyHtml = renderToStaticMarkup(<CopyButton text="hello" label="复制答案" />);
     expect(copyHtml).toContain("复制答案");

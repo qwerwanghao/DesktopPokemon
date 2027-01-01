@@ -8,7 +8,7 @@ import {
   type HermesSettings,
   type HermesStatus,
 } from "../shared/hermesTypes";
-import { Hermes } from "./Hermes";
+import { formatHermesVersion, Hermes } from "./Hermes";
 
 const PROFILES: HermesProfile[] = [
   {
@@ -179,5 +179,30 @@ describe("Hermes dashboard hub", () => {
     expect(html).toContain("自动朗读回答");
     expect(html).toContain("允许 Hermes 对话操控桌宠提醒与切宠（本地 MCP）");
     expect(html).not.toContain('type="password"');
+  });
+
+  it("normalizes version prefixes without duplicating v", () => {
+    expect(formatHermesVersion("1.1.2")).toBe("v1.1.2");
+    expect(formatHermesVersion("v1.1.2")).toBe("v1.1.2");
+    expect(formatHermesVersion("V2.0.0")).toBe("v2.0.0");
+
+    const html = renderToStaticMarkup(
+      <Hermes
+        api={mockApi()}
+        initialStatus={{
+          enabled: false,
+          installed: true,
+          version: "v1.1.2",
+          gateway_state: "running",
+          connection_state: "disconnected",
+          active_profile: "default",
+          error: null,
+          mcp_bridge_running: false,
+        }}
+        initialSettings={DEFAULT_HERMES_SETTINGS}
+      />,
+    );
+    expect(html).toContain(">v1.1.2<");
+    expect(html).not.toContain("vv1.1.2");
   });
 });
