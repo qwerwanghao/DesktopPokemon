@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { userMessage } from "../shared/errors";
 import { petLabels } from "../../engine3d/types";
 import * as ipc from "../../ipc";
 import { failure, required, useAction, useDashboard, useRead } from "./session";
@@ -40,7 +41,7 @@ function Editor({ id }: { id: ipc.SoulId }) {
       try {
         const next = required(await (restore ? ipc.restoreSoul(id) : ipc.saveSoul(id, text)));
         setDraft(next.markdown);
-        if (!next.valid) fail(next.error ?? "校验未通过");
+        if (!next.valid) fail(userMessage(next.error, "性格文件未通过校验，请检查格式和必填项。"));
         resource.reload();
       } catch (e) {
         fail(failure(e));
@@ -64,7 +65,9 @@ function Editor({ id }: { id: ipc.SoulId }) {
         </Tag>
       </div>
       {(error || resource.error || soul?.error) && (
-        <p role="alert">{error || resource.error || soul?.error}</p>
+        <p role="alert">
+          {error || resource.error || userMessage(soul?.error, "性格文件未通过校验，请检查格式和必填项。")}
+        </p>
       )}
       <div className="editor">
         <textarea

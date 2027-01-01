@@ -544,8 +544,7 @@ canvas {
 .mesh-menu button + button {
   margin-left: 6px;
 }
-.mesh-menu,
-.stage [role="alert"] {
+.mesh-menu {
   position: fixed;
   left: 50%;
   top: 50%;
@@ -722,4 +721,31 @@ canvas {
   font-size: 12px;
   max-height: 54px;
   overflow-y: auto;
+}
+
+.stage canvas[data-locked="true"] {
+  cursor: pointer;
+}
+.stage .stage-notice {
+  position: fixed;
+  pointer-events: none;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  background: #1e2430ef;
+  color: white;
+  border-radius: 12px;
+  padding: 6px 10px;
+  text-align: center;
+  text-wrap: balance;
+  font-size: 12px;
+  line-height: 17px;
+  box-shadow: 0 3px 12px #1c222d22;
+}
+.stage .mesh-menu {
+  max-width: 96vw;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

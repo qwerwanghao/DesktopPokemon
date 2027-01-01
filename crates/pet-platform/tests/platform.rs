@@ -111,3 +111,93 @@ async fn mixed_dpi_taskbars_and_disconnect() {
     );
     assert!(target_monitor(&[], "left").is_err());
 }
+
+#[tokio::test]
+async fn stage_anchor_preserves_travel_across_zoom_dpi_and_disconnect() {
+    let main = MockPlatformAdapter::default()
+        .list_monitors()
+        .await
+        .unwrap()
+        .remove(0);
+    let left = MonitorRect {
+        id: r"\\.\DISPLAY2".into(),
+        x: -1920,
+        work_area_x: -1920,
+        work_area_y: 40,
+        is_primary: false,
+        ..main.clone()
+    };
+    let a = left.stage_anchor(100, -1120, 400, false);
+    assert!(a.valid());
+    assert_eq!((a.x, a.y), (500_000, 500_000));
+    assert_eq!(
+        left.restore_stage(100, Some(&a)),
+        StageBounds {
+            x: -1120,
+            y: 400,
+            size: 320
+        }
+    );
+    let hi = MonitorRect {
+        dpi_scale: 1.5,
+        ..left.clone()
+    };
+    assert_eq!(
+        hi.restore_stage(150, Some(&a)),
+        StageBounds {
+            x: -1320,
+            y: 200,
+            size: 720
+        }
+    );
+    let small = left.restore_stage(75, Some(&a));
+    assert_eq!(
+        small,
+        StageBounds {
+            x: -1080,
+            y: 440,
+            size: 240
+        }
+    );
+    assert_eq!(
+        stage_monitor(&[main.clone(), left.clone()], &small).unwrap(),
+        &left
+    );
+    let only = [main.clone()];
+    assert_eq!(stage_monitor(&only, &small).unwrap(), &main);
+    assert_eq!(main.restore_stage(100, Some(&a)), main.stage_bounds(None));
+    assert_eq!(left.restore_stage(75, Some(&a)), small);
+}
+
+#[tokio::test]
+async fn stage_snap_is_optional_and_small_work_areas_are_safe() {
+    let main = MockPlatformAdapter::default()
+        .list_monitors()
+        .await
+        .unwrap()
+        .remove(0);
+    for &(x, y, snap, expected) in &[
+        (12, 709, true, (0, 720)),
+        (12, 709, false, (12, 709)),
+        (13, 707, true, (13, 707)),
+        (1900, -12, false, (1600, 0)),
+    ] {
+        let a = main.stage_anchor(100, x, y, snap);
+        let b = main.restore_stage(100, Some(&a));
+        assert_eq!((b.x, b.y), expected);
+    }
+    let tiny = MonitorRect {
+        work_area_width: 150,
+        work_area_height: 150,
+        ..main
+    };
+    let a = tiny.stage_anchor(150, i32::MAX, i32::MIN, false);
+    assert_eq!(
+        tiny.restore_stage(150, Some(&a)),
+        StageBounds {
+            x: 0,
+            y: 0,
+            size: 150
+        }
+    );
+}

@@ -1,6 +1,6 @@
 //! [V1-Must] One background owner for the runtime, director and window commands.
 use super::*;
-use pet_agent::workspace::{Maintenance, Workspace};
+use pet_agent::workspace::{Maintenance, StagePatch, Workspace};
 use pet_agent::{
     AgentRuntime, DirectorAction, DirectorContext, DirectorTick, PetDirector, RecoveryReport,
     ReminderEdit,
@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -43,6 +43,8 @@ pub(super) enum Control {
     OverlayReady(String),
     Maintenance(Maintenance),
     SetSpotlightHotkey(String),
+    Stage(StagePatch),
+    ToggleClickThrough,
     PrepareUpdate {
         from_version: String,
         to_version: String,
@@ -118,6 +120,7 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
         platform,
         telemetry: Mutex::default(),
         stage_hidden: AtomicBool::new(true),
+        stage_move: Default::default(),
         overlay_generation: Default::default(),
         #[cfg(windows)]
         probe: Mutex::default(),
@@ -230,7 +233,7 @@ struct Actor<'a> {
     overlay_run: Option<(String, Option<u64>)>,
     main_paused: bool,
     tick: Option<DirectorTick>,
-    last_error: Option<String>,
+    last_error: Option<(String, std::time::Instant)>,
 }
 
 impl Actor<'_> {
@@ -260,7 +263,9 @@ impl Actor<'_> {
             "hotkey":{"registered":self.hotkey_error.is_none(),"error":self.hotkey_error},
             "recovery":{"restored":self.recovery.restored.len(),"interrupted":self.recovery.interrupted.len(),
                 "manual_review":self.recovery.manual_review.len(),"reverify":self.recovery.reverify.len()},
-            "error":self.last_error,
+            "error":self.last_error.as_ref()
+                .filter(|(_,at)| at.elapsed() < Duration::from_secs(10))
+                .map(|(message,_)|message),
         })
     }
 
@@ -276,7 +281,7 @@ impl Actor<'_> {
 
     fn publish(&mut self, result: &Result<Value>) {
         if let Err(e) = result {
-            self.last_error = Some(e.to_string());
+            self.last_error = Some((e.to_string(), std::time::Instant::now()));
         }
         if let Ok(mut active) = self.app.state::<Host>().active.lock() {
             *active = self.director.active_token();
@@ -309,10 +314,14 @@ impl Actor<'_> {
 
     async fn apply(&mut self, mut tick: DirectorTick) -> Result<Value> {
         let auto_hide_enabled = self.app.state::<Workspace>().auto_hide_on_fullscreen();
-        let dnd = auto_hide_enabled && tick.presence.focus_or_fullscreen_dnd;
+        let unavailable = matches!(
+            tick.presence.state,
+            pet_core::PresenceState::Locked | pet_core::PresenceState::Suspended
+        );
+        let dnd = unavailable || (auto_hide_enabled && tick.presence.focus_or_fullscreen_dnd);
         if dnd != self.auto_hidden_for_dnd {
             if dnd || !self.manual_hidden {
-                stage_visibility(&self.app, dnd)?;
+                stage_visibility(&self.app, dnd).await?;
             }
             self.auto_hidden_for_dnd = dnd;
             if dnd {
@@ -408,10 +417,12 @@ impl Actor<'_> {
                     clear_intervention(&self.app)?;
                 }
                 DirectorAction::Failed(name) => {
-                    self.last_error = Some(format!("操作失败 · {name}"))
+                    self.last_error =
+                        Some((format!("操作失败 · {name}"), std::time::Instant::now()))
                 }
                 DirectorAction::Denied(name) => {
-                    self.last_error = Some(format!("未获授权 · {name}"))
+                    self.last_error =
+                        Some((format!("未获授权 · {name}"), std::time::Instant::now()))
                 }
                 _ => {}
             }
@@ -505,6 +516,11 @@ impl Actor<'_> {
 
     async fn shutdown(&mut self) -> Result<Value> {
         self.app.state::<Workspace>().emergency();
+        if self.app.state::<Spike>().stage_move.try_lock().is_err() {
+            if let Err(e) = finish_drag(&self.app).await {
+                eprintln!("stage position: {e}");
+            }
+        }
         let clear = clear_intervention(&self.app);
         let at = now();
         let tick = self
@@ -523,7 +539,7 @@ impl Actor<'_> {
         match action {
             HideStage | CloseStage => {
                 self.manual_hidden = true;
-                stage_visibility(&self.app, true)?;
+                stage_visibility(&self.app, true).await?;
                 self.overlay_run = None;
                 if matches!(action, CloseStage) {
                     self.app
@@ -534,14 +550,43 @@ impl Actor<'_> {
                 }
                 return self.step(None).await;
             }
-            ShowStage | OpenStage => {
+            ShowStage | OpenStage | RecoverStage => {
                 if self.auto_hidden_for_dnd {
                     return Err(failure("全屏或专注期间暂停显示"));
+                }
+                if matches!(action, RecoverStage) {
+                    let needs_reload = self
+                        .app
+                        .state::<Spike>()
+                        .telemetry
+                        .lock()
+                        .map_err(failure)?
+                        .as_ref()
+                        .is_some_and(|s| {
+                            matches!(s.error, Some(StageIssue::Graphics | StageIssue::Context))
+                        });
+                    if needs_reload {
+                        if let Some(stage) = self.app.get_webview_window(STAGE) {
+                            stage.set_ignore_cursor_events(true).map_err(failure)?;
+                            stage.reload().map_err(failure)?;
+                        }
+                    }
+                    snap_stage(&self.app, "").await?;
+                    if self.app.state::<Workspace>().stage_settings().click_through {
+                        set_stage(
+                            &self.app,
+                            StagePatch {
+                                click_through: Some(false),
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                    }
                 }
                 if matches!(action, OpenStage) || self.app.get_webview_window(STAGE).is_none() {
                     open_window(&self.app, OpenStage, monitor, None, None).await?;
                 } else {
-                    stage_visibility(&self.app, false)?;
+                    stage_visibility(&self.app, false).await?;
                 }
                 self.manual_hidden = false;
                 return self.step(None).await;
@@ -668,6 +713,18 @@ impl Actor<'_> {
             }
             Maintenance(command) => return self.maintenance(command).await,
             SetSpotlightHotkey(hotkey) => return self.set_spotlight_hotkey(&hotkey),
+            Stage(patch) => return set_stage(&self.app, patch).await,
+            ToggleClickThrough => {
+                let toggle = !self.app.state::<Workspace>().stage_settings().click_through;
+                return set_stage(
+                    &self.app,
+                    StagePatch {
+                        click_through: Some(toggle),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            }
             PrepareUpdate {
                 from_version,
                 to_version,

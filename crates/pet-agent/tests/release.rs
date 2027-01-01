@@ -41,7 +41,7 @@ fn open_workspace(root: &tempfile::TempDir) -> (Workspace, Arc<MemoryDb>) {
 }
 
 #[tokio::test]
-async fn config_v1_migrates_to_v2_with_backup_and_preserves_settings() {
+async fn config_v1_migrates_to_current_with_backup_and_preserves_settings() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("config")).unwrap();
     let v1 = json!({
@@ -383,8 +383,9 @@ async fn shortcuts_and_stage_settings_persist_and_reject_invalid_hotkeys() {
     let canonical = ws.set_spotlight_hotkey("shift+control+k").unwrap();
     assert_eq!(canonical, "Ctrl+Shift+K");
     ws.admin(Admin::SaveStage {
-        stage: pet_agent::workspace::StageSettings {
-            auto_hide_on_fullscreen: false,
+        stage: pet_agent::workspace::StagePatch {
+            auto_hide_on_fullscreen: Some(false),
+            ..Default::default()
         },
     })
     .await
@@ -396,4 +397,191 @@ async fn shortcuts_and_stage_settings_persist_and_reject_invalid_hotkeys() {
     let reloaded = ws_reloaded.admin(Admin::Settings).await.unwrap();
     assert_eq!(reloaded["shortcuts"]["spotlight"], "Ctrl+Shift+K");
     assert_eq!(reloaded["stage"]["auto_hide_on_fullscreen"], false);
+}
+
+#[tokio::test]
+async fn v2_migration_preserves_preferences_and_merges_stage_edits() {
+    use pet_agent::workspace::StagePatch;
+    use pet_platform::StageAnchor;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config/app.json");
+    drop(open_workspace(&root));
+    let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    old["config_version"] = json!(2);
+    old["stage"] = json!({"auto_hide_on_fullscreen":false});
+    old["updates"] = json!({"auto_check":false});
+    old.as_object_mut().unwrap().remove("stage_anchor");
+    let backup = serde_json::to_vec(&old).unwrap();
+    fs::write(&path, &backup).unwrap();
+
+    let (ws, _) = open_workspace(&root);
+    assert_eq!(
+        fs::read(path.with_extension("json.v2.bak")).unwrap(),
+        backup
+    );
+    let loaded = ws.admin(Admin::Settings).await.unwrap();
+    assert_eq!(loaded["config_version"], 3);
+    assert_eq!(loaded["updates"]["auto_check"], false);
+    assert_eq!(loaded["config_warning"], false);
+    assert!(!ws.auto_hide_on_fullscreen());
+    assert_eq!(ws.stage_settings().scale_percent, 100);
+    assert!(!ws.stage_settings().click_through);
+    let anchor = StageAnchor {
+        monitor_id: r"\\.\DISPLAY2".into(),
+        x: 190_000,
+        y: 1_000_000,
+    };
+    ws.remember_stage(Some(anchor.clone())).unwrap();
+    let edit: Admin = serde_json::from_value(json!({"op":"save_stage","stage":{"scale_percent":140,"opacity_percent":55,"click_through":true}})).unwrap();
+    ws.admin(edit).await.unwrap();
+    let edit = StagePatch {
+        lock_position: Some(true),
+        ..Default::default()
+    };
+    let saved = ws.save_stage(edit).unwrap();
+    assert!(saved.lock_position && saved.click_through && saved.snap_to_edges);
+    assert_eq!((saved.scale_percent, saved.opacity_percent), (140, 55));
+    assert!(!saved.auto_hide_on_fullscreen);
+    let before = fs::read(&path).unwrap();
+    for edit in [
+        StagePatch {
+            scale_percent: Some(151),
+            ..Default::default()
+        },
+        StagePatch {
+            scale_percent: Some(74),
+            ..Default::default()
+        },
+        StagePatch {
+            opacity_percent: Some(0),
+            ..Default::default()
+        },
+        StagePatch {
+            opacity_percent: Some(101),
+            ..Default::default()
+        },
+    ] {
+        assert!(ws.save_stage(edit).is_err());
+    }
+    assert!(ws
+        .remember_stage(Some(StageAnchor {
+            x: 1_000_001,
+            ..anchor.clone()
+        }))
+        .is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let (reloaded, _) = open_workspace(&root);
+    assert_eq!(reloaded.stage_anchor(), Some(anchor));
+    assert_eq!(reloaded.stage_settings(), saved);
+    reloaded.remember_stage(None).unwrap();
+    assert_eq!(open_workspace(&root).0.stage_anchor(), None);
+}
+
+#[tokio::test]
+async fn update_checks_survive_restart_honor_opt_out_and_require_the_reviewed_version() {
+    use pet_agent::workspace::{UpdateReminder, UpdateSettings};
+    let root = tempfile::tempdir().unwrap();
+    let (ws, _) = open_workspace(&root);
+    let at = 1_800_000_000_000;
+    let day = 86_400_000;
+    ws.set_focus(true);
+    assert!(!ws.begin_update_check(true, at).unwrap());
+    ws.set_focus(false);
+    assert!(ws.begin_update_check(true, at).unwrap());
+    assert!(!ws.begin_update_check(true, at + 1).unwrap());
+    assert!(ws.authorize_install("1.0.0").is_err());
+    drop(ws);
+    let (ws, _) = open_workspace(&root);
+    assert!(!ws.begin_update_check(true, at + day - 1).unwrap());
+    assert!(ws.begin_update_check(true, at + day).unwrap());
+    ws.finish_update_check(Some("1.0.0"), Some("新版本"))
+        .unwrap();
+    assert!(ws.authorize_install("1.0.1").is_err());
+    ws.authorize_install("1.0.0").unwrap();
+    for action in [
+        UpdateReminder::Later,
+        UpdateReminder::Resume,
+        UpdateReminder::Skip,
+    ] {
+        ws.admin(Admin::SetUpdateReminder {
+            version: "1.0.0".into(),
+            action,
+        })
+        .await
+        .unwrap();
+        let data = ws.admin(Admin::Settings).await.unwrap();
+        assert_eq!(
+            data["update_status"]["notify"],
+            matches!(action, UpdateReminder::Resume)
+        );
+    }
+    ws.admin(Admin::SaveUpdates {
+        updates: UpdateSettings { auto_check: false },
+    })
+    .await
+    .unwrap();
+    let (ws, _) = open_workspace(&root);
+    assert!(!ws.begin_update_check(true, at + 2 * day).unwrap());
+    assert!(ws.begin_update_check(false, at + day + 2).unwrap());
+    ws.finish_update_check(Some("1.0.0"), None).unwrap();
+    assert_eq!(
+        ws.admin(Admin::Settings).await.unwrap()["update_status"]["skipped"],
+        true
+    );
+    assert!(ws.begin_update_check(false, at + day + 3).unwrap());
+    ws.finish_update_check(Some("1.0.1"), Some("下一版"))
+        .unwrap();
+    let status = &ws.admin(Admin::Settings).await.unwrap()["update_status"];
+    assert_eq!(status["notify"], true);
+    assert_eq!(status["notes"], "下一版");
+    assert!(ws
+        .admin(Admin::SetUpdateReminder {
+            version: "1.0.0".into(),
+            action: UpdateReminder::Skip
+        })
+        .await
+        .is_err());
+    ws.finish_update_check(None, None).unwrap();
+    assert!(ws.authorize_install("1.0.1").is_err());
+}
+
+#[tokio::test]
+async fn failed_installer_keeps_backups_and_allows_retry_only_for_its_own_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let (ws, _) = open_workspace(&root);
+    ws.begin_update_check(false, 1_800_000_000_000).unwrap();
+    ws.finish_update_check(Some("0.3.1"), Some("修复更新"))
+        .unwrap();
+    let marker = ws.prepare_update("0.3.0", "0.3.1").unwrap();
+    assert!(ws.authorize_install("0.3.1").is_err());
+    assert!(ws.installer_failed("0.3.2").is_err());
+    assert!(ws.pending_update().is_some());
+    ws.installer_failed("0.3.1").unwrap();
+    assert!(root.path().join("backups").join(marker.db_backup).is_file());
+    assert!(pet_agent::release::read_pending_marker(root.path())
+        .unwrap()
+        .is_none());
+    ws.authorize_install("0.3.1").unwrap();
+    ws.prepare_update("0.3.0", "0.3.1").unwrap();
+    record_startup_attempt(root.path()).unwrap();
+    assert!(ws.installer_failed("0.3.1").is_err());
+    assert!(pet_agent::release::read_pending_marker(root.path())
+        .unwrap()
+        .is_some());
+}
+
+#[tokio::test]
+async fn background_preferences_never_overwrite_broken_config_or_reenable_network() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config/app.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let broken = br#"{"config_version":3,"stage":{"scale_percent":300}}"#;
+    fs::write(&path, broken).unwrap();
+    let (ws, _) = open_workspace(&root);
+    assert!(ws.admin(Admin::Settings).await.unwrap()["config_warning"]
+        .as_bool()
+        .unwrap());
+    assert!(!ws.begin_update_check(true, 1_800_000_000_000).unwrap());
+    assert!(ws.remember_stage(None).is_err());
+    assert_eq!(fs::read(path).unwrap(), broken);
 }

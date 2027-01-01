@@ -21,6 +21,10 @@ pet-platform.workspace = true
 serde.workspace = true
 tokio = { version = "1", features = ["time", "rt-multi-thread", "sync", "macros"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Same GTK as Tauri. Only the Linux preview host needs its drag button state.
+gtk = "0.19"
+
 [build-dependencies]
 tauri-build.workspace = true
 

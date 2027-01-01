@@ -72,10 +72,10 @@ export function DirectorPanel({
       <div>
         <div className="spread">
           <strong>
-            {s ? presence[s.presence] : "在席未知"}{" "}
+            <span className="presence-state">{s ? presence[s.presence] : "在席未知"}</span>{" "}
             <small>置信度 {s ? Math.round(s.confidence * 100) + "%" : "—"}</small>
           </strong>
-          <span>
+          <span className="sitting">
             累计久坐 <strong>{s ? Math.floor(s.sitting_ms / 60000) + " 分钟" : "—"}</strong>
           </span>
         </div>

@@ -13,6 +13,9 @@ fn chat(window: &WebviewWindow) -> Result<()> {
 #[tauri::command]
 pub(super) async fn workspace_admin(window: WebviewWindow, command: Admin) -> Result<Value> {
     require(&window, "main")?;
+    if let Admin::SaveStage { stage } = command {
+        return request(window.app_handle(), Control::Stage(stage)).await;
+    }
     window
         .state::<Workspace>()
         .admin(command)

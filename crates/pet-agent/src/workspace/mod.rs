@@ -3,10 +3,15 @@
 mod config;
 mod data;
 mod live;
+mod stage;
+mod updates;
 mod voice;
 pub use config::*;
 pub use data::*;
 pub use live::*;
+pub use stage::*;
+use updates::UpdateCache;
+pub use updates::UpdateReminder;
 pub use voice::*;
 
 use crate::{now, uid, AgentRuntime, DirectorPolicy, MemorySkillRegistryStore};
@@ -83,6 +88,7 @@ pub struct Workspace {
     warning: AtomicBool,
     warning_detail: RwLock<Option<String>>,
     config_too_new: AtomicBool,
+    update_cache: Mutex<UpdateCache>,
     pending_update: Mutex<Option<crate::release::PendingUpdateStatus>>,
     skills: Arc<SkillRegistry>,
     souls: Mutex<BTreeMap<String, Arc<Soul>>>,
@@ -135,6 +141,7 @@ impl Workspace {
         runtime.resources = base.resources.clone();
         runtime.skills = Some(skills.clone());
         let ws = Self {
+            update_cache: Mutex::new(UpdateCache::load(&root)),
             root,
             db,
             platform: base.platform.clone(),

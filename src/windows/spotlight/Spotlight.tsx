@@ -4,6 +4,7 @@ import { type PetId, petLabels } from "../../engine3d/types";
 import { Icon, PetAvatar, PetCrestIcon } from "../shared/icons";
 import { verification, runStatus } from "../shared/labels";
 import { useSpeech } from "../shared/useSpeech";
+import { userMessage } from "../shared/errors";
 import { PushToTalk } from "./ptt";
 import "./spotlight.css";
 
@@ -140,9 +141,12 @@ export function Spotlight() {
   const generation = useRef(0),
     voiceGen = useRef(0);
   const ptt = useRef<PushToTalk | null>(null);
-  const fail = (e: unknown) =>
-    setError(e instanceof Error ? e.message : "操作失败，请检查桌面连接或语音配置。");
-  const { speaking, play } = useSpeech(fail);
+  const fail = (e: unknown) => setError(userMessage(e, "请求未完成，请检查连接后重试。"));
+  const voiceFailure = (e: unknown) => {
+    setError(userMessage(e, "语音暂时不可用，可以直接打字。"));
+    field.current?.focus({ preventScroll: true });
+  };
+  const { speaking, play } = useSpeech(voiceFailure);
   const pet = companionId(voice?.active_pet_id);
   const locked = !!busy || !!pending || level !== null || !!speaking;
   function append(item: Message) {
@@ -224,12 +228,12 @@ export function Spotlight() {
           setInput(transcript);
           field.current?.focus({ preventScroll: true });
         } catch (e) {
-          if (id === generation.current) fail(e);
+          if (id === generation.current) voiceFailure(e);
         } finally {
           if (id === generation.current) setBusy("");
         }
       },
-      fail,
+      voiceFailure,
     );
     const observe = new ResizeObserver(syncHeight);
     observe.observe(bar.current!);
@@ -296,7 +300,8 @@ export function Spotlight() {
     if (locked) return;
     setError("");
     if (voice?.asr !== "Ready") {
-      setError("语音识别未配置，请在「AI 与语音」中设置识别服务。");
+      setError("可以直接打字，或在「AI 与语音」中配置语音识别。");
+      field.current?.focus({ preventScroll: true });
       return;
     }
     void ptt.current?.start();

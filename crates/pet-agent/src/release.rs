@@ -277,6 +277,20 @@ pub fn record_startup_attempt(root: &Path) -> Result<Option<PendingUpdateStatus>
     Ok(Some(PendingUpdateStatus::from(&marker)))
 }
 
+/// Drop only the matching handoff marker. A failed installer did not launch
+/// the new version, and must never count as a successful startup.
+pub(crate) fn cancel_unstarted_update(
+    root: &Path,
+    expected: &PendingUpdateStatus,
+) -> Result<(), ReleaseError> {
+    let marker = read_pending_marker(root)?.ok_or(ReleaseError::NoPendingUpdate)?;
+    if marker.failed_starts != 0 || &PendingUpdateStatus::from(&marker) != expected {
+        return Err(ReleaseError::Other("更新状态已变化，已保留恢复标记".into()));
+    }
+    fs::remove_file(marker_path(root))?;
+    Ok(())
+}
+
 pub fn confirm_startup_healthy(root: &Path, force_clear: bool) -> Result<bool, ReleaseError> {
     let Some(marker) = read_pending_marker(root)? else {
         return Ok(false);

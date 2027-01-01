@@ -268,6 +268,24 @@ pub fn configure_stage_window(handle: isize) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Check only the native move loop of our own stage, without sampling global input.
+pub fn stage_is_moving(handle: isize) -> Result<bool, PlatformError> {
+    let hwnd = HWND(handle as _);
+    let mut owner = 0;
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd, Some(&mut owner));
+        if thread == 0 || owner != GetCurrentProcessId() {
+            return Err(PlatformError::Unsupported("foreign or invalid stage"));
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        GetGUIThreadInfo(thread, &mut info)?;
+        Ok(info.hwndMoveSize == hwnd && info.flags.contains(GUI_INMOVESIZE))
+    }
+}
+
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APP: &str = "DesktopPokemon";
 const LEGACY_APP: &str = concat!("DesktopPokemon", "Pet");
@@ -435,5 +453,41 @@ impl PlatformAdapter for Win32PlatformAdapter {
         cancel: CancellationToken,
     ) -> Result<SandboxedProcessOutput, PlatformError> {
         sandbox::run(spec, cancel).await
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+
+    #[test]
+    fn move_probe_only_accepts_our_window_and_keeps_it_hidden() {
+        assert!(stage_is_moving(0).is_err());
+        // Built-in STATIC class, no foreground activation or input injection.
+        unsafe {
+            let window = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("stage test"),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                320,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let handle = window.0 as isize;
+            let configured = configure_stage_window(handle);
+            let moving = stage_is_moving(handle);
+            let visible = IsWindowVisible(window).as_bool();
+            DestroyWindow(window).unwrap();
+            configured.unwrap();
+            assert_eq!(moving, Ok(false));
+            assert!(!visible);
+        }
     }
 }

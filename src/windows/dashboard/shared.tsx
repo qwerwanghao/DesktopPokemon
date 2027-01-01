@@ -77,6 +77,7 @@ export function Confirm({
   confirm,
   disabled,
   button = label,
+  primary = false,
 }: {
   label: string;
   title: string;
@@ -84,11 +85,17 @@ export function Confirm({
   confirm: () => void;
   disabled?: boolean;
   button?: string;
+  primary?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   return (
     <>
-      <button type="button" className="danger" disabled={disabled} onClick={() => ref.current?.showModal()}>
+      <button
+        type="button"
+        className={primary ? "primary" : "danger"}
+        disabled={disabled}
+        onClick={() => ref.current?.showModal()}
+      >
         {label}
       </button>
       <dialog ref={ref} aria-label={title}>
@@ -100,7 +107,8 @@ export function Confirm({
           </button>
           <button
             type="button"
-            className="urgent"
+            className={primary ? "primary" : "urgent"}
+            disabled={disabled}
             onClick={() => {
               ref.current?.close();
               confirm();
@@ -242,9 +250,9 @@ export function Hotkeys() {
     <div className="actions">
       <kbd>Ctrl+Alt+Shift+Esc</kbd>
       {status(director?.hotkey.registered ?? settings?.hotkeys.emergency)}
-      <kbd>Alt+Space</kbd>
+      <kbd>{settings?.shortcuts.spotlight ?? "Alt+Space"}</kbd>
       {status(settings?.hotkeys.spotlight)}
-      {director?.hotkey.error && <p role="alert">{director.hotkey.error}</p>}
+      {director?.hotkey.error && <p role="alert">紧急热键注册失败，请改用托盘或面板按钮。</p>}
     </div>
   );
 }

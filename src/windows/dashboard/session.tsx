@@ -2,20 +2,10 @@ import { createContext, useContext, useEffect, useState, useRef } from "react";
 import * as ipc from "../../ipc";
 import { visiblePolling } from "../../polling";
 import { snapTarget } from "../../geometry";
+import { userMessage } from "../shared/errors";
 
 export function failure(error: unknown) {
-  const text =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : error && typeof error === "object" && "detail" in error
-          ? String(error.detail)
-          : "请求失败，请检查桌面连接";
-  return text.replace(
-    /(bearer\s+|(?:token|secret|password|key)\s*[=:]\s*|sk-|AIza|ghp_|xoxb-|AKIA)[^\s&"]+/gi,
-    "[已隐藏]",
-  );
+  return userMessage(error, "请求失败，请检查桌面连接或设置后重试。");
 }
 export function required<T>(value: T | null): T {
   if (value === null) throw Error("桌面接口未连接");
@@ -125,7 +115,7 @@ function useResource<T>(enabled: boolean, load: () => Promise<T | null>, key: st
       current = false;
     };
   }, [enabled, key, revision]);
-  return { data, error, reload: () => reload((n) => n + 1) };
+  return { data, set, error, reload: () => reload((n) => n + 1) };
 }
 
 export function useSession() {
@@ -168,13 +158,59 @@ export function useSession() {
       refresh: () => refresh((n) => n + 1),
     });
   }, [connected, platform, attempt]);
+  const [checking, setChecking] = useState(false);
+  const [progress, setProgress] = useState<ipc.UpdateProgress | null>(null);
+  const installing = useRef<string | null>(null);
+  const [settingsRevision, settingsChanged] = useState(0);
+  const settings = useResource(connected && visible, ipc.workspaceSettings, tick + settingsRevision);
+  useEffect(() => {
+    if (!connected) return;
+    const reload = () => settingsChanged((n) => n + 1);
+    const stops = [
+      ipc.onHost<ipc.StageSettings>("main", "stage-settings", (stage) => {
+        settings.set((before) => before && { ...before, stage });
+      }),
+      ipc.onHost<boolean>("main", "update-checking", (active) => {
+        setChecking(active);
+        if (!active) reload();
+      }),
+      ipc.onHost<ipc.UpdateProgress>("main", "update-progress", (next) => {
+        if (next.version === installing.current) setProgress(next);
+      }),
+    ];
+    return () => stops.forEach((stop) => stop());
+  }, [connected]);
   const healthConfirmed = useRef(false);
   useEffect(() => {
-    if (!connected || !director || healthConfirmed.current) return;
+    if (!connected || !director || !settings.data || healthConfirmed.current) return;
+    const marker = settings.data.pending_update;
     healthConfirmed.current = true;
-    void ipc.confirmStartupHealthy().catch(() => {});
-  }, [connected, director]);
-  const settings = useResource(connected && visible, ipc.workspaceSettings, tick);
+    if (!marker || marker.failed_starts !== 1 || marker.to_version !== info?.version) return;
+    const notes = settings.data.update_status?.installed_notes?.trim().split("\n")[0]?.slice(0, 100);
+    void ipc
+      .confirmStartupHealthy()
+      .then((cleared) => {
+        if (!cleared) return;
+        announce({
+          text: "已从 v" + marker.from_version + " 更新至 v" + marker.to_version + "。" + (notes ?? ""),
+        });
+        settingsChanged((n) => n + 1);
+      })
+      .catch((e) => announce({ text: failure(e), error: true }));
+  }, [connected, director, settings.data, info]);
+  async function install(version: string) {
+    if (installing.current) throw Error("正在安装更新，请稍候。");
+    installing.current = version;
+    setProgress({ step: "check", version, received: 0, total: null });
+    try {
+      const target = required(await ipc.installUpdate(version));
+      announce({ text: "已启动 v" + target + " 安装程序。" });
+    } finally {
+      installing.current = null;
+      setProgress(null);
+      settingsChanged((n) => n + 1);
+    }
+  }
   const error = connectionError || pollError || settings.error;
   return {
     platform,
@@ -186,6 +222,7 @@ export function useSession() {
     visible: visible && !document.hidden,
     connected,
     settings: settings.data,
+    updates: { checking, progress, install },
     reload: settings.reload,
     error,
     retry: () => {

@@ -41,6 +41,8 @@ import {
   type Emotion,
 } from "../../ipc";
 import { hitState } from "../../geometry";
+import { useStageFeedback } from "./feedback";
+import { bindStageSettings } from "./preferences";
 
 const fps = { paused_zero: 0, low_sleep: 12, idle: 30, interactive: 60 };
 const animations: Record<string, PetAnimationState> = {
@@ -74,7 +76,9 @@ export function Stage() {
   const localUntil = useRef(0);
   const ref = useRef<HTMLCanvasElement>(null);
   const [menu, setMenu] = useState(false);
-  const [problem, setProblem] = useState("");
+  const { problem, current: issue, warn, clearIssue } = useStageFeedback();
+  const [through, setThrough] = useState(false);
+  const [attempt, retry] = useState(0);
   const popup = useRef<HTMLDivElement>(null);
   const active = useRef<Player | null>(null);
   const [pet, setPet] = useState<PetId>("pikachu");
@@ -90,8 +94,8 @@ export function Stage() {
       .then((data) => {
         if (open) setInventory(data);
       })
-      .catch((e) => {
-        if (open) setPackError(String(e));
+      .catch(() => {
+        if (open) setPackError("无法读取本地外观，请重新打开菜单。");
       });
     return () => {
       open = false;
@@ -105,8 +109,8 @@ export function Stage() {
         setPackStatus(result.warnings.join("。"));
         setPackError("");
       }
-    } catch (e) {
-      setPackError("保留当前角色 · " + String(e));
+    } catch {
+      setPackError("无法载入外观，已保留当前角色。");
     }
   }
   const [action, setAction] = useState<PetAnimationState>("idle");
@@ -131,21 +135,35 @@ export function Stage() {
       webgl_context_losses: 0,
       error: null,
     };
-    function fail(e: unknown) {
-      sample.error = e instanceof Error ? e.message : JSON.stringify(e);
-      setProblem(sample.error ?? "WebGL2 不可用");
-      if (!hidden()) void report(sample).catch(console.error);
+    let through = false;
+    let locked = false;
+    let renderer: WebGLRenderer;
+    try {
+      const context = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true });
+      if (!context) throw Error("WebGL2");
+      renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true });
+      renderer.setClearColor(0, 0);
+      clearIssue("graphics");
+      clearIssue("context");
+    } catch {
+      warn("graphics");
+      if (native) {
+        void ignoreCursor(true).catch(() => warn("cursor"));
+        void report({ ...sample, error: "graphics" }).catch(() => {});
+      }
+      // Retry driver initialization a bounded number of times. Never spin on a broken GPU.
+      const timer =
+        attempt < 3 ? window.setTimeout(() => retry((n) => n + 1), 3000 * (attempt + 1)) : undefined;
+      return () => window.clearTimeout(timer);
     }
-    const context = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true });
-    if (!context) {
-      fail(new Error("WebGL2 不可用"));
-      return;
-    }
-    const renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true });
-    renderer.setClearColor(0, 0);
     const ray = new Raycaster();
     const camera = cameraForPet();
-    let player = (active.current = new Player());
+    let player = (active.current = new Player(createRig(builtin.current)));
+    if (attempt && pack) {
+      setPack(null);
+      setPackStatus("");
+      void loadPack(pack.id);
+    }
     let previous = 0;
     function resize() {
       if (hidden() || lost) return;
@@ -162,6 +180,7 @@ export function Stage() {
     }
     function onShow() {
       hostHidden = false;
+      preferences?.refresh();
       visibility();
     }
     let disposed = false,
@@ -173,12 +192,13 @@ export function Stage() {
     let lastAction = 0,
       lastHit = 0,
       busy = false,
+      dragging = false,
       polling = false;
     let start: [number, number] | null = null;
     let point: [number, number] | null = null;
     let state = 0;
     function hit(p: [number, number]) {
-      if (hidden() || lost || disposed) return false;
+      if (hidden() || lost || disposed || through) return false;
       ray.setFromCamera(new Vector2(p[0] * 2 - 1, 1 - p[1] * 2), camera);
       return ray.intersectObjects(player.rig.hitColliderMeshes, false).length > 0;
     }
@@ -187,19 +207,23 @@ export function Stage() {
       if (!native || busy || disposed || sample.ignore_cursor_events === !state) return;
       busy = true;
       try {
-        while (!disposed && !hidden() && sample.ignore_cursor_events !== !state) {
+        while (!disposed && sample.ignore_cursor_events !== !state) {
           const ignore = !state;
-          await ignoreCursor(ignore);
-          sample.ignore_cursor_events = ignore;
+          const actual = await ignoreCursor(ignore);
+          if (actual === null) break;
+          sample.ignore_cursor_events = actual;
+          if (actual !== ignore) break;
+          clearIssue("cursor");
         }
-      } catch (e) {
-        fail(e);
+      } catch {
+        if (!disposed) warn("cursor");
       } finally {
         busy = false;
       }
     }
     function test(p: [number, number] | null) {
       if (disposed) return;
+      if (through || lost || hidden()) p = null;
       const overMenu =
         p &&
         [popup.current, bubbleRef.current].some((element) => {
@@ -212,29 +236,39 @@ export function Stage() {
             rect.bottom >= p[1] * innerHeight
           );
         });
-      state = hitState(state, p && !lost && !hidden() ? overMenu || !!start || hit(p) : null);
+      state = hitState(state, p ? overMenu || !!start || hit(p) : null);
       player.setPointer(p ? 2 * p[0] - 1 : 0, p ? 2 * p[1] - 1 : 0);
       sample.hit_test_state = state ? "mesh" : "background";
       if (!state) setMenu(false);
       void syncCursor();
     }
+    let misses = 0,
+      nextPoll = 0,
+      generation = 0;
     async function poll() {
-      if (polling || lost || hidden() || disposed) return;
+      if (polling || dragging || lost || hidden() || disposed || through || performance.now() < nextPoll)
+        return;
+      const epoch = generation;
       polling = true;
       const stamp = lastHit;
       try {
         const p = native ? await petPointer() : point;
-        if (!disposed && stamp === lastHit) test(p);
-      } catch (e) {
+        if (disposed || epoch !== generation) return;
+        if (misses) clearIssue("pointer");
+        misses = nextPoll = 0;
+        if (stamp === lastHit) test(p);
+      } catch {
+        if (disposed || epoch !== generation || stamp !== lastHit) return;
         test(null);
-        fail(e);
+        nextPoll = performance.now() + Math.min(4000, 125 * 2 ** Math.min(++misses, 5));
+        if (misses >= 3) warn("pointer");
       } finally {
         polling = false;
       }
     }
     const xy = (e: MouseEvent): [number, number] => [e.clientX / innerWidth, e.clientY / innerHeight];
     function move(e: PointerEvent) {
-      if (hidden() || lost) return;
+      if (hidden() || lost || through || dragging) return;
       point = xy(e);
       const now = performance.now();
       if (now - lastHit >= 55) {
@@ -244,8 +278,18 @@ export function Stage() {
       if (state) lastAction = now;
       if (start && e.buttons & 1 && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 4) {
         start = null;
-        void behaviorEvent("drag_start").catch(fail);
-        void dragPet().catch(fail);
+        if (locked || dragging) return;
+        dragging = true;
+        generation++;
+        void behaviorEvent("drag_start").catch(() => warn("interaction"));
+        void dragPet()
+          .catch(() => {
+            if (!disposed) warn("position");
+          })
+          .finally(() => {
+            dragging = false;
+            if (!disposed) void poll();
+          });
       }
     }
     function leave() {
@@ -263,12 +307,12 @@ export function Stage() {
       if (start && hit(xy(e))) {
         player.pet();
         void synth.play("pet_head");
-        void behaviorEvent("pet_head").catch(fail);
+        void behaviorEvent("pet_head").catch(() => warn("interaction"));
       }
       start = null;
     }
     function doubleClick(e: MouseEvent) {
-      if (hit(xy(e))) void openSpotlight().catch(fail);
+      if (hit(xy(e))) void openSpotlight().catch(() => warn("chat"));
     }
     function contextMenu(e: MouseEvent) {
       e.preventDefault();
@@ -304,24 +348,33 @@ export function Stage() {
       sample.fps = lost || hidden() ? 0 : Math.round((1000 * frames) / Math.max(1, now - since));
       since = now;
       frames = 0;
-      if (!hidden()) void report(sample).catch(console.error);
+      sample.error = lost ? "context" : issue.current;
+      if (!hidden()) void report(sample).catch(() => {});
     }
-    function visibility() {
-      syncAudio();
-      cancelAnimationFrame(frame);
-      // Native and DOM visibility events can describe the same transition.
-      if (hidden() || lost) {
+    function syncPolling() {
+      generation++;
+      nextPoll = misses = 0;
+      if (through || hidden() || lost) {
         window.clearInterval(timer);
         timer = undefined;
         start = point = null;
+        test(null);
+      } else {
+        timer ??= window.setInterval(poll, 60);
+      }
+    }
+    function visibility() {
+      syncAudio();
+      syncPolling();
+      cancelAnimationFrame(frame);
+      // Native and DOM visibility events can describe the same transition.
+      if (hidden() || lost) {
         window.clearInterval(stats);
         stats = undefined;
       } else {
-        timer ??= window.setInterval(poll, 60);
         stats ??= window.setInterval(publish, 1000);
       }
       if (lost || hidden()) {
-        test(null);
         publish();
         return;
       }
@@ -331,17 +384,24 @@ export function Stage() {
       resize();
       frame = requestAnimationFrame(draw);
     }
+    let recoveryTimer: number | undefined;
     function onLoss(e: Event) {
       e.preventDefault();
       lost = true;
       sample.webgl_context_losses++;
-      sample.error = "WebGL 上下文丢失";
-      setProblem(sample.error);
+      warn("context");
       visibility();
       // Dispose before Three installs a new GL context. Old handles are invalid there.
       player.dispose();
+      // Some drivers never send webglcontextrestored. Replacing the canvas
+      // gives a fresh context without a recurring webview reload loop.
+      if (attempt < 3)
+        recoveryTimer = window.setTimeout(() => {
+          if (!disposed && lost) retry((n) => n + 1);
+        }, 10000);
     }
     function restore() {
+      window.clearTimeout(recoveryTimer);
       // Three restores internal GL state first. Recreate the GPU resources.
       const { action, face, charge, reduced } = player;
       const restorePack = player.rig.renderMode === "glb" ? player.rig.petId : null;
@@ -355,7 +415,7 @@ export function Stage() {
       }
       lost = false;
       sample.error = null;
-      setProblem("");
+      clearIssue("context");
       visibility();
     }
     window.addEventListener("pointermove", move);
@@ -391,15 +451,7 @@ export function Stage() {
       targetFps = fps[directive.target_fps_tier];
       syncAudio();
       if (paused !== (targetFps === 0)) {
-        if (!targetFps) {
-          clear();
-          if (native)
-            void ignoreCursor(true)
-              .then(() => {
-                sample.ignore_cursor_events = true;
-              })
-              .catch(fail);
-        }
+        if (!targetFps) clear();
         visibility();
       }
       if (hidden()) return;
@@ -439,9 +491,26 @@ export function Stage() {
     document.addEventListener("visibilitychange", visibility);
     document.addEventListener("fullscreenchange", syncAudio);
     let timer: number | undefined, stats: number | undefined;
+    const preferences = native
+      ? bindStageSettings(
+          canvas,
+          (next) => {
+            canvas.style.opacity = String(next.opacity_percent / 100);
+            locked = next.lock_position;
+            canvas.dataset.locked = String(locked);
+            setThrough(next.click_through);
+            if (through === next.click_through) return;
+            through = next.click_through;
+            syncPolling();
+          },
+          () => warn("preferences"),
+        )
+      : null;
     visibility();
     return () => {
       disposed = true;
+      preferences?.dispose();
+      window.clearTimeout(recoveryTimer);
       cancelAnimationFrame(frame);
       window.clearInterval(timer);
       window.clearInterval(stats);
@@ -462,13 +531,14 @@ export function Stage() {
       active.current = null;
       renderer.dispose();
     };
-  }, [synth]);
+  }, [synth, attempt, issue, warn, clearIssue]);
   useEffect(() => {
     if (active.current) active.current.reduced = reduced;
-  }, [reduced]);
+  }, [reduced, attempt]);
   return (
     <div className="stage">
       <canvas
+        key={attempt}
         ref={ref}
         aria-label={(pack?.name ?? petLabels[pet]) + " · 左键摸头，右键菜单"}
         data-pet={pack ? "glb" : pet}
@@ -476,7 +546,7 @@ export function Stage() {
       {bubble && (
         <div ref={bubbleRef} className="stage-bubble" role="status">
           {bubble.text}
-          {bubble.runId && (
+          {bubble.runId && !through && (
             <div>
               <button
                 onClick={() =>
@@ -484,14 +554,12 @@ export function Stage() {
                     .then(() => {
                       if (isTauri() && bubble.drink) void synth.play("drink_water");
                     })
-                    .catch((e) => setProblem(JSON.stringify(e)))
+                    .catch(() => warn("reminder"))
                 }
               >
                 确认
               </button>
-              <button
-                onClick={() => void skipReminder(bubble.runId!).catch((e) => setProblem(JSON.stringify(e)))}
-              >
+              <button onClick={() => void skipReminder(bubble.runId!).catch(() => warn("reminder"))}>
                 跳过
               </button>
             </div>
@@ -526,8 +594,7 @@ export function Stage() {
                 setPet(id);
                 selectSkill(primarySkill(id));
                 builtin.current = id;
-                if (isTauri())
-                  void behaviorEvent({ switch_pet: id }).catch((e) => setProblem(JSON.stringify(e)));
+                if (isTauri()) void behaviorEvent({ switch_pet: id }).catch(() => warn("interaction"));
               }}
             >
               {pets.map((id) => (
@@ -549,9 +616,7 @@ export function Stage() {
             <div className="pack-notice" role="status">
               {packError || packStatus}
               {inventory?.rejected.map((r) => (
-                <div key={r.pack_id}>
-                  {r.pack_id} · {r.reason}
-                </div>
+                <div key={r.pack_id}>{r.pack_id} · 外观校验未通过</div>
               ))}
             </div>
           )}
@@ -619,7 +684,11 @@ export function Stage() {
           </div>
         </div>
       )}
-      {problem && <span role="alert">{problem}</span>}
+      {problem && (
+        <span className="stage-notice" role="status">
+          {problem}
+        </span>
+      )}
     </div>
   );
 }

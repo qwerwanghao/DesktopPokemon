@@ -50,6 +50,7 @@ export type WindowAction =
   | "hide_stage"
   | "show_stage"
   | "snap_stage"
+  | "recover_stage"
   | "close_stage"
   | "vfx"
   | "rest_mask"
@@ -88,7 +89,9 @@ export const probe = (name: Probe) => call<unknown>(name);
 export const changeWindow = (action: WindowAction, monitor = "") =>
   call<void>("spike_window", { action, monitor });
 export const petPointer = () => call<[number, number]>("pet_pointer");
-export const ignoreCursor = (ignore: boolean) => call<void>("set_pet_ignore_cursor_events", { ignore });
+export const ignoreCursor = (ignore: boolean) => call<boolean>("set_pet_ignore_cursor_events", { ignore });
+export const stagePreferences = () => call<StageSettings>("stage_preferences");
+export const zoomPet = (scalePercent: number) => call<StageSettings>("zoom_pet", { scalePercent });
 export const dragPet = () => call<void>("drag_pet");
 export const report = (sample: Telemetry) => call<void>("spike_telemetry", { sample });
 
@@ -337,6 +340,35 @@ export interface ShortcutSettings {
 }
 export interface StageSettings {
   auto_hide_on_fullscreen: boolean;
+  scale_percent: number;
+  opacity_percent: number;
+  snap_to_edges: boolean;
+  lock_position: boolean;
+  click_through: boolean;
+}
+export const defaultStage: StageSettings = {
+  auto_hide_on_fullscreen: true,
+  scale_percent: 100,
+  opacity_percent: 100,
+  snap_to_edges: true,
+  lock_position: false,
+  click_through: false,
+};
+export interface UpdateStatus {
+  installed_notes?: string | null;
+  last_attempt_ms: number | null;
+  target_version: string | null;
+  notes: string | null;
+  failed: boolean;
+  notify: boolean;
+  skipped: boolean;
+  later_until_ms: number | null;
+}
+export interface UpdateProgress {
+  step: "check" | "download" | "verify" | "backup" | "install";
+  version: string;
+  received: number;
+  total: number | null;
 }
 export interface UpdateSettings {
   auto_check: boolean;
@@ -377,6 +409,7 @@ export interface WorkspaceSettings {
   voice_status: VoiceStatus;
   whisper_has_secret: boolean;
   updates: UpdateSettings;
+  update_status?: UpdateStatus;
   shortcuts: ShortcutSettings;
   stage: StageSettings;
   autostart: boolean;
@@ -519,7 +552,9 @@ export const backupDatabase = () => admin<string>("backup");
 export const listBackups = () => admin<string[]>("backups");
 export const exportDiagnostics = () => admin<string>("diagnostics");
 export const saveUpdates = (updates: UpdateSettings) => admin("save_updates", { updates });
-export const saveStage = (stage: StageSettings) => admin("save_stage", { stage });
+export const saveStage = (stage: Partial<StageSettings>) => admin<StageSettings>("save_stage", { stage });
+export const setUpdateReminder = (version: string, action: "later" | "skip" | "resume") =>
+  admin("set_update_reminder", { version, action });
 export const setSpotlightHotkey = (hotkey: string) =>
   call<{ spotlight: string; registered: boolean }>("set_spotlight_hotkey", { hotkey }).catch(packFailure);
 export const setAutostart = (enabled: boolean) =>
@@ -529,7 +564,8 @@ export const rollbackUpdate = () =>
   call<void>("workspace_maintenance", { command: { op: "rollback_update" } }).catch(packFailure);
 export const confirmStartupHealthy = () => call<boolean>("confirm_startup_healthy").catch(packFailure);
 export const checkForUpdate = () => call<UpdateCheckResult>("check_for_update").catch(packFailure);
-export const installUpdate = () => call<string>("install_update").catch(packFailure);
+export const installUpdate = (targetVersion: string) =>
+  call<string>("install_update", { targetVersion }).catch(packFailure);
 export async function exportDiagnosticZip(): Promise<{ filename: string; bytes: Uint8Array } | null> {
   const payload = await call<ArrayBuffer>("export_diagnostic_zip").catch(packFailure);
   if (!payload) return null;

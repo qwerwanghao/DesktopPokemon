@@ -1,7 +1,7 @@
 import { useState } from "react";
 import * as ipc from "../../ipc";
 import { PokeballBrandMark, PokeballNavIcon, Icon } from "../shared/icons";
-import { useAction, useDashboard } from "./session";
+import { useAction, useDashboard, failure } from "./session";
 import { Confirm, Emergency, Tag } from "./shared";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
@@ -27,9 +27,10 @@ export const pages = [
 ] as const;
 export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
   const [page, choose] = useState(initialPage);
-  const { platform, director, settings, error, retry, message, announce } = useDashboard();
+  const { platform, info, director, settings, error, retry, message, announce } = useDashboard();
   const { run, disabled } = useAction();
   const [title, , Page] = pages[page];
+  const updateReady = platform === "win32" && settings?.updates.auto_check && settings.update_status?.notify;
   const mode = error
     ? "连接失败"
     : platform === undefined
@@ -56,11 +57,14 @@ export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
         {pages.map(([label, icon], i) => (
           <button
             key={label}
-            title={label}
+            title={icon === "gear" && updateReady ? "设置 · 有新版本" : label}
             aria-label={label}
             aria-current={i === page ? "page" : undefined}
             onClick={() => navigate(i)}
           >
+            {icon === "gear" && updateReady && (
+              <span className="update-dot" role="status" aria-label="有新版本" />
+            )}
             {icon === "ball" ? <PokeballNavIcon /> : <Icon name={icon} size={24} />}
           </button>
         ))}
@@ -80,6 +84,18 @@ export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
             {settings.config_warning_detail || "配置校验失败，已使用默认值。保存前请检查配置。"}
           </p>
         )}
+        {settings?.pending_update &&
+          !settings.pending_update.rollback_recommended &&
+          settings.pending_update.failed_starts > 0 &&
+          info &&
+          info.version !== settings.pending_update.to_version && (
+            <div role="alert" className="actions banner">
+              <strong>上次更新未完成，当前仍在运行 v{info.version}。</strong>
+              <button disabled={disabled} onClick={() => run(ipc.dismissRollback, true)}>
+                继续使用当前版本
+              </button>
+            </div>
+          )}
         {settings?.pending_update?.rollback_recommended && (
           <div role="alert" className="actions banner">
             <strong>
@@ -102,7 +118,7 @@ export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
         {director?.error && (
           <details role="alert">
             <summary>伙伴运行异常，查看详情</summary>
-            {director.error}
+            {failure(director.error)}
           </details>
         )}
         {message && (

@@ -102,7 +102,7 @@ function Companion({ pet }: { pet: PetId }) {
           disabled={disabled || !stage || (!stage.stage && !target) || s?.auto_hidden_for_dnd}
           onChange={() =>
             void run(() =>
-              ipc.changeWindow(!stage?.stage ? "open_stage" : on ? "hide_stage" : "show_stage", target?.id),
+              ipc.changeWindow(!stage?.stage ? "open_stage" : on ? "hide_stage" : "show_stage"),
             )
           }
         />

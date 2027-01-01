@@ -197,7 +197,11 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
   await ipc.confirmStartupHealthy();
   await ipc.spotlightHeight(122, 1.875);
   await ipc.checkForUpdate();
-  await ipc.installUpdate();
+  await ipc.installUpdate("0.3.0");
+  await ipc.setUpdateReminder("0.3.0", "later");
+  await ipc.stagePreferences();
+  await ipc.zoomPet(125);
+  await ipc.changeWindow("recover_stage");
   expect(invoke.mock.calls.slice(1).map((args) => args.slice(0, 2))).toEqual([
     ["workspace_admin", { command: { op: "set_autostart", enabled: true } }],
     ["workspace_admin", { command: { op: "save_updates", updates: { auto_check: false } } }],
@@ -208,6 +212,10 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
     ["confirm_startup_healthy", {}],
     ["spotlight_height", { height: 122, dpr: 1.875 }],
     ["check_for_update", {}],
-    ["install_update", {}],
+    ["install_update", { targetVersion: "0.3.0" }],
+    ["workspace_admin", { command: { op: "set_update_reminder", version: "0.3.0", action: "later" } }],
+    ["stage_preferences", {}],
+    ["zoom_pet", { scalePercent: 125 }],
+    ["spike_window", { action: "recover_stage", monitor: "" }],
   ]);
 });

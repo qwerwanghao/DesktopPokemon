@@ -22,6 +22,7 @@ async function render(page: number, preview = false, visible = true) {
     info: null,
     director: preview ? null : director,
     live: null,
+    updates: { checking: false, progress: null, install: vi.fn() },
     select: vi.fn(),
     target: undefined,
     settings: preview ? null : settings,
@@ -85,6 +86,7 @@ it("renders rollback alert banner when repeated post-update startup failures occ
     info: null,
     director,
     live: null,
+    updates: { checking: false, progress: null, install: vi.fn() },
     select: vi.fn(),
     target: undefined,
     settings: {

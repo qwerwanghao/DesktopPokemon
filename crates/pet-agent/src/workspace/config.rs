@@ -105,9 +105,6 @@ pub struct Server {
 fn default_spotlight_hotkey() -> String {
     pet_platform::DEFAULT_SPOTLIGHT_HOTKEY.to_owned()
 }
-fn default_true() -> bool {
-    true
-}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShortcutSettings {
@@ -118,19 +115,6 @@ impl Default for ShortcutSettings {
     fn default() -> Self {
         Self {
             spotlight: default_spotlight_hotkey(),
-        }
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StageSettings {
-    #[serde(default = "default_true")]
-    pub auto_hide_on_fullscreen: bool,
-}
-impl Default for StageSettings {
-    fn default() -> Self {
-        Self {
-            auto_hide_on_fullscreen: true,
         }
     }
 }
@@ -160,6 +144,8 @@ pub(super) struct Config {
     pub shortcuts: ShortcutSettings,
     #[serde(default)]
     pub stage: StageSettings,
+    #[serde(default)]
+    pub stage_anchor: Option<pet_platform::StageAnchor>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -174,6 +160,7 @@ impl Default for Config {
             updates: Default::default(),
             shortcuts: Default::default(),
             stage: Default::default(),
+            stage_anchor: None,
         }
     }
 }
@@ -245,10 +232,17 @@ fn migrate_v1_to_v2(mut value: Value) -> Value {
     if let Some(obj) = value.as_object_mut() {
         obj.entry("updates".to_owned())
             .or_insert_with(|| json!({ "auto_check": true }));
-        obj.insert(
-            "config_version".to_owned(),
-            json!(pet_core::CURRENT_CONFIG_VERSION),
-        );
+        obj.insert("config_version".to_owned(), json!(2));
+    }
+    value
+}
+
+fn migrate_v2_to_v3(mut value: Value) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        obj.entry("stage")
+            .or_insert_with(|| json!(StageSettings::default()));
+        obj.entry("stage_anchor").or_insert(Value::Null);
+        obj.insert("config_version".to_owned(), json!(3));
     }
     value
 }
@@ -312,8 +306,10 @@ fn salvage_config(value: &Value) -> Config {
             }
         }
         if let Some(v) = obj.get("stage") {
-            if let Ok(stage) = serde_json::from_value(v.clone()) {
-                cfg.stage = stage;
+            if let Ok(stage) = serde_json::from_value::<StageSettings>(v.clone()) {
+                if stage.validate().is_ok() {
+                    cfg.stage = stage;
+                }
             }
         }
     }
@@ -350,12 +346,17 @@ impl Workspace {
                 )));
                 Ok(())
             }
-            Some(1) => {
-                let bak = path.with_extension("json.v1.bak");
+            Some(v @ (1 | 2)) => {
+                let bak = path.with_extension(format!("json.v{v}.bak"));
                 if !bak.try_exists()? {
                     atomic_replace(&bak, &raw, false)?;
                 }
-                let migrated = migrate_v1_to_v2(value);
+                let v2 = if v == 1 {
+                    migrate_v1_to_v2(value)
+                } else {
+                    value
+                };
+                let migrated = migrate_v2_to_v3(v2);
                 if let Ok(c) = serde_json::from_value::<Config>(migrated.clone()) {
                     if self.validate(&c).is_ok() {
                         atomic(&path, &serde_json::to_vec_pretty(&c)?)?;
@@ -417,6 +418,10 @@ impl Workspace {
         Ok(())
     }
     pub(super) fn validate(&self, c: &Config) -> Result<()> {
+        c.stage.validate()?;
+        if c.stage_anchor.as_ref().is_some_and(|a| !a.valid()) {
+            return Err("显示器或桌宠位置无效".into());
+        }
         let [a, b, d] = c.retention;
         RetentionPolicy::new(a, b, d)?;
         let r = &c.routes;

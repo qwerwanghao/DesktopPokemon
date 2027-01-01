@@ -1,5 +1,6 @@
 //! [V1-Must] Native menu and main-window lifecycle.
 use super::*;
+use pet_agent::workspace::Workspace;
 use pet_core::InterventionMode::*;
 use tauri::{
     menu::{MenuBuilder, MenuItem},
@@ -9,6 +10,7 @@ use tauri::{
 
 struct TrayHandles {
     spotlight_item: MenuItem<tauri::Wry>,
+    click_through: MenuItem<tauri::Wry>,
 }
 
 fn dispatch(app: &AppHandle, control: Control) {
@@ -38,6 +40,20 @@ pub fn update_spotlight_label(app: &AppHandle, hotkey: &str) {
     }
 }
 
+fn click_label(enabled: bool) -> &'static str {
+    if enabled {
+        "关闭完全穿透，恢复互动"
+    } else {
+        "开启完全点击穿透"
+    }
+}
+
+pub fn update_click_through(app: &AppHandle, enabled: bool) {
+    if let Some(handles) = app.try_state::<TrayHandles>() {
+        let _ = handles.click_through.set_text(click_label(enabled));
+    }
+}
+
 pub fn install(
     app: &tauri::App,
     spotlight_hotkey: &str,
@@ -49,11 +65,20 @@ pub fn install(
         true,
         None::<&str>,
     )?;
+    let click_through = MenuItem::with_id(
+        app,
+        "click-through",
+        click_label(app.state::<Workspace>().stage_settings().click_through),
+        true,
+        None::<&str>,
+    )?;
     let menu = MenuBuilder::new(app)
         .text("main", "打开主控面板")
         .item(&spotlight_item)
         .text("show", "显示桌宠")
         .text("hide", "隐藏桌宠")
+        .item(&click_through)
+        .text("recover-stage", "找回桌宠（主屏右下角）")
         .separator()
         .text("gentle", "温柔")
         .text("standard", "标准")
@@ -64,7 +89,10 @@ pub fn install(
         .text("emergency", "紧急解除并恢复 (Ctrl+Alt+Shift+Esc)")
         .text("quit", "退出")
         .build()?;
-    app.manage(TrayHandles { spotlight_item });
+    app.manage(TrayHandles {
+        spotlight_item,
+        click_through,
+    });
     let icon = app
         .default_window_icon()
         .ok_or("missing tray icon")?
@@ -85,6 +113,8 @@ pub fn install(
                     toggle_spotlight(app);
                     return;
                 }
+                "recover-stage" => Control::Window(Action::RecoverStage, String::new(), false),
+                "click-through" => Control::ToggleClickThrough,
                 "show" => Control::Window(Action::ShowStage, String::new(), false),
                 "hide" => Control::Window(Action::HideStage, String::new(), false),
                 "gentle" => Control::Mode(Gentle),

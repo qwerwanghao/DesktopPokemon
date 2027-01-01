@@ -149,13 +149,49 @@ it.skipIf(!existsSync(chrome))(
  data.memories=[{id:"one",data:{category:"preferences",content:"我喜欢喝温水。",sensitivity:"local_only"},confidence:.9,conflict_status:"unresolved",updated_at_ms:Date.now()}];
  data.skills=[];data.audit=[];
  window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_,id)=>host.delete(id)};
+   window.toggles=[];window.cursor=[0.5,0.5];window.stageValues=data.settings.stage;
+   window.setStage=patch=>{
+    Object.assign(window.stageValues,patch);emit("stage-settings",{...window.stageValues});return {...window.stageValues};
+   };
    window.__TAURI_INTERNALS__={transformCallback:fn=>fn,async invoke(name,args={}){
     if(name==="plugin:event|listen"){host.set(++id,args);return id}
     const op=args.command?.op??name;
     operations.push(op);
     if(op==="director_behavior_event"){data.director_snapshot.pet_id=args.event.switch_pet;emit("director-update",{...data.director_snapshot})}
     if(op==="set_spotlight_hotkey"){data.settings.shortcuts.spotlight=args.hotkey;return {spotlight:args.hotkey,registered:true}}
-    if(op==="save_stage"){data.settings.stage=args.command.stage;return null}
+    if(op==="save_stage"){
+      await new Promise(resolve=>setTimeout(resolve,50));
+      return setStage(args.command.stage);
+    }
+    if(op==="stage_preferences")return {...stageValues};
+    if(op==="pet_pointer"){
+      if(window.pointerFailure)throw {code:"OsFailure",detail:"runtime error: secret-value"};
+      return cursor;
+    }
+    if(op==="zoom_pet"){window.zoom=args.scalePercent;return setStage({scale_percent:window.zoom})}
+    if(op==="set_pet_ignore_cursor_events"){toggles.push(args.ignore);return args.ignore}
+    if(op==="spike_window"&&args.action==="recover_stage")return setStage({click_through:false});
+    if(op==="check_for_update"){
+      emit("update-checking",true);
+      await new Promise(resolve=>setTimeout(resolve,620));
+      data.settings.update_status={target_version:"0.3.1",notes:"改善桌宠交互体验",notify:true,skipped:false,failed:false};
+      emit("update-checking",false);
+      return {available:true,target_version:"0.3.1"};
+    }
+    if(op==="save_updates"){data.settings.updates=args.command.updates;return null}
+    if(op==="set_update_reminder"){
+      data.settings.update_status.skipped=args.command.action==="skip";
+      data.settings.update_status.notify=args.command.action==="resume";
+      return null;
+    }
+    if(op==="install_update"){
+      window.confirmedVersion=args.targetVersion;
+      emit("update-progress",{step:"download",version:args.targetVersion,received:100,total:200});
+      return new Promise((resolve,reject)=>{
+        window.completeInstall=()=>resolve(args.targetVersion);
+        window.interruptInstall=()=>reject({code:"OsFailure",detail:"runtime error: private-install-path"});
+      });
+    }
     if(op==="spotlight_height")heights.push(args.height);
     if(op==="tts_speak")return new Promise((_,reject)=>window.interruptSpeech=()=>reject(Error("cancelled speech")));
     if(op==="tts_stop")window.interruptSpeech?.();
@@ -167,7 +203,7 @@ it.skipIf(!existsSync(chrome))(
     }
     if(op==="secret")throw Error(args.command.value);
     if(op==="factory_wipe")window.wipeCommand=args.command;
-    return data[op]??null;
+    return op==="settings"?structuredClone(data.settings):data[op]??null;
    }};
 
    window.fill=(selector,value)=>{
@@ -319,6 +355,86 @@ it.skipIf(!existsSync(chrome))(
           '!document.querySelector(".developer input").checked && /AI 助手/.test(document.body.innerText)&&/快捷对话/.test(document.body.innerText)&&!operations.includes("timeline")',
         ),
       ).toBe(true);
+      const scale = '.stage-slider input[aria-label="桌宠大小"]';
+      await evaluate(`document.querySelector('${scale}').focus()`);
+      for (const type of ["keyDown", "keyUp"])
+        await send("Input.dispatchKeyEvent", { type, key: "End", code: "End", windowsVirtualKeyCode: 35 });
+      await until(
+        'window.stageValues.scale_percent===150&&!document.querySelector(".stage-slider input").disabled',
+      );
+      expect(await evaluate(`document.activeElement===document.querySelector('${scale}')`)).toBe(true);
+      for (let i = 0; i < 3; i++)
+        for (const type of ["keyDown", "keyUp"])
+          await send("Input.dispatchKeyEvent", {
+            type,
+            key: "ArrowLeft",
+            code: "ArrowLeft",
+            windowsVirtualKeyCode: 37,
+          });
+      await until(
+        'stageValues.scale_percent===135&&document.querySelector(".stage-slider input").value==="135"',
+      );
+      expect(await evaluate(`document.activeElement===document.querySelector('${scale}')`)).toBe(true);
+      await click('[aria-label="锁定位置"]');
+      await until("stageValues.lock_position && document.querySelector('[aria-label=\"锁定位置\"]').checked");
+      await click('[aria-label="完全点击穿透"]');
+      await until(
+        'stageValues.click_through && document.querySelector(".stage-guide").textContent.includes("托盘")',
+      );
+      expect(await evaluate("stageValues.scale_percent")).toBe(135);
+      await shot("settings-locked");
+      await click(".desktop-settings .actions button:last-child");
+      await until('!stageValues.click_through&&!!document.querySelector(".feedback")');
+      expect(await evaluate("stageValues.lock_position")).toBe(true);
+      await click(".feedback button");
+      await click(".desktop-settings .actions button:first-child");
+      await until(
+        'stageValues.scale_percent===100&&document.querySelector(".stage-slider input").value==="100"',
+      );
+      const updateHeight = await evaluate('document.querySelector(".updates").offsetHeight');
+      await click(".updates .spread button");
+      await until('!!document.querySelector(".update-dot")&&!!document.querySelector(".update-offer")');
+      expect(await evaluate('document.querySelector(".updates").offsetHeight')).toBe(updateHeight);
+      await shot("update-offer");
+      await click(".update-offer > .actions > button:nth-last-child(2)");
+      await until('!document.querySelector(".update-dot")&&document.body.innerText.includes("已推迟提醒")');
+      await click(".update-offer > .actions > button:last-child");
+      await until('!!document.querySelector(".update-dot")');
+      await click(".update-offer > .actions > button:last-child");
+      await until('!document.querySelector(".update-dot")&&document.body.innerText.includes("已跳过此版本")');
+      await click(".update-offer > .actions > button:last-child");
+      await until('!!document.querySelector(".update-dot")');
+      await click(".updates .pairs label:last-child input");
+      await until('!document.querySelector(".update-dot")&&document.body.innerText.includes("手动检查")');
+      await click(".updates .pairs label:last-child input");
+      await until('!!document.querySelector(".update-dot")');
+      await click(".update-offer > .actions > button.primary");
+      await until('!!document.querySelector(".updates dialog[open]")');
+      expect(await evaluate('operations.includes("install_update")')).toBe(false);
+      await click(".updates dialog button:first-child");
+      await until('!document.querySelector(".updates dialog[open]")');
+      expect(await evaluate('operations.includes("install_update")')).toBe(false);
+      await click(".update-offer > .actions > button.primary");
+      await click(".updates dialog button.primary");
+      await until('document.querySelector(".updates progress")?.value===50');
+      expect(await evaluate("window.confirmedVersion")).toBe("0.3.1");
+      expect(await evaluate('document.querySelector(".updates").offsetHeight')).toBe(updateHeight);
+      await shot("update-progress");
+      await evaluate("window.interruptInstall()");
+      await until(
+        '!document.querySelector(".updates progress")&&!!document.querySelector(".feedback[role=alert]")',
+      );
+      await evaluate('emit("update-progress",{step:"backup",version:"0.3.1",received:0,total:null})');
+      expect(await evaluate("document.body.innerText")).not.toContain("private-install-path");
+      await click(".feedback button");
+      await click(".update-offer > .actions > button.primary");
+      await click(".updates dialog button.primary");
+      await until('document.querySelector(".updates progress")?.value===50');
+      await evaluate('emit("update-progress",{step:"verify",version:"0.3.1",received:0,total:null})');
+      await until('document.body.innerText.includes("正在验证签名")');
+      await evaluate("window.completeInstall()");
+      await until('!document.querySelector(".updates progress")&&!!document.querySelector(".feedback")');
+      await click(".feedback button");
       await click(".developer input");
       await delay(260);
       for (let i = 1; i <= 4; i++) {
@@ -481,6 +597,72 @@ it.skipIf(!existsSync(chrome))(
       await until('operations.filter(op=>op==="voice_status").length===7');
       await evaluate('window.dispatchEvent(new Event("blur"))');
       await until('operations.filter(op=>op==="hide_spotlight").length>=2');
+      await resize(320, 320);
+      await send("Page.navigate", { url: url + "?window=pet-stage" });
+      await until("!!window.toggles && toggles.at(-1)===false");
+      await evaluate("window.cursor=null;window.begin=operations.length");
+      await until('toggles.at(-1)===true&&operations.slice(begin).filter(op=>op==="pet_pointer").length>3');
+      await evaluate("window.cursor=[0.5,0.5]");
+      await until("toggles.at(-1)===false");
+      expect(await evaluate('!document.querySelector("[role=alert],.stage-notice")')).toBe(true);
+
+      // Wheel zoom is coalesced, bounded, and the native WebView must not zoom.
+      const wheel = (count: number, deltaY: number) =>
+        evaluate(`Array.from({length:${count}},()=>!document.querySelector("canvas").dispatchEvent(
+          new WheelEvent("wheel",{ctrlKey:true,deltaY:${deltaY},cancelable:true,bubbles:true})
+        )).every(Boolean)`);
+      expect(await wheel(20, -120)).toBe(true);
+      await until("window.zoom===150");
+      expect(await evaluate('operations.filter(op=>op==="zoom_pet").length')).toBe(1);
+      await wheel(22, 120);
+      await until("window.zoom===75");
+      await evaluate("setStage({opacity_percent:50,lock_position:true})");
+      await until('document.querySelector("canvas").dataset.locked==="true"');
+      expect(await evaluate('document.querySelector("canvas").style.opacity')).toBe("0.5");
+      const drag = () =>
+        evaluate(`(() => {
+        const canvas=document.querySelector("canvas");
+        for (const [type,x] of [["pointerdown",160],["pointermove",180],["pointerup",180]])
+          canvas.dispatchEvent(new PointerEvent(type,{button:0,buttons:type==="pointerup"?0:1,clientX:x,clientY:160,bubbles:true}));
+      })()`);
+      await drag();
+      expect(await evaluate('operations.includes("drag_pet")')).toBe(false);
+      await evaluate("setStage({lock_position:false})");
+      await drag();
+      await until('operations.includes("drag_pet")');
+
+      await evaluate("setStage({click_through:true})");
+      await until("toggles.at(-1)===true");
+      const pointerCount = () => evaluate('operations.filter(op=>op==="pet_pointer").length');
+      const muted = await pointerCount();
+      await delay(350);
+      expect(await pointerCount()).toBe(muted);
+      await evaluate("setStage({click_through:false})");
+      await until("toggles.at(-1)===false");
+      await evaluate('emit("stage-hidden")');
+      await until("toggles.at(-1)===true");
+      const hiddenPolls = await pointerCount();
+      await delay(200);
+      expect(await pointerCount()).toBe(hiddenPolls);
+      await evaluate('emit("stage-shown")');
+      await until("toggles.at(-1)===false");
+
+      // A real context loss must release click capture and suspend raycasting.
+      await evaluate(`window.ext = document.querySelector("canvas").getContext("webgl2")
+        .getExtension("WEBGL_lose_context"); ext.loseContext()`);
+      await until('toggles.at(-1)===true&&!!document.querySelector(".stage-notice")');
+      const lostPolls = await pointerCount();
+      await delay(220);
+      expect(await pointerCount()).toBe(lostPolls);
+      await evaluate("ext.restoreContext()");
+      await until('toggles.at(-1)===false&&!document.querySelector(".stage-notice")');
+      await evaluate("window.pointerFailure=true");
+      await until('!!document.querySelector(".stage-notice")');
+      expect(await evaluate("document.body.innerText")).not.toMatch(/OsFailure|secret-value|runtime error/);
+      await shot("stage-retry");
+      await evaluate("window.pointerFailure=false");
+      await until('toggles.at(-1)===false&&!document.querySelector(".stage-notice")');
+      await shot("stage-recovered");
       await send("Page.addScriptToEvaluateOnNewDocument", {
         source:
           'const original=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(type,...args){return type==="webgl2"?null:original.call(this,type,...args)}',

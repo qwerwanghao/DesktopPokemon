@@ -40,7 +40,7 @@ const limits = {
   rph: 100,
 };
 export const settings: WorkspaceSettings = {
-  config_version: 2,
+  config_version: 3,
   config_warning: false,
   config_warning_detail: null,
   usage_totals: usage,
@@ -124,7 +124,14 @@ export const settings: WorkspaceSettings = {
   whisper_has_secret: false,
   updates: { auto_check: true },
   shortcuts: { spotlight: "Alt+Space" },
-  stage: { auto_hide_on_fullscreen: true },
+  stage: {
+    auto_hide_on_fullscreen: true,
+    scale_percent: 100,
+    opacity_percent: 100,
+    lock_position: false,
+    snap_to_edges: true,
+    click_through: false,
+  },
   autostart: false,
   pending_update: null,
 };

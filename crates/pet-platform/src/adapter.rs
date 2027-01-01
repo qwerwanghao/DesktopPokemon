@@ -113,7 +113,7 @@ impl From<std::io::Error> for PlatformError {
 }
 
 /// Physical desktop coordinates, including negative origins and top/left taskbars.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StageBounds {
     pub x: i32,
     pub y: i32,
@@ -134,15 +134,8 @@ pub fn target_monitor<'a>(
 
 impl MonitorRect {
     pub fn stage_bounds(&self, position: Option<(i32, i32)>) -> StageBounds {
-        let size = (320.0 * self.dpi_scale).round() as u32;
-        let right = self.work_area_x + self.work_area_width.saturating_sub(size) as i32;
-        let bottom = self.work_area_y + self.work_area_height.saturating_sub(size) as i32;
-        let (x, y) = position.unwrap_or((right, bottom));
-        StageBounds {
-            x: x.clamp(self.work_area_x, right),
-            y: y.clamp(self.work_area_y, bottom),
-            size,
-        }
+        let anchor = position.map(|(x, y)| self.stage_anchor(100, x, y, false));
+        self.restore_stage(100, anchor.as_ref())
     }
 }
 

@@ -124,8 +124,12 @@ pub enum Admin {
     SaveUpdates {
         updates: UpdateSettings,
     },
+    SetUpdateReminder {
+        version: String,
+        action: UpdateReminder,
+    },
     SaveStage {
-        stage: StageSettings,
+        stage: StagePatch,
     },
     SetAutostart {
         enabled: bool,
@@ -242,7 +246,7 @@ impl Workspace {
             "routes":c.routes,"usage_totals":self.db.usage_totals(None,now())?,"policy":c.policy,"lock_screen_opt_in":crate::lock_screen_opt_in(&self.db,now()),
             "hotkeys":{"emergency":emergency,"spotlight":spotlight},"retention":c.retention,"voice":c.voice,"voice_status":self.voice_status()?,
             "whisper_has_secret":self.secrets.get_secret("whisper","api_key")?.is_some(),
-            "updates":c.updates,"shortcuts":c.shortcuts,"stage":c.stage,"autostart":autostart,"pending_update":self.pending_update()}),
+            "update_status":self.update_status(now()),"updates":c.updates,"shortcuts":c.shortcuts,"stage":c.stage,"autostart":autostart,"pending_update":self.pending_update()}),
         )
     }
     fn skills(&self) -> Result<Value> {
@@ -504,7 +508,8 @@ impl Workspace {
                 self.change(|c| c.voice = voice)?;
             }
             SaveUpdates { updates } => self.change(|c| c.updates = updates)?,
-            SaveStage { stage } => self.change(|c| c.stage = stage)?,
+            SetUpdateReminder { version, action } => self.update_reminder(&version, action, at)?,
+            SaveStage { stage } => return Ok(json!(self.save_stage(stage)?)),
             SetAutostart { enabled } => {
                 self.platform.set_autostart(enabled).await?;
                 return Ok(

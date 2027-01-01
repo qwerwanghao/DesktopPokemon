@@ -3,6 +3,8 @@ pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 pub const DOMAIN_DEPENDENCIES: &[&str] = &[pet_core::CRATE_NAME];
 
 mod adapter;
+mod stage;
+pub use stage::*;
 mod host;
 pub use host::*;
 pub mod mock;
@@ -17,7 +19,8 @@ pub use sandbox::{
 };
 #[cfg(windows)]
 pub use win32::{
-    configure_stage_window, show_overlay_without_activation, JobProbe, Win32PlatformAdapter,
+    configure_stage_window, show_overlay_without_activation, stage_is_moving, JobProbe,
+    Win32PlatformAdapter,
 };
 
 pub fn create_platform_adapter() -> Box<dyn PlatformAdapter> {

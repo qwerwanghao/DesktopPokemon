@@ -1,3 +1,5 @@
+mod stage_host;
+use stage_host::*;
 mod workspace_host;
 use workspace_host::*;
 mod director_host;
@@ -52,12 +54,13 @@ struct Telemetry {
     hit_test_state: String,
     ignore_cursor_events: bool,
     webgl_context_losses: u32,
-    error: Option<String>,
+    error: Option<StageIssue>,
 }
 
 struct Spike {
     platform: Arc<dyn PlatformAdapter>,
     stage_hidden: AtomicBool,
+    stage_move: tokio::sync::Mutex<()>,
     telemetry: Mutex<Option<Telemetry>>,
     overlay_generation: std::sync::atomic::AtomicU64,
     #[cfg(windows)]
@@ -229,7 +232,7 @@ fn spike_status(window: WebviewWindow, state: State<'_, Spike>) -> Result<Status
 }
 
 #[tauri::command]
-fn spike_telemetry(
+async fn spike_telemetry(
     window: WebviewWindow,
     state: State<'_, Spike>,
     mut sample: Telemetry,
@@ -239,14 +242,32 @@ fn spike_telemetry(
     if state.stage_hidden.load(Ordering::SeqCst) {
         sample.fps = 0.;
     }
+    let warning = sample
+        .error
+        .filter(|e| slot.as_ref().and_then(|s| s.error) != Some(*e));
     *slot = Some(sample);
+    drop(slot);
+    if let Some(category) = warning {
+        let _ = pet_agent::release::append_redacted_log(
+            &pet_platform::app_data_dir(),
+            now(),
+            "WARN",
+            &format!("stage: {category:?}"),
+        );
+    }
     Ok(())
 }
 
 #[tauri::command]
-fn set_pet_ignore_cursor_events(window: WebviewWindow, ignore: bool) -> Result<()> {
+fn set_pet_ignore_cursor_events(window: WebviewWindow, ignore: bool) -> Result<bool> {
     require(&window, STAGE)?;
-    window.set_ignore_cursor_events(ignore).map_err(failure)
+    let actual = ignore
+        || window
+            .state::<pet_agent::workspace::Workspace>()
+            .stage_settings()
+            .click_through;
+    window.set_ignore_cursor_events(actual).map_err(failure)?;
+    Ok(actual)
 }
 
 fn cursor_sample(
@@ -266,6 +287,14 @@ fn cursor_sample(
 #[tauri::command]
 fn pet_pointer(window: WebviewWindow) -> Result<Option<[f64; 2]>> {
     require(&window, STAGE)?;
+    if window.state::<Spike>().stage_hidden.load(Ordering::SeqCst)
+        || window
+            .state::<pet_agent::workspace::Workspace>()
+            .stage_settings()
+            .click_through
+    {
+        return Ok(None);
+    }
     let Some(p) = cursor_sample(window.cursor_position())? else {
         return Ok(None);
     };
@@ -276,27 +305,15 @@ fn pet_pointer(window: WebviewWindow) -> Result<Option<[f64; 2]>> {
     Ok(((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some([x, y]))
 }
 
-#[tauri::command]
-async fn drag_pet(window: WebviewWindow) -> Result<()> {
-    require(&window, STAGE)?;
-    window.start_dragging().map_err(failure)
-}
-
-fn place(window: &WebviewWindow, m: &MonitorRect, snap: bool) -> Result<()> {
+fn set_bounds(window: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<()> {
     let position = window.outer_position().map_err(failure)?;
     let size = window.inner_size().map_err(failure)?;
-    let (x, y, w, h) = if window.label() == STAGE {
-        let b = m.stage_bounds((!snap).then_some((position.x, position.y)));
-        (b.x, b.y, b.size, b.size)
-    } else {
-        (m.x, m.y, m.width, m.height)
-    };
     if (position.x, position.y) != (x, y) {
         window
             .set_position(PhysicalPosition::new(x, y))
             .map_err(failure)?;
     }
-    if snap || (size.width, size.height) != (w, h) {
+    if (size.width, size.height) != (w, h) {
         window.set_size(PhysicalSize::new(w, h)).map_err(failure)?;
     }
     Ok(())
@@ -307,6 +324,7 @@ fn place(window: &WebviewWindow, m: &MonitorRect, snap: bool) -> Result<()> {
 enum Action {
     OpenStage,
     SnapStage,
+    RecoverStage,
     CloseStage,
     HideStage,
     ShowStage,
@@ -340,7 +358,7 @@ fn clear_intervention(app: &AppHandle) -> Result<()> {
     close
 }
 
-fn stage_visibility(app: &AppHandle, hidden: bool) -> Result<()> {
+async fn stage_visibility(app: &AppHandle, hidden: bool) -> Result<()> {
     let state = app.state::<Spike>();
     let stage = app.get_webview_window(STAGE);
     if hidden {
@@ -355,6 +373,7 @@ fn stage_visibility(app: &AppHandle, hidden: bool) -> Result<()> {
         }
         clear?;
     } else if let Some(stage) = stage {
+        restore_stage(&stage).await?;
         stage.show().map_err(failure)?;
         state.stage_hidden.store(false, Ordering::SeqCst);
         app.emit_to(STAGE, "stage-shown", ()).map_err(failure)?;
@@ -373,21 +392,24 @@ async fn open_window(
     let state = app.state::<Spike>();
     let label = if matches!(
         action,
-        OpenStage | SnapStage | CloseStage | HideStage | ShowStage
+        OpenStage | SnapStage | RecoverStage | CloseStage | HideStage | ShowStage
     ) {
         STAGE
     } else {
         OVERLAY
     };
-    let existing = app.get_webview_window(label);
+    if matches!(action, SnapStage) {
+        return snap_stage(app, monitor).await;
+    }
+    if app.get_webview_window(label).is_some() {
+        return Err(failure("窗口已打开"));
+    }
+    if label == STAGE && !monitor.is_empty() {
+        // Only the explicit monitor selector in diagnostics overrides the saved location.
+        snap_stage(app, monitor).await?;
+    }
     let monitors = state.platform.list_monitors().await?;
     let m = target_monitor(&monitors, monitor)?;
-    if matches!(action, SnapStage) {
-        return place(&existing.ok_or_else(|| failure("stage closed"))?, m, true);
-    }
-    if existing.is_some() {
-        return Err(failure("window already open"));
-    }
     let mut route = match action {
         OpenStage => {
             *state.telemetry.lock().map_err(failure)? = None;
@@ -433,6 +455,7 @@ async fn open_window(
     }
     let child = builder.build().map_err(failure)?;
     let show = || -> Result<()> {
+        #[cfg(not(target_os = "linux"))]
         child.set_ignore_cursor_events(!mask).map_err(failure)?;
         #[cfg(windows)]
         if label == STAGE {
@@ -445,8 +468,16 @@ async fn open_window(
                 m,
             );
         }
-        place(&child, m, true)?;
+        if label == STAGE {
+            fit_stage(&child, &monitors)?;
+        } else {
+            set_bounds(&child, m.x, m.y, m.width, m.height)?;
+        }
         child.show().map_err(failure)?;
+        // GTK realizes the native GDK window on show. Tao requires it to
+        // exist before it can apply the click-through input shape.
+        #[cfg(target_os = "linux")]
+        child.set_ignore_cursor_events(!mask).map_err(failure)?;
         if mask {
             child.set_focus().map_err(failure)?;
         }
@@ -489,13 +520,13 @@ fn arm_watchdog(app: &AppHandle, timeout_ms: u64) {
 // Reconcile changed work areas even when the console is minimized.
 async fn watch_displays(app: tauri::AppHandle) {
     let mut previous = Vec::new();
-    let mut last_stage = None;
+
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        if app.get_webview_window(STAGE).is_none() && app.get_webview_window(OVERLAY).is_none() {
+        let state = app.state::<Spike>();
+        if state.stage_hidden.load(Ordering::SeqCst) && app.get_webview_window(OVERLAY).is_none() {
             continue;
         }
-        let state = app.state::<Spike>();
         let Ok(monitors) = state.platform.list_monitors().await else {
             continue;
         };
@@ -507,25 +538,25 @@ async fn watch_displays(app: tauri::AppHandle) {
             if matches!(win.is_visible(), Ok(false)) {
                 continue;
             }
+            if label == STAGE {
+                // Preserve the original anchor while a secondary display is disconnected.
+                if let Ok(_guard) = state.stage_move.try_lock() {
+                    let _ = fit_stage(&win, &monitors);
+                }
+                continue;
+            }
+            if !changed {
+                continue;
+            }
             let (Ok(p), Ok(s)) = (win.outer_position(), win.outer_size()) else {
                 continue;
             };
-            // Avoid fighting an in-progress native drag. Once stationary,
-            // clamp against the new work area even if topology did not change.
-            if label == STAGE {
-                let moved = last_stage.replace((p, s)) != Some((p, s));
-                if moved && !changed {
-                    continue;
-                }
-            } else if !changed {
-                continue;
-            }
             let (x, y) = (p.x + s.width as i32 / 2, p.y + s.height as i32 / 2);
             let current = monitors.iter().find(|m| {
                 x >= m.x && y >= m.y && x < m.x + m.width as i32 && y < m.y + m.height as i32
             });
             if let Ok(m) = target_monitor(&monitors, current.map_or("", |m| &m.id)) {
-                let _ = place(&win, m, current.is_none());
+                let _ = set_bounds(&win, m.x, m.y, m.width, m.height);
             }
         }
         previous = monitors;
@@ -580,6 +611,7 @@ pub fn run() {
                 .state::<pet_agent::workspace::Workspace>()
                 .spotlight_hotkey();
             tray::install(app, &hotkey)?;
+            start_updates(app.handle());
             tauri::async_runtime::spawn(watch_displays(app.handle().clone()));
             Ok(())
         })
@@ -618,6 +650,8 @@ pub fn run() {
             set_pet_ignore_cursor_events,
             pet_pointer,
             drag_pet,
+            zoom_pet,
+            stage_preferences,
             director_snapshot,
             director_set_mode,
             director_set_lock_opt_in,
