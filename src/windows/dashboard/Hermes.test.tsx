@@ -1,0 +1,183 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_HERMES_SETTINGS,
+  type HermesHubApi,
+  type HermesPersonaMemory,
+  type HermesProfile,
+  type HermesSettings,
+  type HermesStatus,
+} from "../shared/hermesTypes";
+import { Hermes } from "./Hermes";
+
+const PROFILES: HermesProfile[] = [
+  {
+    name: "default",
+    display_name: "默认",
+    model: "claude-sonnet-4",
+    provider: "anthropic",
+    description: "通用助手",
+    skill_count: 5,
+    is_default: true,
+    has_soul: true,
+    last_session_preview: "昨天整理了待办",
+  },
+  {
+    name: "u76ae-u5361-u4e18",
+    display_name: "皮卡丘",
+    model: "gpt-5",
+    provider: "openai",
+    description: "活泼桌面伙伴",
+    skill_count: 8,
+    is_default: false,
+    has_soul: true,
+    last_session_preview: "刚刚聊完 Rust",
+  },
+];
+
+const PERSONA: HermesPersonaMemory = {
+  profile: "u76ae-u5361-u4e18",
+  soul_markdown: "# 皮卡丘\n元气满满地回应。",
+  memory_markdown: "- 用户偏好简短回答",
+  user_markdown: "- 使用中文交流",
+  memory_provider: "hermes-builtin",
+};
+
+function mockApi(): HermesHubApi {
+  return {
+    getStatus: vi.fn(),
+    probe: vi.fn(),
+    getSettings: vi.fn(),
+    saveSettings: vi.fn(),
+    listProfiles: vi.fn(),
+    createProfile: vi.fn(),
+    getPersonaMemory: vi.fn(),
+    saveSoulMarkdown: vi.fn(),
+    resetProfileMemory: vi.fn(),
+  };
+}
+
+describe("Hermes dashboard hub", () => {
+  it("renders default OFF gate with install hint when Hermes is not installed", () => {
+    const status: HermesStatus = {
+      enabled: false,
+      installed: false,
+      version: null,
+      gateway_state: "not_installed",
+      connection_state: "disconnected",
+      active_profile: null,
+      error: null,
+      mcp_bridge_running: false,
+    };
+
+    const html = renderToStaticMarkup(
+      <Hermes api={mockApi()} initialStatus={status} initialSettings={DEFAULT_HERMES_SETTINGS} />,
+    );
+    expect(html).toContain("默认关闭：不接入 Hermes 时仅使用轻量桌宠与提醒");
+    expect(html).toContain("检测本机 Hermes");
+    expect(html).toContain("未在本机检测到 Hermes CLI");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>开启并接入<\/button>/);
+    expect(html).not.toContain("宠物智能体绑定");
+    expect(html).not.toContain("人格与记忆（由 Hermes 管理）");
+  });
+
+  it("enables the connect CTA when Hermes is installed while OFF", () => {
+    const status: HermesStatus = {
+      enabled: false,
+      installed: true,
+      version: "1.1.2",
+      gateway_state: "running",
+      connection_state: "disconnected",
+      active_profile: "default",
+      error: null,
+      mcp_bridge_running: false,
+    };
+
+    const html = renderToStaticMarkup(
+      <Hermes api={mockApi()} initialStatus={status} initialSettings={DEFAULT_HERMES_SETTINGS} />,
+    );
+    expect(html).toContain("v1.1.2");
+    expect(html).toContain("已安装");
+    expect(html).toContain("运行中");
+    expect(html).not.toMatch(/<button[^>]*disabled[^>]*>开启并接入<\/button>/);
+  });
+
+  it("reports disconnected errors honestly when enabled without connection", () => {
+    const status: HermesStatus = {
+      enabled: true,
+      installed: true,
+      version: "1.1.2",
+      gateway_state: "error",
+      connection_state: "error",
+      active_profile: "default",
+      error: "Bearer sk-secret-should-never-leak",
+      mcp_bridge_running: false,
+    };
+    const api = { ...mockApi(), connect: vi.fn() };
+
+    const html = renderToStaticMarkup(
+      <Hermes
+        api={api}
+        initialStatus={status}
+        initialSettings={{ ...DEFAULT_HERMES_SETTINGS, enabled: true }}
+      />,
+    );
+    expect(html).toContain("尚未连接到 Hermes 网关，请检查网关状态。");
+    expect(html).toContain("重试连接");
+    expect(html).not.toContain("sk-secret-should-never-leak");
+    expect(html).not.toContain("宠物智能体绑定");
+  });
+
+  it("renders pet bindings, persona/memory editor, and voice/MCP preferences when connected", () => {
+    const status: HermesStatus = {
+      enabled: true,
+      installed: true,
+      version: "1.1.2",
+      gateway_state: "running",
+      connection_state: "connected",
+      active_profile: "u76ae-u5361-u4e18",
+      error: null,
+      mcp_bridge_running: true,
+    };
+    const settings: HermesSettings = {
+      enabled: true,
+      pet_profiles: { pikachu: "u76ae-u5361-u4e18", gengar: "default", maple: "default" },
+      voice_auto_send: false,
+      voice_auto_tts: true,
+      voice_remote_disclosed: false,
+      mcp_bridge_enabled: true,
+    };
+
+    const html = renderToStaticMarkup(
+      <Hermes
+        api={mockApi()}
+        initialStatus={status}
+        initialSettings={settings}
+        initialProfiles={PROFILES}
+        initialPersona={PERSONA}
+        onOpenChat={vi.fn()}
+      />,
+    );
+
+    expect(html).toContain("打开对话窗口");
+    expect(html).toContain("宠物智能体绑定");
+    expect(html).toContain("皮卡丘 (u76ae-u5361-u4e18)");
+    expect(html).toContain("默认 (default)");
+    expect(html).toContain("新建智能体");
+
+    expect(html).toContain("人格与记忆（由 Hermes 管理）");
+    expect(html).toContain("hermes-builtin");
+    expect(html).toContain("# 皮卡丘\n元气满满地回应。");
+    expect(html).toContain("- 用户偏好简短回答");
+    expect(html).toContain("- 使用中文交流");
+    expect(html).toContain("保存 SOUL.md");
+    expect(html).toContain("重置内置记忆");
+
+    expect(html).toContain("语音与交互偏好");
+    expect(html).toContain("先填入输入框编辑");
+    expect(html).toContain("识别后直接发送");
+    expect(html).toContain("自动朗读回答");
+    expect(html).toContain("允许 Hermes 对话操控桌宠提醒与切宠（本地 MCP）");
+    expect(html).not.toContain('type="password"');
+  });
+});
