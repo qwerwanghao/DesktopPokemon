@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-pokemon"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pet-agent",
  "pet-behavior",
@@ -2643,7 +2643,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pet-agent"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "pet-behavior"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fastrand",
  "pet-core",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "pet-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "pet-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "jsonschema",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "pet-memory"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "notify",
@@ -2735,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "pet-platform"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "libc",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "pet-presence"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pet-core",
  "pet-platform",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "pet-providers"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "fastrand",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "pet-security"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "pet-core",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "pet-skills"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hex",
  "pet-core",
@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "pet-voice"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "pet-core",
