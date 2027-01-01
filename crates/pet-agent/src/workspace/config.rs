@@ -63,6 +63,10 @@ fn valid_hermes_key(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
@@ -70,6 +74,10 @@ fn valid_hermes_key(id: &str) -> bool {
 fn valid_hermes_profile(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')

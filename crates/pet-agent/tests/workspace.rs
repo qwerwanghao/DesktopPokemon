@@ -72,13 +72,28 @@ async fn hermes_settings_default_off_persist_and_reject_invalid_profiles() -> Re
     let reloaded = Workspace::new(f.root.path().into(), &base, f.secrets.clone())?;
     assert_eq!(reloaded.hermes_settings(), next);
 
-    // Reject path-traversal or invalid profile names.
-    for bad_profile in ["../evil", "a/b", "a b", "bad.name", ""] {
+    // Reject path-traversal, leading-dash CLI flag, or invalid profile/pet names.
+    for bad_profile in [
+        "../evil", "a/b", "a b", "bad.name", "", "-p", "--config", "_hidden",
+    ] {
         let mut invalid = next.clone();
         invalid
             .pet_profiles
             .insert("pikachu".into(), bad_profile.into());
-        assert!(reloaded.save_hermes_settings(invalid).is_err());
+        assert!(
+            reloaded.save_hermes_settings(invalid).is_err(),
+            "should reject profile {bad_profile:?}"
+        );
+    }
+    for bad_key in ["-x", "--pet", "_pet", ""] {
+        let mut invalid = next.clone();
+        invalid
+            .pet_profiles
+            .insert(bad_key.into(), "default".into());
+        assert!(
+            reloaded.save_hermes_settings(invalid).is_err(),
+            "should reject pet key {bad_key:?}"
+        );
     }
     Ok(())
 }
