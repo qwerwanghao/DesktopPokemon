@@ -7,7 +7,18 @@ use pet_security::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
+pub struct ActiveReminderItem {
+    pub run_id: String,
+    pub rule_id: String,
+    pub rule_type: RuleType,
+    pub title: String,
+    pub verification_class: Option<VerificationClass>,
+    pub interval_minutes: Option<u32>,
+    pub settled: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct ActiveReminderSummary {
     pub run_id: String,
     pub rule_id: String,
@@ -16,6 +27,41 @@ pub struct ActiveReminderSummary {
     pub rung: i64,
     pub verification_class: Option<VerificationClass>,
     pub started_at_ms: i64,
+    pub interval_minutes: Option<u32>,
+    pub rest_started: bool,
+    pub items: Vec<ActiveReminderItem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleScheduleState {
+    Scheduled,
+    Snoozed,
+    OutsideSchedule,
+    Paused,
+    ActiveNow,
+    Disabled,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RuleScheduleSummary {
+    pub rule_id: String,
+    pub rule_type: RuleType,
+    pub title: String,
+    pub enabled: bool,
+    pub interval_minutes: Option<u32>,
+    pub credited_ms: u64,
+    pub interval_ms: Option<u64>,
+    pub next_due_ms: Option<i64>,
+    pub remaining_ms: Option<u64>,
+    pub state: RuleScheduleState,
+    pub work_schedule: Option<WorkSchedule>,
+    pub snooze_until_ms: Option<i64>,
+    pub triggered_today: u32,
+    pub confirmed_today: u32,
+    pub inferred_today: u32,
+    pub countdown_today: u32,
+    pub skipped_today: u32,
 }
 
 pub fn ensure_default_workspace_seed(db: &MemoryDb, now_ms: i64) -> Result<()> {
@@ -99,6 +145,18 @@ pub enum ReminderEdit {
     Create {
         rule_type: RuleType,
         minutes: u32,
+        #[serde(default)]
+        work_schedule: Option<WorkSchedule>,
+    },
+    Update {
+        id: String,
+        minutes: u32,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        work_schedule: Option<WorkSchedule>,
+        #[serde(default)]
+        clear_work_schedule: bool,
     },
     Custom {
         id: Option<String>,
@@ -106,6 +164,10 @@ pub enum ReminderEdit {
         minutes: u32,
         condition: bool,
         repeat: bool,
+        #[serde(default)]
+        work_schedule: Option<WorkSchedule>,
+        #[serde(default)]
+        clear_work_schedule: bool,
     },
     Toggle {
         id: String,
@@ -113,9 +175,40 @@ pub enum ReminderEdit {
     },
 }
 
+fn normalized_schedule(work_schedule: Option<WorkSchedule>) -> Result<Option<WorkSchedule>> {
+    match work_schedule {
+        Some(mut ws) => {
+            ws.validate_and_normalize()?;
+            Ok(Some(ws))
+        }
+        None => Ok(None),
+    }
+}
+
+fn apply_work_schedule(
+    schedule_json: &mut Value,
+    work_schedule: Option<WorkSchedule>,
+    clear_work_schedule: bool,
+) {
+    if !schedule_json.is_object() {
+        *schedule_json = json!({});
+    }
+    if let Some(obj) = schedule_json.as_object_mut() {
+        if clear_work_schedule {
+            obj.remove("work_schedule");
+        } else if let Some(ws) = work_schedule {
+            obj.insert("work_schedule".into(), json!(ws));
+        }
+    }
+}
+
 pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result<()> {
     let mut rule = match edit {
-        ReminderEdit::Create { rule_type, minutes } => {
+        ReminderEdit::Create {
+            rule_type,
+            minutes,
+            work_schedule,
+        } => {
             if !(1..=1440).contains(&minutes) {
                 return Err(MemoryError::Invalid("minutes"));
             }
@@ -125,12 +218,15 @@ pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result
                 RuleType::LookAway => "放松双眼，看看远处",
                 _ => return Err(MemoryError::Invalid("reminder type")),
             };
+            let mut schedule_json = json!({"minutes":minutes});
+            let ws = normalized_schedule(work_schedule)?;
+            apply_work_schedule(&mut schedule_json, ws, false);
             Rule {
                 id: crate::uid(),
                 rule_type,
                 title: title.into(),
                 description: None,
-                schedule_json: json!({"minutes":minutes}),
+                schedule_json,
                 verification_json: json!({}),
                 intervention_mode: None,
                 max_escalation_rung: 4,
@@ -142,12 +238,51 @@ pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result
                 updated_at_ms: now,
             }
         }
+        ReminderEdit::Update {
+            id,
+            minutes,
+            title,
+            work_schedule,
+            clear_work_schedule,
+        } => {
+            if !(1..=1440).contains(&minutes) {
+                return Err(MemoryError::Invalid("minutes"));
+            }
+            let mut existing = db.rule(&id)?;
+            if !matches!(
+                existing.rule_type,
+                RuleType::DrinkWater | RuleType::StandUp | RuleType::LookAway
+            ) {
+                return Err(MemoryError::Invalid("built-in rule"));
+            }
+            if let Some(new_title) = title {
+                let trimmed = new_title.trim();
+                if trimmed.is_empty() || trimmed.len() > 256 {
+                    return Err(MemoryError::Invalid("title"));
+                }
+                existing.title = trimmed.to_owned();
+            }
+            let ws = normalized_schedule(work_schedule)?;
+            if !existing.schedule_json.is_object() {
+                existing.schedule_json = json!({});
+            }
+            if let Some(obj) = existing.schedule_json.as_object_mut() {
+                obj.remove("interval_ms");
+                obj.remove("snooze_until_ms");
+                obj.insert("minutes".into(), json!(minutes));
+            }
+            apply_work_schedule(&mut existing.schedule_json, ws, clear_work_schedule);
+            existing.next_due_ms = None;
+            existing
+        }
         ReminderEdit::Custom {
             id,
             title,
             minutes,
             condition,
             repeat,
+            work_schedule,
+            clear_work_schedule,
         } => {
             if title.trim().is_empty() || title.len() > 256 || !(1..=10080).contains(&minutes) {
                 return Err(MemoryError::Invalid("custom reminder"));
@@ -161,6 +296,19 @@ pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result
             }) {
                 return Err(MemoryError::Invalid("custom rule"));
             }
+            let ws = normalized_schedule(work_schedule)?;
+            let mut schedule_json = json!({"minutes":minutes,"repeat":repeat,"condition":condition.then_some("active_minutes")});
+            if let Some(prev) = &previous {
+                if let Some(prev_ws) = prev.schedule_json.get("work_schedule") {
+                    if !prev_ws.is_null() {
+                        schedule_json["work_schedule"] = prev_ws.clone();
+                    }
+                }
+            }
+            apply_work_schedule(&mut schedule_json, ws, clear_work_schedule);
+            let enabled = previous.as_ref().is_none_or(|r| r.enabled);
+            let last_triggered_ms = previous.as_ref().and_then(|r| r.last_triggered_ms);
+            let created_at_ms = previous.map_or(now, |r| r.created_at_ms);
             Rule {
                 id: id.unwrap_or_else(crate::uid),
                 rule_type: if condition {
@@ -168,23 +316,26 @@ pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result
                 } else {
                     RuleType::CustomSchedule
                 },
-                title,
+                title: title.trim().to_owned(),
                 description: None,
-                schedule_json: json!({"minutes":minutes,"repeat":repeat,"condition":condition.then_some("active_minutes")}),
+                schedule_json,
                 verification_json: json!({}),
                 intervention_mode: None,
                 max_escalation_rung: 4,
-                enabled: previous.as_ref().is_none_or(|r| r.enabled),
-                last_triggered_ms: None,
+                enabled,
+                last_triggered_ms,
                 next_due_ms: None,
                 created_by: "user".into(),
-                created_at_ms: previous.map_or(now, |r| r.created_at_ms),
+                created_at_ms,
                 updated_at_ms: now,
             }
         }
         ReminderEdit::Toggle { id, enabled } => {
             let mut rule = db.rule(&id)?;
             rule.enabled = enabled;
+            if !enabled {
+                schedule::set_snooze_until(&mut rule, None);
+            }
             rule
         }
     };
@@ -216,11 +367,14 @@ impl<'a> PetDirector<'a> {
     /// Visual selection only. The desktop gateway still authorizes each intervention.
     pub fn signature_skill(&self) -> &'static str {
         let ghost = self.pet_id == "gengar";
-        match (ghost, self.active.as_ref()) {
-            (true, Some(r)) if r.run.escalation_rung >= 3 => "hypnosis_night_shade",
-            (false, Some(r)) if r.run.escalation_rung >= 3 => "thunder_wave",
-            (true, Some(r)) if r.rule.rule_type == RuleType::StandUp => "will_o_wisp",
-            (false, Some(r)) if r.rule.rule_type == RuleType::StandUp => "quick_attack",
+        let active = self.active.as_ref();
+        let rung = active.map_or(0, |b| b.escalation_rung);
+        let rule_type = active.map(|b| b.primary_item().rule.rule_type);
+        match (ghost, active.is_some()) {
+            (true, true) if rung >= 3 => "hypnosis_night_shade",
+            (false, true) if rung >= 3 => "thunder_wave",
+            (true, true) if rule_type == Some(RuleType::StandUp) => "will_o_wisp",
+            (false, true) if rule_type == Some(RuleType::StandUp) => "quick_attack",
             (true, _) => "shadow_ball",
             (false, _) => "thunderbolt",
         }
@@ -253,11 +407,18 @@ impl<'a> PetDirector<'a> {
         now: i64,
     ) -> Result<Vec<DirectorAction>> {
         // Settle before ON DELETE SET NULL detaches the historical task.
-        let actions = match self.active_summary().filter(|r| r.rule_id == id) {
-            Some(r) => self.skip_reminder(&r.run_id, now).await?,
+        let matching_run = self.active.as_ref().and_then(|b| {
+            b.items
+                .iter()
+                .find(|i| i.rule.id == id && !i.settled())
+                .map(|i| i.run.id.clone())
+        });
+        let actions = match matching_run {
+            Some(run_id) => self.skip_reminder(&run_id, now).await?,
             None => vec![],
         };
         self.desktop.db.delete_rule(id)?;
+        self.invalidate_reminder_stats();
         Ok(actions)
     }
 }

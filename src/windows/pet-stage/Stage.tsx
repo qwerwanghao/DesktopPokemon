@@ -37,10 +37,21 @@ import {
   behaviorEvent,
   confirmReminder,
   skipReminder,
+  skipBatch,
+  snoozeReminder,
+  startRest,
+  type ActiveReminder,
   type StageUpdate,
   type Emotion,
 } from "../../ipc";
 import { hitState } from "../../geometry";
+import {
+  batchItemCopy,
+  hasRestAction,
+  singleBubbleCopy,
+  singleConfirmLabel,
+  SNOOZE_OPTIONS,
+} from "../shared/reminders";
 import { useStageFeedback } from "./feedback";
 import { bindStageSettings } from "./preferences";
 
@@ -71,7 +82,8 @@ const faces: Record<Emotion, PetExpression> = {
 };
 
 export function Stage() {
-  const [bubble, setBubble] = useState<{ text: string; runId?: string; drink?: boolean } | null>(null);
+  const [bubble, setBubble] = useState<{ text: string; active: ActiveReminder | null } | null>(null);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const localUntil = useRef(0);
   const ref = useRef<HTMLCanvasElement>(null);
@@ -430,6 +442,7 @@ export function Stage() {
     function clear() {
       synth.stopAll();
       window.clearTimeout(bubbleTimer);
+      setSnoozeOpen(false);
       setBubble(null);
       localUntil.current = 0;
       player.clearEffects();
@@ -475,10 +488,20 @@ export function Stage() {
           if (player.cast(id)) void synth.play(id);
         }
       }
-      if (text) {
+      if (active) {
         window.clearTimeout(bubbleTimer);
-        setBubble({ text, runId: active?.run_id, drink: active?.rule_type === "drink_water" });
-        bubbleTimer = window.setTimeout(() => setBubble(null), active ? 15000 : 5000);
+        setBubble((prev) => ({
+          text: text ?? prev?.text ?? active.title,
+          active,
+        }));
+      } else if (text) {
+        window.clearTimeout(bubbleTimer);
+        setSnoozeOpen(false);
+        setBubble({ text, active: null });
+        bubbleTimer = window.setTimeout(() => setBubble(null), 5000);
+      } else {
+        setSnoozeOpen(false);
+        setBubble((prev) => (prev?.active ? null : prev));
       }
     }
     const listeners = [
@@ -543,29 +566,141 @@ export function Stage() {
         aria-label={(pack?.name ?? petLabels[pet]) + " · 左键摸头，右键菜单"}
         data-pet={pack ? "glb" : pet}
       />
-      {bubble && (
-        <div ref={bubbleRef} className="stage-bubble" role="status">
-          {bubble.text}
-          {bubble.runId && !through && (
-            <div>
-              <button
-                onClick={() =>
-                  void confirmReminder(bubble.runId!)
-                    .then(() => {
-                      if (isTauri() && bubble.drink) void synth.play("drink_water");
-                    })
-                    .catch(() => warn("reminder"))
-                }
-              >
-                确认
-              </button>
-              <button onClick={() => void skipReminder(bubble.runId!).catch(() => warn("reminder"))}>
-                跳过
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+      {bubble && (() => {
+        const act = bubble.active;
+        const items = act?.items ?? [];
+        const isBatch = items.length >= 2;
+        const needsSnooze = !!act && act.verification_class !== "system_inferred";
+        return (
+          <div ref={bubbleRef} className={"stage-bubble" + (isBatch ? " stage-batch" : "")} role="status">
+            {isBatch && act ? (
+              <>
+                <strong className="stage-batch-title">☀️ 休息一下吧！</strong>
+                <ul className="stage-batch-list">
+                  {items.map((item) => (
+                    <li key={item.run_id} className={item.settled ? "settled" : ""}>
+                      <span>{batchItemCopy(item)}</span>
+                      {item.settled ? (
+                        <small>{item.verification_class === "skipped" ? "已跳过" : "已处理"}</small>
+                      ) : (
+                        <button
+                          onClick={() =>
+                            void confirmReminder(item.run_id)
+                              .then(() => {
+                                if (isTauri() && item.rule_type === "drink_water")
+                                  void synth.play("drink_water");
+                              })
+                              .catch(() => warn("reminder"))
+                          }
+                        >
+                          {item.verification_class === "system_inferred" ? "确认" : "完成"}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {!through && (
+                  <div className="stage-bubble-actions">
+                    {!act.rest_started && hasRestAction(items) && (
+                      <button
+                        className="stage-primary"
+                        onClick={() =>
+                          void startRest(act.run_id).catch(() => warn("reminder"))
+                        }
+                      >
+                        开始休息
+                      </button>
+                    )}
+                    {needsSnooze && (
+                      <button
+                        aria-expanded={snoozeOpen}
+                        onClick={() => setSnoozeOpen((open) => !open)}
+                      >
+                        稍后提醒 ▾
+                      </button>
+                    )}
+                    <button
+                      onClick={() =>
+                        void skipBatch(act.run_id).catch(() => warn("reminder"))
+                      }
+                    >
+                      跳过
+                    </button>
+                  </div>
+                )}
+                {!through && needsSnooze && snoozeOpen && (
+                  <div className="stage-snooze-menu" role="menu" aria-label="延期时长">
+                    {SNOOZE_OPTIONS.map(([mins, label]) => (
+                      <button
+                        key={mins}
+                        role="menuitem"
+                        onClick={() => {
+                          setSnoozeOpen(false);
+                          void snoozeReminder(act.run_id, mins, true).catch(() => warn("reminder"));
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="stage-bubble-text">
+                  {act ? singleBubbleCopy(act, bubble.text) : bubble.text}
+                </div>
+                {act && !through && (
+                  <div className="stage-bubble-actions">
+                    <button
+                      className="stage-primary"
+                      onClick={() =>
+                        void confirmReminder(act.run_id)
+                          .then(() => {
+                            if (isTauri() && act.rule_type === "drink_water")
+                              void synth.play("drink_water");
+                          })
+                          .catch(() => warn("reminder"))
+                      }
+                    >
+                      {act.verification_class === "system_inferred"
+                        ? "确认已休息"
+                        : singleConfirmLabel(act.rule_type)}
+                    </button>
+                    {needsSnooze && (
+                      <button
+                        aria-expanded={snoozeOpen}
+                        onClick={() => setSnoozeOpen((open) => !open)}
+                      >
+                        稍后提醒 ▾
+                      </button>
+                    )}
+                    <button onClick={() => void skipReminder(act.run_id).catch(() => warn("reminder"))}>
+                      跳过
+                    </button>
+                  </div>
+                )}
+                {act && !through && needsSnooze && snoozeOpen && (
+                  <div className="stage-snooze-menu" role="menu" aria-label="延期时长">
+                    {SNOOZE_OPTIONS.map(([mins, label]) => (
+                      <button
+                        key={mins}
+                        role="menuitem"
+                        onClick={() => {
+                          setSnoozeOpen(false);
+                          void snoozeReminder(act.run_id, mins, false).catch(() => warn("reminder"));
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
       {menu && (
         <div
           ref={popup}

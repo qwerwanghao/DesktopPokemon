@@ -11,6 +11,7 @@ use tauri::{
 struct TrayHandles {
     spotlight_item: MenuItem<tauri::Wry>,
     click_through: MenuItem<tauri::Wry>,
+    pause_reminders: MenuItem<tauri::Wry>,
 }
 
 fn dispatch(app: &AppHandle, control: Control) {
@@ -54,6 +55,20 @@ pub fn update_click_through(app: &AppHandle, enabled: bool) {
     }
 }
 
+fn pause_label(paused: bool) -> &'static str {
+    if paused {
+        "恢复提醒"
+    } else {
+        "暂停提醒 30 分钟"
+    }
+}
+
+pub fn update_pause_label(app: &AppHandle, paused: bool) {
+    if let Some(handles) = app.try_state::<TrayHandles>() {
+        let _ = handles.pause_reminders.set_text(pause_label(paused));
+    }
+}
+
 pub fn install(
     app: &tauri::App,
     spotlight_hotkey: &str,
@@ -72,12 +87,20 @@ pub fn install(
         true,
         None::<&str>,
     )?;
+    let pause_reminders = MenuItem::with_id(
+        app,
+        "pause-reminders",
+        pause_label(app.state::<Workspace>().load_pause_until(now()).is_some()),
+        true,
+        None::<&str>,
+    )?;
     let menu = MenuBuilder::new(app)
         .text("main", "打开主控面板")
         .item(&spotlight_item)
         .text("show", "显示桌宠")
         .text("hide", "隐藏桌宠")
         .item(&click_through)
+        .item(&pause_reminders)
         .text("recover-stage", "找回桌宠（主屏右下角）")
         .separator()
         .text("gentle", "温柔")
@@ -92,6 +115,7 @@ pub fn install(
     app.manage(TrayHandles {
         spotlight_item,
         click_through,
+        pause_reminders,
     });
     let icon = app
         .default_window_icon()
@@ -115,6 +139,7 @@ pub fn install(
                 }
                 "recover-stage" => Control::Window(Action::RecoverStage, String::new(), false),
                 "click-through" => Control::ToggleClickThrough,
+                "pause-reminders" => Control::TogglePause,
                 "show" => Control::Window(Action::ShowStage, String::new(), false),
                 "hide" => Control::Window(Action::HideStage, String::new(), false),
                 "gentle" => Control::Mode(Gentle),

@@ -99,6 +99,15 @@ export const report = (sample: Telemetry) => call<void>("spike_telemetry", { sam
 export type Preset = "gentle" | "standard" | "strict" | "self_discipline" | "dnd" | "custom";
 export type ReminderKind = "drink_water" | "stand_up" | "look_away";
 export type RuleKind = ReminderKind | "custom_schedule" | "custom_condition";
+export interface TimeWindow {
+  start_minute: number;
+  end_minute: number;
+}
+export interface WorkSchedule {
+  days: number[];
+  windows: TimeWindow[];
+}
+export type PausePreset = "minutes_30" | "hours_2" | "rest_of_today";
 export interface Rule {
   id: string;
   title: string;
@@ -108,13 +117,47 @@ export interface Rule {
     interval_ms?: number;
     condition?: "active_minutes" | null;
     repeat?: boolean;
+    work_schedule?: WorkSchedule | null;
+    snooze_until_ms?: number | null;
   };
   enabled: boolean;
 }
 export type RuleEdit =
-  | { operation: "create"; rule_type: ReminderKind; minutes: number }
-  | { operation: "custom"; id?: string; title: string; minutes: number; condition: boolean; repeat: boolean }
+  | { operation: "create"; rule_type: ReminderKind; minutes: number; work_schedule?: WorkSchedule }
+  | {
+      operation: "update";
+      id: string;
+      minutes: number;
+      title?: string;
+      work_schedule?: WorkSchedule;
+      clear_work_schedule?: boolean;
+    }
+  | {
+      operation: "custom";
+      id?: string;
+      title: string;
+      minutes: number;
+      condition: boolean;
+      repeat: boolean;
+      work_schedule?: WorkSchedule;
+      clear_work_schedule?: boolean;
+    }
   | { operation: "toggle"; id: string; enabled: boolean };
+export interface ActiveReminderItem {
+  run_id: string;
+  rule_id: string;
+  title: string;
+  rule_type: RuleKind;
+  verification_class:
+    | "system_inferred"
+    | "countdown_completed"
+    | "user_confirmed"
+    | "unverifiable"
+    | "skipped"
+    | null;
+  interval_minutes?: number | null;
+  settled?: boolean;
+}
 export interface ActiveReminder {
   run_id: string;
   rule_id: string;
@@ -122,8 +165,42 @@ export interface ActiveReminder {
   rule_type: RuleKind;
   rung: number;
   verification_class:
-    "system_inferred" | "countdown_completed" | "user_confirmed" | "unverifiable" | "skipped" | null;
+    | "system_inferred"
+    | "countdown_completed"
+    | "user_confirmed"
+    | "unverifiable"
+    | "skipped"
+    | null;
   started_at_ms: number;
+  interval_minutes?: number | null;
+  rest_started?: boolean;
+  items?: ActiveReminderItem[];
+}
+export type RuleScheduleState =
+  | "scheduled"
+  | "snoozed"
+  | "outside_schedule"
+  | "paused"
+  | "active_now"
+  | "disabled";
+export interface RuleScheduleSummary {
+  rule_id: string;
+  rule_type: RuleKind;
+  title: string;
+  enabled: boolean;
+  interval_minutes: number | null;
+  credited_ms: number;
+  interval_ms: number | null;
+  next_due_ms: number | null;
+  remaining_ms: number | null;
+  state: RuleScheduleState;
+  work_schedule: WorkSchedule | null;
+  snooze_until_ms: number | null;
+  triggered_today: number;
+  confirmed_today: number;
+  inferred_today: number;
+  countdown_today: number;
+  skipped_today: number;
 }
 export type Emotion =
   "happy" | "content" | "playful" | "mischievous" | "sleepy" | "bored" | "concerned" | "annoyed" | "proud";
@@ -137,6 +214,8 @@ export interface DirectorSnapshot {
   pause_refresh?: boolean;
   manual_hidden: boolean;
   auto_hidden_for_dnd: boolean;
+  paused_until_ms?: number | null;
+  reminders?: RuleScheduleSummary[];
   active: ActiveReminder | null;
   behavior: { primary_emotion: Emotion; energy: number; bond_score: number };
   hotkey: { registered: boolean; error: string | null };
@@ -179,6 +258,13 @@ export const setMode = (mode: Preset) => call<void>("director_set_mode", { mode 
 export const setLockOptIn = (enabled: boolean) => call<void>("director_set_lock_opt_in", { enabled });
 export const confirmReminder = (runId: string) => call<void>("director_confirm_reminder", { runId });
 export const skipReminder = (runId: string) => call<void>("director_skip_reminder", { runId });
+export const skipBatch = (runId: string) => call<void>("director_skip_batch", { runId });
+export const snoozeReminder = (runId: string, minutes: number, all = false) =>
+  call<void>("director_snooze_reminder", { runId, minutes, all });
+export const startRest = (runId: string) => call<void>("director_start_rest", { runId });
+export const pauseReminders = (preset: PausePreset) =>
+  call<{ paused_until_ms: number }>("director_pause_reminders", { preset });
+export const resumeReminders = () => call<void>("director_resume_reminders");
 export const overlayReady = (runId: string) => call<void>("director_overlay_ready", { runId });
 export const emergencyRecover = () =>
   call<{ elapsed_ms: number; restored: number }>("director_emergency_recover");

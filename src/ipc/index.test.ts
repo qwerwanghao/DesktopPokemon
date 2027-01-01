@@ -74,6 +74,11 @@ it("preserves director IPC names, per-run identifiers, and typed host edits", as
   await ipc.setLockOptIn(false);
   await ipc.confirmReminder("run");
   await ipc.skipReminder("run");
+  await ipc.skipBatch("run");
+  await ipc.snoozeReminder("run", 10, true);
+  await ipc.startRest("run");
+  await ipc.pauseReminders("minutes_30");
+  await ipc.resumeReminders();
   await ipc.overlayReady("run");
   await ipc.emergencyRecover();
   for (const id of ["pikachu", "gengar", "maple"] as const) await ipc.behaviorEvent({ switch_pet: id });
@@ -86,6 +91,11 @@ it("preserves director IPC names, per-run identifiers, and typed host edits", as
     ["director_set_lock_opt_in", { enabled: false }],
     ["director_confirm_reminder", { runId: "run" }],
     ["director_skip_reminder", { runId: "run" }],
+    ["director_skip_batch", { runId: "run" }],
+    ["director_snooze_reminder", { runId: "run", minutes: 10, all: true }],
+    ["director_start_rest", { runId: "run" }],
+    ["director_pause_reminders", { preset: "minutes_30" }],
+    ["director_resume_reminders", {}],
     ["director_overlay_ready", { runId: "run" }],
     ["director_emergency_recover", {}],
     ...["pikachu", "gengar", "maple"].map((switch_pet) => [
@@ -96,6 +106,21 @@ it("preserves director IPC names, per-run identifiers, and typed host edits", as
     ["director_save_rule", { edit }],
     ["director_delete_rule", { id: "rule" }],
   ]);
+});
+
+it("passes in-place update and work_schedule edits through director_save_rule", async () => {
+  const ipc = await import("./index");
+  const invoke = vi.fn();
+  vi.stubGlobal("isTauri", true);
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+  const edit = {
+    operation: "update" as const,
+    id: "water",
+    minutes: 45,
+    work_schedule: { days: [1, 2, 3, 4, 5], windows: [{ start_minute: 540, end_minute: 720 }] },
+  };
+  await ipc.saveRule(edit);
+  expect(invoke.mock.calls[0].slice(0, 2)).toEqual(["director_save_rule", { edit }]);
 });
 
 it("falls back to window events outside Tauri and is safe without window", async () => {

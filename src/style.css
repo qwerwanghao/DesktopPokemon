@@ -674,19 +674,72 @@ canvas {
   transform: translateX(-50%);
   width: max-content;
   max-width: 94vw;
-  max-height: 42vh;
+  max-height: 58vh;
   overflow: auto;
   overflow-wrap: anywhere;
-  padding: 9px 13px;
+  padding: 9px 12px;
   border: 1px solid #bcd9d1;
   border-radius: 15px;
   background: #fffef7;
   box-shadow: 0 3px 14px #112b2c26;
   text-align: center;
+  font-size: 13px;
+  line-height: 1.4;
 }
 .stage-bubble button {
-  padding: 4px 12px;
-  margin: 6px 3px 0;
+  padding: 4px 10px;
+  font-size: 12px;
+  margin: 0;
+}
+.stage-bubble .stage-primary {
+  background: #1e2430;
+  color: #fff;
+  border-color: transparent;
+}
+.stage-bubble .stage-primary:hover:enabled {
+  background: #353f52;
+}
+.stage-bubble-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 7px;
+}
+.stage-snooze-menu {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #dae8e4;
+}
+.stage-batch {
+  min-width: min(260px, 92vw);
+  text-align: left;
+}
+.stage-batch-title {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 5px;
+}
+.stage-batch-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.stage-batch-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.stage-batch-list li.settled span {
+  text-decoration: line-through;
+  opacity: 0.65;
 }
 .mesh-menu {
   z-index: 1;

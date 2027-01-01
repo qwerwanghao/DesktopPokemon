@@ -178,6 +178,30 @@ impl Workspace {
     pub fn auto_hide_on_fullscreen(&self) -> bool {
         self.config.read().unwrap().stage.auto_hide_on_fullscreen
     }
+    pub fn load_pause_until(&self, now_ms: i64) -> Option<i64> {
+        let path = self.root.join("config/reminder-pause.json");
+        let bytes = fs::read(path).ok()?;
+        let value = serde_json::from_slice::<Value>(&bytes).ok()?;
+        value
+            .get("paused_until_ms")
+            .and_then(Value::as_i64)
+            .filter(|&until| until > now_ms)
+    }
+    pub fn save_pause_until(&self, until: Option<i64>) -> Result<()> {
+        let path = self.root.join("config/reminder-pause.json");
+        match until {
+            Some(ts) => atomic_replace(
+                &path,
+                &serde_json::to_vec(&json!({ "paused_until_ms": ts }))?,
+                false,
+            ),
+            None => match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.into()),
+            },
+        }
+    }
     pub fn set_spotlight_hotkey(&self, hotkey: &str) -> Result<String> {
         self.gateway("workspace.admin", None, &Value::Null)?;
         let canonical = pet_platform::HotkeySpec::parse(hotkey)?.canonical();

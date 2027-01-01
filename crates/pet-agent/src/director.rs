@@ -1,15 +1,19 @@
 //! [V1-Must] Local scheduler. Drive from a background task, never the UI
 //! thread (typed SQLite repositories are synchronous). No planner dependency.
-//! Rules accept schedule_json.minutes or interval_ms, optional repeat, and
-//! verification_json.duration_ms. Custom schedules can also use next_due_ms
-//! alone for a one-shot reminder. Rule text is display data, never executable.
+//! Rules accept schedule_json.minutes or interval_ms, optional repeat,
+//! optional work_schedule, and verification_json.duration_ms. Custom schedules
+//! can also use next_due_ms alone for a one-shot reminder. Rule text is display
+//! data, never executable.
 mod desktop;
 mod workspace;
 pub use workspace::*;
 mod schedule;
 use desktop::Desktop;
-pub use schedule::DirectorPolicy;
-use schedule::{Reminder, Scheduler};
+use schedule::{
+    local_day_start_ms, parse_work_schedule, rule_interval_minutes, ActiveBatch, ReminderItem,
+    Scheduler,
+};
+pub use schedule::{DirectorPolicy, PausePreset, TimeWindow, WorkSchedule};
 
 use crate::{AgentRuntime, Resource};
 use pet_behavior::{BehaviorContext, BehaviorDirective, BehaviorEngine, BehaviorEvent, PetSpecies};
@@ -19,8 +23,8 @@ use pet_core::{
     VerificationClass::{self, *},
 };
 use pet_memory::{
-    AuditEvent, MemoryDb, MemoryError, PetState, PresenceSession, Rule, RuleType, RunStatus,
-    Severity, Task, TaskRun, TaskStatus,
+    AuditEvent, MemoryDb, MemoryError, PetState, PresenceSession, Rule, RuleType, Severity,
+    TaskRun, TodayRuleStats,
 };
 use pet_platform::PlatformAdapter;
 use pet_presence::{
@@ -42,6 +46,7 @@ pub struct DirectorContext {
     pub local_hour: u8,
     pub local_minute: u8,
     pub day_bucket: u64,
+    pub utc_offset_ms: i64,
     pub hidden: bool,
     pub focus_or_fullscreen_dnd: bool,
 }
@@ -115,8 +120,11 @@ pub struct PetDirector<'a> {
     behavior: BehaviorEngine,
     context: BehaviorContext,
     scheduler: Scheduler,
-    active: Option<Reminder>,
+    active: Option<ActiveBatch>,
+    paused_until: Option<i64>,
     cooldown_until: i64,
+    today_stats_cache: Option<(u64, Vec<TodayRuleStats>)>,
+    last_sample: Option<PresenceSnapshot>,
 }
 
 impl<'a> PetDirector<'a> {
@@ -161,7 +169,10 @@ impl<'a> PetDirector<'a> {
             },
             scheduler: Scheduler::default(),
             active: None,
+            paused_until: None,
             cooldown_until: i64::MIN,
+            today_stats_cache: None,
+            last_sample: None,
         })
     }
 
@@ -190,12 +201,24 @@ impl<'a> PetDirector<'a> {
         // A running reminder must not continue up a ladder authorized by a
         // previous mode. The next tick rolls back before scheduling again.
         if self.desktop.global != policy {
-            if let Some(rem) = &self.active {
-                rem.cancel.cancel();
+            if let Some(batch) = &self.active {
+                batch.cancel.cancel();
             }
         }
         self.desktop.global = policy;
         self.desktop.policy = policy;
+    }
+
+    pub fn paused_until(&self) -> Option<i64> {
+        self.paused_until
+    }
+
+    pub fn set_paused_until(&mut self, until: Option<i64>) {
+        self.paused_until = until;
+    }
+
+    pub fn invalidate_reminder_stats(&mut self) {
+        self.today_stats_cache = None;
     }
 
     pub fn pet_id(&self) -> &str {
@@ -207,22 +230,51 @@ impl<'a> PetDirector<'a> {
     }
 
     pub fn active_summary(&self) -> Option<ActiveReminderSummary> {
-        self.active.as_ref().map(|r| ActiveReminderSummary {
-            run_id: r.run.id.clone(),
-            rule_id: r.rule.id.clone(),
-            rule_type: r.rule.rule_type,
-            title: r.rule.title.clone(),
-            rung: r.run.escalation_rung,
-            verification_class: r.run.verification_class,
-            started_at_ms: r.run.started_at_ms,
+        let batch = self.active.as_ref()?;
+        let primary = batch.primary_item();
+        let items = batch
+            .items
+            .iter()
+            .map(|i| ActiveReminderItem {
+                run_id: i.run.id.clone(),
+                rule_id: i.rule.id.clone(),
+                rule_type: i.rule.rule_type,
+                title: i.rule.title.clone(),
+                verification_class: i.run.verification_class,
+                interval_minutes: rule_interval_minutes(&i.rule),
+                settled: i.settled(),
+            })
+            .collect();
+        Some(ActiveReminderSummary {
+            run_id: primary.run.id.clone(),
+            rule_id: primary.rule.id.clone(),
+            rule_type: primary.rule.rule_type,
+            title: batch.bubble_text(),
+            rung: batch.escalation_rung,
+            verification_class: primary.run.verification_class,
+            started_at_ms: primary.run.started_at_ms,
+            interval_minutes: (batch.items.len() == 1)
+                .then(|| rule_interval_minutes(&primary.rule))
+                .flatten(),
+            rest_started: batch.rest_started,
+            items,
         })
     }
 
     pub fn active_run(&self) -> Option<&TaskRun> {
-        self.active.as_ref().map(|r| &r.run)
+        self.active.as_ref().map(|b| &b.primary_item().run)
     }
+
+    pub fn overlay_run_id(&self) -> Option<&str> {
+        let batch = self.active.as_ref()?;
+        batch
+            .overlay_run_id
+            .as_deref()
+            .or_else(|| Some(batch.primary_item().run.id.as_str()))
+    }
+
     pub fn active_token(&self) -> Option<CancellationToken> {
-        self.active.as_ref().map(|r| r.cancel.clone())
+        self.active.as_ref().map(|b| b.cancel.clone())
     }
 
     fn close_session(&mut self, now: i64) -> Result<()> {
@@ -273,6 +325,56 @@ impl<'a> PetDirector<'a> {
         Ok(directive)
     }
 
+    fn spawn_batch(
+        &mut self,
+        due: Vec<Rule>,
+        base_io: Desktop<'_>,
+        sample: &PresenceSnapshot,
+        now_ms: i64,
+    ) -> Result<Option<ActiveBatch>> {
+        if due.is_empty() {
+            return Ok(None);
+        }
+        let first_mode = due[0].intervention_mode.unwrap_or(base_io.global.mode);
+        let first_quiet = base_io.quiet || first_mode == InterventionMode::Dnd;
+        let matching: Vec<Rule> = due
+            .into_iter()
+            .filter(|r| {
+                let mode = r.intervention_mode.unwrap_or(base_io.global.mode);
+                (base_io.quiet || mode == InterventionMode::Dnd) == first_quiet
+            })
+            .collect();
+        if matching.is_empty() {
+            return Ok(None);
+        }
+        let mut batch_opt: Option<ActiveBatch> = None;
+        for mut rule in matching {
+            let (item_policy, item_cap, item_grace, reset) =
+                ActiveBatch::item_cap(&rule, base_io.global);
+            self.scheduler.triggered(base_io.db, &mut rule, now_ms)?;
+            let mut item = ReminderItem::new(rule, &self.pet_id, reset, sample);
+            item.checkpoint(base_io.db, now_ms)?;
+            match &mut batch_opt {
+                None => {
+                    batch_opt = Some(ActiveBatch::new(
+                        item,
+                        item_policy,
+                        item_cap,
+                        item_grace,
+                        now_ms,
+                        first_quiet,
+                    ));
+                }
+                Some(batch) => {
+                    batch.grace = batch.grace.max(item_grace);
+                    batch.append_item(item, item_cap);
+                }
+            }
+        }
+        self.invalidate_reminder_stats();
+        Ok(batch_opt)
+    }
+
     pub async fn tick(
         &mut self,
         now_ms: i64,
@@ -283,20 +385,25 @@ impl<'a> PetDirector<'a> {
             .presence
             .sample_from(self.desktop.platform, now_ms)
             .await;
+        self.last_sample = Some(sample.clone());
         let session_id = self.persist_presence(&sample)?;
         let sitting_ms = self.sitting.observe(&sample);
+        if self.paused_until.is_some_and(|until| now_ms >= until) {
+            self.paused_until = None;
+        }
+        let paused = self.paused_until.is_some_and(|until| now_ms < until);
         let mut actions = Vec::new();
         let rules = self.desktop.db.list_rules(true)?;
-        self.scheduler.observe(sitting_ms, &rules);
+        self.scheduler.observe(sitting_ms, &rules, local, paused);
         let mut io = self.desktop;
         io.now = now_ms;
         io.quiet |= local.focus_or_fullscreen_dnd
             || local.hidden
             || sample.focus_or_fullscreen_dnd
             || io.global.mode == InterventionMode::Dnd;
-        if let Some(rem) = &self.active {
-            io.policy = rem.policy;
-            io.quiet |= rem.policy.mode == InterventionMode::Dnd;
+        if let Some(batch) = &self.active {
+            io.policy = batch.policy;
+            io.quiet |= batch.policy.mode == InterventionMode::Dnd;
         }
         self.context = BehaviorContext {
             presence: sample.state,
@@ -319,32 +426,132 @@ impl<'a> PetDirector<'a> {
         if stopping {
             // Lifecycle events take precedence even exactly at a rung deadline.
             self.close_session(now_ms)?;
-            if let Some(rem) = &self.active {
-                if rem.run.verification_class == Some(SystemInferred) {
-                    self.finish_inference(now_ms)?;
-                } else {
-                    self.settle(Unverifiable, None, now_ms, &mut actions)
-                        .await?;
-                }
+            if self.active.is_some() {
+                self.settle_all_on_stop(now_ms, &mut actions).await?;
             }
-        } else if let Some(rem) = &self.active {
-            let revoked = rem.rule.enabled && !rules.iter().any(|r| r == &rem.rule);
-            if revoked || rem.cancel.is_cancelled() {
-                self.settle(Skipped, None, now_ms, &mut actions).await?;
+        } else if self.active.is_some() {
+            let cancelled = self.active.as_ref().unwrap().cancel.is_cancelled();
+            if cancelled {
+                self.settle_batch_remaining(Skipped, now_ms, &mut actions)
+                    .await?;
                 feedback = Some(BehaviorEvent::ReminderSkipped);
             } else {
-                feedback = self.observe(io, &sample, &mut actions).await?;
+                // Reconcile active items against live rules: in-place edits of
+                // interval/title keep the reminder alive, while disabling,
+                // deleting, changing security limits, or leaving work hours
+                // stops only the affected item.
+                let mut to_skip = Vec::new();
+                let mut to_unverifiable = Vec::new();
+                if let Some(batch) = &mut self.active {
+                    for item in &mut batch.items {
+                        if !item.needs_attention() {
+                            continue;
+                        }
+                        let live = rules.iter().find(|r| r.id == item.rule.id);
+                        match live {
+                            Some(live_rule) => {
+                                if live_rule.intervention_mode != item.rule.intervention_mode
+                                    || live_rule.max_escalation_rung
+                                        != item.rule.max_escalation_rung
+                                {
+                                    to_skip.push(item.run.id.clone());
+                                } else if parse_work_schedule(live_rule)
+                                    .is_some_and(|ws| !ws.is_active_at(local))
+                                {
+                                    to_unverifiable.push(item.run.id.clone());
+                                } else {
+                                    item.rule.title = live_rule.title.clone();
+                                    item.rule.schedule_json = live_rule.schedule_json.clone();
+                                }
+                            }
+                            None if item.rule.enabled => {
+                                to_skip.push(item.run.id.clone());
+                            }
+                            None => {
+                                // One-shot rules are marked enabled=false immediately on trigger.
+                                if parse_work_schedule(&item.rule)
+                                    .is_some_and(|ws| !ws.is_active_at(local))
+                                {
+                                    to_unverifiable.push(item.run.id.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                for id in &to_skip {
+                    self.settle_item(id, Skipped, None, now_ms, &mut actions)
+                        .await?;
+                    feedback = Some(BehaviorEvent::ReminderSkipped);
+                }
+                for id in &to_unverifiable {
+                    self.settle_item(id, Unverifiable, None, now_ms, &mut actions)
+                        .await?;
+                }
+                if self.active.is_some() {
+                    // Merge newly due rules arriving while an early-stage batch is active.
+                    let can_merge = {
+                        let b = self.active.as_ref().unwrap();
+                        !paused
+                            && !b.quiet
+                            && !b.rest_started
+                            && b.escalation_rung < 3
+                            && matches!(sample.state, Present | LikelyPresent)
+                    };
+                    if can_merge {
+                        let existing_ids: Vec<String> = self
+                            .active
+                            .as_ref()
+                            .unwrap()
+                            .items
+                            .iter()
+                            .map(|i| i.rule.id.clone())
+                            .collect();
+                        let existing_refs: Vec<&str> =
+                            existing_ids.iter().map(String::as_str).collect();
+                        let extra =
+                            self.scheduler
+                                .due_batch(&rules, now_ms, local, &existing_refs, false);
+                        let mut merged_any = false;
+                        let batch_quiet = self.active.as_ref().unwrap().quiet;
+                        for mut rule in extra {
+                            let mode = rule.intervention_mode.unwrap_or(io.global.mode);
+                            let rule_quiet = io.quiet || mode == InterventionMode::Dnd;
+                            if rule_quiet != batch_quiet {
+                                continue;
+                            }
+                            let (_, item_cap, _, reset) = ActiveBatch::item_cap(&rule, io.global);
+                            self.scheduler.triggered(io.db, &mut rule, now_ms)?;
+                            let mut item = ReminderItem::new(rule, &self.pet_id, reset, &sample);
+                            item.run.escalation_rung =
+                                self.active.as_ref().unwrap().escalation_rung;
+                            item.checkpoint(io.db, now_ms)?;
+                            if let Some(batch) = &mut self.active {
+                                batch.append_item(item, item_cap);
+                                merged_any = true;
+                            }
+                        }
+                        if merged_any {
+                            self.invalidate_reminder_stats();
+                            let text = self.active.as_ref().unwrap().bubble_text();
+                            io.bubble(&text, &mut actions);
+                        }
+                    }
+                    if let Some(f) = self.observe(io, &sample, &mut actions).await? {
+                        feedback = Some(f);
+                    }
+                }
             }
-        } else if now_ms >= self.cooldown_until && matches!(sample.state, Present | LikelyPresent) {
-            if let Some(mut rule) = self.scheduler.due(rules, now_ms) {
-                io.policy.mode = rule.intervention_mode.unwrap_or(io.global.mode);
-                io.quiet |= io.policy.mode == InterventionMode::Dnd;
+        } else if !paused
+            && now_ms >= self.cooldown_until
+            && matches!(sample.state, Present | LikelyPresent)
+        {
+            let due = self.scheduler.due_batch(&rules, now_ms, local, &[], true);
+            if let Some(mut batch) = self.spawn_batch(due, io, &sample, now_ms)? {
+                io.policy = batch.policy;
+                io.quiet |= batch.quiet;
                 self.context.focus_or_fullscreen_dnd = io.quiet;
-                self.scheduler.triggered(io.db, &mut rule, now_ms)?;
-                let mut rem = Reminder::new(rule, &self.pet_id, io.global, &sample, io.quiet);
-                rem.checkpoint(io.db, now_ms)?;
-                io.initial(&mut rem, &mut actions);
-                self.active = Some(rem);
+                io.initial(&mut batch, &mut actions);
+                self.active = Some(batch);
             }
         }
         if feedback.is_some() && event.is_some() {
@@ -366,14 +573,85 @@ impl<'a> PetDirector<'a> {
         })
     }
 
-    // Preserve inference when the confirmation window closes without a reply.
-    fn finish_inference(&mut self, now: i64) -> Result<()> {
-        let rem = self.active.as_mut().ok_or(MemoryError::InvalidState)?;
-        rem.cancel.cancel();
-        rem.task.status = TaskStatus::CompletedWithFallback;
-        rem.run.status = RunStatus::CompletedWithFallback;
-        rem.run.finished_at_ms = Some(now);
-        rem.checkpoint(self.desktop.db, now)?;
+    async fn settle_all_on_stop(
+        &mut self,
+        now: i64,
+        actions: &mut Vec<DirectorAction>,
+    ) -> Result<()> {
+        let Some(batch) = self.active.as_mut() else {
+            return Ok(());
+        };
+        batch.cancel.cancel();
+        let run_ids = batch.run_ids();
+        let policy = batch.policy;
+        let io = Desktop {
+            now,
+            policy,
+            ..self.desktop
+        };
+        let mut had_unsettled = false;
+        for item in &mut batch.items {
+            if item.settled() {
+                continue;
+            }
+            if item.run.verification_class == Some(SystemInferred) {
+                item.finish_inference(io.db, now)?;
+            } else {
+                had_unsettled = true;
+                item.classify(Unverifiable, None, now);
+                item.checkpoint(io.db, now)?;
+                actions.push(DirectorAction::Verification {
+                    run_id: item.run.id.clone(),
+                    class: Unverifiable,
+                    confidence: None,
+                });
+            }
+        }
+        if had_unsettled || !io.db.pending_snapshots()?.is_empty() {
+            let refs: Vec<&str> = run_ids.iter().map(String::as_str).collect();
+            io.restore(Some(&refs), "reminder_ended", actions).await?;
+        }
+        self.invalidate_reminder_stats();
+        self.active = None;
+        Ok(())
+    }
+
+    async fn settle_batch_remaining(
+        &mut self,
+        class: VerificationClass,
+        now: i64,
+        actions: &mut Vec<DirectorAction>,
+    ) -> Result<()> {
+        let Some(batch) = self.active.as_mut() else {
+            return Ok(());
+        };
+        batch.cancel.cancel();
+        let run_ids = batch.run_ids();
+        let policy = batch.policy;
+        let io = Desktop {
+            now,
+            policy,
+            ..self.desktop
+        };
+        let refs: Vec<&str> = run_ids.iter().map(String::as_str).collect();
+        io.restore(Some(&refs), "reminder_ended", actions).await?;
+        for item in &mut batch.items {
+            if item.settled() {
+                continue;
+            }
+            if item.run.verification_class == Some(SystemInferred) {
+                item.finish_inference(io.db, now)?;
+            } else {
+                item.classify(class, None, now);
+                item.checkpoint(io.db, now)?;
+                actions.push(DirectorAction::Verification {
+                    run_id: item.run.id.clone(),
+                    class,
+                    confidence: None,
+                });
+            }
+        }
+        self.invalidate_reminder_stats();
         self.active = None;
         Ok(())
     }
@@ -385,158 +663,298 @@ impl<'a> PetDirector<'a> {
         actions: &mut Vec<DirectorAction>,
     ) -> Result<Option<BehaviorEvent>> {
         let now = sample.now_ms;
-        let rem = self.active.as_mut().ok_or(MemoryError::InvalidState)?;
-        let elapsed = now.saturating_sub(rem.run.started_at_ms);
-        let timeout = rem.rule.verification_json["timeout_ms"]
-            .as_i64()
-            .filter(|&t| t > 0)
-            .unwrap_or(1_800_000);
-        if rem.run.verification_class == Some(SystemInferred) {
-            if elapsed >= timeout {
-                self.finish_inference(now)?;
-            } else if rem.prompt_pending && sample.state == Present && !io.quiet {
-                rem.prompt_pending = false;
-                io.bubble("系统推测你可能休息过了，要确认一下吗？", actions);
-            }
-            return Ok(None);
-        }
-        if matches!(sample.state, Unknown | Suspended) || elapsed >= timeout {
-            self.settle(Unverifiable, None, now, actions).await?;
-            return Ok(None);
-        }
-        if io.quiet != rem.quiet {
-            if io.quiet {
-                io.restore(Some(&rem.run.id), "focus", actions).await?;
-                rem.overlay_since = None;
-            }
-            rem.quiet = io.quiet;
-            rem.run.escalation_rung = 0;
-            rem.next_step = now.saturating_add(rem.grace);
-            rem.checkpoint(io.db, now)?;
-            io.initial(rem, actions);
-        }
         let mut feedback = None;
-        if let Some(rest) = &mut rem.rest {
-            let observed = rest.observe(sample);
-            if let Some(RestEvent::CheatDetected { reset_timer, .. }) = observed {
-                if !io.quiet {
-                    feedback = Some(BehaviorEvent::CheatCaught);
-                    actions.push(DirectorAction::CheatCaught { reset_timer });
-                    io.bubble(
-                        if reset_timer {
-                            "检测到键鼠输入，休息计时已重新开始"
-                        } else {
-                            "检测到键鼠输入，已记录，休息计时不变"
-                        },
-                        actions,
-                    );
+        let mut finish_inferred_ids = Vec::new();
+        let mut unverifiable_ids = Vec::new();
+        let mut inferred_updates: Vec<(String, Option<f64>)> = Vec::new();
+        let mut overlay_completed_id = None;
+        let mut release_overlay_only = false;
+
+        {
+            let batch = self.active.as_mut().ok_or(MemoryError::InvalidState)?;
+            let mut has_active_non_inferred = false;
+            for item in &mut batch.items {
+                if item.settled() {
+                    continue;
+                }
+                let elapsed = now.saturating_sub(item.run.started_at_ms);
+                let timeout = item.rule.verification_json["timeout_ms"]
+                    .as_i64()
+                    .filter(|&t| t > 0)
+                    .unwrap_or(1_800_000);
+                if item.run.verification_class == Some(SystemInferred) {
+                    if elapsed >= timeout {
+                        finish_inferred_ids.push(item.run.id.clone());
+                    } else if item.prompt_pending && sample.state == Present && !io.quiet {
+                        item.prompt_pending = false;
+                        io.bubble("系统推测你可能休息过了，要确认一下吗？", actions);
+                    }
+                    continue;
+                }
+                has_active_non_inferred = true;
+                if matches!(sample.state, Unknown | Suspended) || elapsed >= timeout {
+                    unverifiable_ids.push(item.run.id.clone());
                 }
             }
-            if let Some(class) = rest.outcome() {
-                let confidence = match observed {
-                    Some(RestEvent::InferredRestCompleted { confidence, .. }) => Some(confidence),
-                    _ => None,
-                };
-                rem.prompt_pending =
-                    class == SystemInferred && (io.quiet || sample.state != Present);
-                if class == SystemInferred && !rem.prompt_pending {
-                    io.bubble("系统推测你可能休息过了，要确认一下吗？", actions);
+
+            if has_active_non_inferred && unverifiable_ids.is_empty() && io.quiet != batch.quiet {
+                if io.quiet {
+                    let ids = batch.run_ids();
+                    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    io.restore(Some(&refs), "focus", actions).await?;
+                    batch.overlay_since = None;
+                    batch.overlay_run_id = None;
                 }
-                self.settle(class, confidence, now, actions).await?;
-                return Ok(feedback);
+                batch.quiet = io.quiet;
+                batch.escalation_rung = 0;
+                batch.next_step = now.saturating_add(batch.grace);
+                batch.sync_escalation_rung(io.db, now)?;
+                io.initial(batch, actions);
+            }
+
+            if unverifiable_ids.is_empty() {
+                for item in &mut batch.items {
+                    if !item.needs_attention() {
+                        continue;
+                    }
+                    if let Some(rest) = &mut item.rest {
+                        let observed = rest.observe(sample);
+                        if let Some(RestEvent::CheatDetected { reset_timer, .. }) = observed {
+                            if !io.quiet {
+                                feedback = Some(BehaviorEvent::CheatCaught);
+                                actions.push(DirectorAction::CheatCaught { reset_timer });
+                                io.bubble(
+                                    if reset_timer {
+                                        "检测到键鼠输入，休息计时已重新开始"
+                                    } else {
+                                        "检测到键鼠输入，已记录，休息计时不变"
+                                    },
+                                    actions,
+                                );
+                            }
+                        }
+                        if let Some(class) = rest.outcome() {
+                            let confidence = match observed {
+                                Some(RestEvent::InferredRestCompleted { confidence, .. }) => {
+                                    Some(confidence)
+                                }
+                                _ => None,
+                            };
+                            if class == SystemInferred {
+                                item.prompt_pending = io.quiet || sample.state != Present;
+                                if !item.prompt_pending {
+                                    io.bubble("系统推测你可能休息过了，要确认一下吗？", actions);
+                                }
+                                inferred_updates.push((item.run.id.clone(), confidence));
+                            } else {
+                                unverifiable_ids.push(item.run.id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if unverifiable_ids.is_empty() {
+                if let Some(start) = batch.overlay_since {
+                    if now >= start.saturating_add_unsigned(batch.overlay_duration) {
+                        let target_id = batch
+                            .overlay_run_id
+                            .clone()
+                            .unwrap_or_else(|| batch.primary_item().run.id.clone());
+                        let is_look_away = batch
+                            .items
+                            .iter()
+                            .find(|i| i.run.id == target_id)
+                            .is_some_and(|i| {
+                                i.needs_attention() && i.rule.rule_type == RuleType::LookAway
+                            });
+                        if is_look_away {
+                            overlay_completed_id = Some(target_id);
+                        } else {
+                            // An elapsed mask never verifies drinking or standing. Release
+                            // reversible effects without promoting the reminder to success.
+                            release_overlay_only = true;
+                            batch.overlay_since = None;
+                            batch.overlay_run_id = None;
+                        }
+                    }
+                }
             }
         }
-        if rem
-            .overlay_since
-            .is_some_and(|start| now >= start.saturating_add_unsigned(rem.duration))
-        {
-            if rem.rule.rule_type == RuleType::LookAway {
-                self.settle(
-                    LookAwayStatus::CountdownFinished.class(),
-                    None,
-                    now,
-                    actions,
-                )
+
+        if release_overlay_only {
+            let ids = self
+                .active
+                .as_ref()
+                .map(ActiveBatch::run_ids)
+                .unwrap_or_default();
+            let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            io.restore(Some(&refs), "overlay_elapsed", actions).await?;
+        }
+        for id in finish_inferred_ids {
+            self.finish_inference_item(&id, now)?;
+        }
+        for id in unverifiable_ids {
+            self.settle_item(&id, Unverifiable, None, now, actions)
                 .await?;
-            } else {
-                // An elapsed mask never verifies drinking or standing. Release
-                // reversible effects without promoting the reminder to success.
-                io.restore(Some(&rem.run.id), "overlay_elapsed", actions)
+        }
+        for (id, conf) in inferred_updates {
+            self.settle_item(&id, SystemInferred, conf, now, actions)
+                .await?;
+        }
+        if let Some(id) = overlay_completed_id {
+            self.settle_item(
+                &id,
+                LookAwayStatus::CountdownFinished.class(),
+                None,
+                now,
+                actions,
+            )
+            .await?;
+        }
+
+        if let Some(batch) = self.active.as_mut() {
+            if !batch.rest_started
+                && batch.overlay_since.is_none()
+                && batch.any_needs_attention()
+                && matches!(sample.state, Present | LikelyPresent)
+            {
+                io.advance(batch, sample.evidence_json["audio_active"] == true, actions)
                     .await?;
-                rem.overlay_since = None;
             }
-        } else if matches!(sample.state, Present | LikelyPresent) {
-            io.advance(rem, sample.evidence_json["audio_active"] == true, actions)
-                .await?;
+            if batch.all_settled() {
+                self.active = None;
+            }
         }
         Ok(feedback)
     }
 
+    fn finish_inference_item(&mut self, run_id: &str, now: i64) -> Result<()> {
+        let mut invalidated = false;
+        let mut clear = false;
+        if let Some(batch) = self.active.as_mut() {
+            if let Some(item) = batch.items.iter_mut().find(|i| i.run.id == run_id) {
+                if !item.settled() {
+                    item.finish_inference(self.desktop.db, now)?;
+                    invalidated = true;
+                }
+            }
+            clear = batch.all_settled();
+        }
+        if invalidated {
+            self.invalidate_reminder_stats();
+        }
+        if clear {
+            self.active = None;
+        }
+        Ok(())
+    }
+
     /// A webview creation/paint failure is neither a skip nor a completed timer.
     pub async fn overlay_failed(&mut self, run_id: &str, now: i64) -> Result<Vec<DirectorAction>> {
-        if self.active_run().is_none_or(|run| run.id != run_id) {
+        let found = self
+            .active
+            .as_ref()
+            .is_some_and(|b| b.items.iter().any(|i| i.run.id == run_id && !i.settled()));
+        if !found {
             return Err(MemoryError::InvalidState);
         }
         let mut actions = Vec::new();
-        self.settle(Unverifiable, None, now, &mut actions).await?;
+        self.settle_item(run_id, Unverifiable, None, now, &mut actions)
+            .await?;
         Ok(actions)
     }
 
     /// Only the trusted host can acknowledge a displayed overlay. An emitted
     /// request by itself is not evidence of a completed countdown.
     pub fn overlay_started(&mut self, run_id: &str, now: i64) -> Result<()> {
-        let rem = self
+        let batch = self
             .active
             .as_mut()
-            .filter(|r| {
-                r.run.id == run_id
-                    && r.run.escalation_rung == 3
-                    && !r.quiet
-                    && !r.cancel.is_cancelled()
+            .filter(|b| {
+                !b.quiet
+                    && !b.cancel.is_cancelled()
+                    && (b.escalation_rung == 3 || b.rest_started)
+                    && b.overlay_run_id
+                        .as_deref()
+                        .unwrap_or_else(|| b.primary_item().run.id.as_str())
+                        == run_id
             })
             .ok_or(MemoryError::InvalidState)?;
-        rem.overlay_since.get_or_insert(now);
+        batch.overlay_since.get_or_insert(now);
         Ok(())
     }
 
-    async fn settle(
+    async fn settle_item(
         &mut self,
+        run_id: &str,
         class: VerificationClass,
         confidence: Option<f64>,
         now: i64,
         actions: &mut Vec<DirectorAction>,
     ) -> Result<()> {
-        let rem = self.active.as_mut().ok_or(MemoryError::InvalidState)?;
-        if class != SystemInferred {
-            rem.cancel.cancel();
-        }
+        let Some(batch) = self.active.as_mut() else {
+            return Err(MemoryError::InvalidState);
+        };
+        let (policy, is_overlay, will_all_settle, all_run_ids) = {
+            let Some(item) = batch.items.iter().find(|i| i.run.id == run_id) else {
+                return Err(MemoryError::InvalidState);
+            };
+            if item.settled() {
+                return Err(MemoryError::InvalidState);
+            }
+            let others_active = batch
+                .items
+                .iter()
+                .any(|i| i.run.id != run_id && !i.settled());
+            let is_overlay = batch.overlay_run_id.as_deref() == Some(run_id);
+            (
+                batch.policy,
+                is_overlay,
+                class != SystemInferred && !others_active,
+                batch.run_ids(),
+            )
+        };
         let io = Desktop {
             now,
-            policy: rem.policy,
+            policy,
             ..self.desktop
         };
-        io.restore(Some(&rem.run.id), "reminder_ended", actions)
-            .await?;
-        self.record(class, confidence, now, actions)
-    }
-
-    fn record(
-        &mut self,
-        class: VerificationClass,
-        confidence: Option<f64>,
-        now: i64,
-        actions: &mut Vec<DirectorAction>,
-    ) -> Result<()> {
-        let rem = self.active.as_mut().ok_or(MemoryError::InvalidState)?;
-        rem.overlay_since = None;
-        rem.classify(class, confidence, now);
-        rem.checkpoint(self.desktop.db, now)?;
-        actions.push(DirectorAction::Verification {
-            run_id: rem.run.id.clone(),
-            class,
-            confidence,
-        });
-        if class != SystemInferred {
+        if will_all_settle {
+            batch.cancel.cancel();
+            batch.overlay_since = None;
+            batch.overlay_run_id = None;
+            let refs: Vec<&str> = all_run_ids.iter().map(String::as_str).collect();
+            io.restore(Some(&refs), "reminder_ended", actions).await?;
+        } else if is_overlay || class == SystemInferred {
+            if is_overlay {
+                batch.overlay_since = None;
+                batch.overlay_run_id = None;
+            }
+            io.restore(Some(&[run_id]), "reminder_ended", actions)
+                .await?;
+        } else {
+            // Releasing the primary item's snapshots prevents an orphan volume/minimize lock.
+            io.restore(Some(&[run_id]), "reminder_ended", actions)
+                .await?;
+        }
+        let all_settled = {
+            let item = batch
+                .items
+                .iter_mut()
+                .find(|i| i.run.id == run_id)
+                .ok_or(MemoryError::InvalidState)?;
+            item.classify(class, confidence, now);
+            item.checkpoint(io.db, now)?;
+            actions.push(DirectorAction::Verification {
+                run_id: item.run.id.clone(),
+                class,
+                confidence,
+            });
+            batch.all_settled()
+        };
+        self.invalidate_reminder_stats();
+        if all_settled {
             self.active = None;
         }
         Ok(())
@@ -556,6 +974,301 @@ impl<'a> PetDirector<'a> {
             .await
     }
 
+    pub async fn skip_batch(&mut self, run_id: &str, now: i64) -> Result<Vec<DirectorAction>> {
+        let belongs = self.active.as_ref().is_some_and(|b| {
+            !b.cancel.is_cancelled() && b.items.iter().any(|i| i.run.id == run_id)
+        });
+        if !belongs {
+            return Err(MemoryError::InvalidState);
+        }
+        let targets: Vec<String> = self
+            .active
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| !i.settled())
+            .map(|i| i.run.id.clone())
+            .collect();
+        if targets.is_empty() {
+            return Err(MemoryError::InvalidState);
+        }
+        for id in &targets {
+            if let Some(rest) = self
+                .active
+                .as_mut()
+                .and_then(|b| b.items.iter_mut().find(|i| i.run.id == *id))
+                .and_then(|i| i.rest.as_mut())
+            {
+                let _ = rest.skip();
+            }
+        }
+        let mut actions = Vec::new();
+        self.settle_batch_remaining(Skipped, now, &mut actions)
+            .await?;
+        self.behavior_tick(now, Some(BehaviorEvent::ReminderSkipped))?;
+        Ok(actions)
+    }
+
+    /// Postpone one or all unsettled reminders in the active batch. Escalation
+    /// is paused and any active intervention snapshots are rolled back; the
+    /// deferred run is cancelled with NULL verification_class so it never
+    /// counts as completed or skipped.
+    pub async fn snooze_reminder(
+        &mut self,
+        run_id: &str,
+        minutes: u32,
+        all: bool,
+        now: i64,
+    ) -> Result<Vec<DirectorAction>> {
+        if !(1..=240).contains(&minutes) {
+            return Err(MemoryError::Invalid("snooze minutes"));
+        }
+        let (targets, policy, all_run_ids) = {
+            let batch = self
+                .active
+                .as_ref()
+                .filter(|b| !b.cancel.is_cancelled())
+                .ok_or(MemoryError::InvalidState)?;
+            if !batch
+                .items
+                .iter()
+                .any(|i| i.run.id == run_id && i.needs_attention())
+            {
+                return Err(MemoryError::InvalidState);
+            }
+            let targets: Vec<String> = batch
+                .items
+                .iter()
+                .filter(|i| i.needs_attention() && (all || i.run.id == run_id))
+                .map(|i| i.run.id.clone())
+                .collect();
+            (targets, batch.policy, batch.run_ids())
+        };
+        if targets.is_empty() {
+            return Err(MemoryError::InvalidState);
+        }
+        let mut actions = Vec::new();
+        let io = Desktop {
+            now,
+            policy,
+            ..self.desktop
+        };
+        let restore_refs: Vec<String> = if all { all_run_ids } else { targets.clone() };
+        let refs: Vec<&str> = restore_refs.iter().map(String::as_str).collect();
+        io.restore(Some(&refs), "reminder_snoozed", &mut actions)
+            .await?;
+
+        let until = now.saturating_add(i64::from(minutes) * 60_000);
+        if let Some(batch) = self.active.as_mut() {
+            batch.escalation_rung = 0;
+            batch.next_step = now.saturating_add(batch.grace);
+            batch.rest_started = false;
+            if all
+                || batch
+                    .overlay_run_id
+                    .as_deref()
+                    .is_some_and(|oid| targets.iter().any(|t| t == oid))
+            {
+                batch.overlay_since = None;
+                batch.overlay_run_id = None;
+            }
+            let detail = json!({"snoozed": true, "minutes": minutes, "snooze_until_ms": until});
+            for item in &mut batch.items {
+                if !targets.contains(&item.run.id) {
+                    continue;
+                }
+                item.cancel_unrecorded(io.db, "reminder snoozed", detail.clone(), now)?;
+                let mut rule = io
+                    .db
+                    .rule(&item.rule.id)
+                    .unwrap_or_else(|_| item.rule.clone());
+                self.scheduler.snoozed(io.db, &mut rule, until, now)?;
+            }
+            if batch.all_settled() {
+                batch.cancel.cancel();
+                self.active = None;
+            }
+        }
+        self.invalidate_reminder_stats();
+        Ok(actions)
+    }
+
+    /// Enter rest mode for a reminder batch: release coercive interventions,
+    /// restart StandUp observation if present, and request the LookAway mask
+    /// through PermissionGateway without marking any item completed.
+    pub async fn start_rest(&mut self, run_id: &str, now: i64) -> Result<Vec<DirectorAction>> {
+        let (policy, all_run_ids, look_away_target) = {
+            let batch = self
+                .active
+                .as_ref()
+                .filter(|b| !b.cancel.is_cancelled() && !b.rest_started)
+                .ok_or(MemoryError::InvalidState)?;
+            if !batch.items.iter().any(|i| i.run.id == run_id) {
+                return Err(MemoryError::InvalidState);
+            }
+            let look_away = batch
+                .items
+                .iter()
+                .find(|i| i.needs_attention() && i.rule.rule_type == RuleType::LookAway)
+                .map(|i| (i.run.id.clone(), i.duration));
+            (batch.policy, batch.run_ids(), look_away)
+        };
+        let mut actions = Vec::new();
+        let io = Desktop {
+            now,
+            policy,
+            quiet: self.context.focus_or_fullscreen_dnd
+                || self.desktop.quiet
+                || policy.mode == InterventionMode::Dnd,
+            ..self.desktop
+        };
+        let refs: Vec<&str> = all_run_ids.iter().map(String::as_str).collect();
+        io.restore(Some(&refs), "rest_started", &mut actions)
+            .await?;
+
+        let sample = self.last_sample.clone();
+        if let Some(batch) = self.active.as_mut() {
+            let reset = matches!(
+                policy.mode,
+                InterventionMode::Strict | InterventionMode::SelfDiscipline
+            ) || (policy.mode == InterventionMode::Custom && policy.custom_reset_timer);
+            batch.rest_started = true;
+            batch.escalation_rung = 0;
+            batch.overlay_since = None;
+            batch.overlay_run_id = None;
+            for item in &mut batch.items {
+                if item.needs_attention() && item.rule.rule_type == RuleType::StandUp {
+                    let mut window = RestObservationWindow::new(item.duration, reset);
+                    if let Some(s) = &sample {
+                        window.observe(s);
+                    }
+                    item.rest = Some(window);
+                }
+            }
+            if let Some((look_id, look_duration)) = look_away_target {
+                if io
+                    .start_rest_overlay(batch, &look_id, look_duration, &mut actions)
+                    .await?
+                {
+                    if let Some(item) = batch.items.iter_mut().find(|i| i.run.id == look_id) {
+                        item.run.escalation_rung = 3;
+                        item.checkpoint(io.db, now)?;
+                    }
+                }
+            }
+        }
+        Ok(actions)
+    }
+
+    /// Pause all reminder triggering and credit accumulation until the preset
+    /// expires. Any active reminder is rolled back and cancelled without
+    /// marking it completed or skipped.
+    pub async fn pause_reminders(
+        &mut self,
+        preset: PausePreset,
+        now: i64,
+        ctx: DirectorContext,
+    ) -> Result<(i64, Vec<DirectorAction>)> {
+        let until = preset.until_ms(now, ctx);
+        self.paused_until = Some(until);
+        let mut actions = Vec::new();
+        if let Some(batch) = self.active.as_mut() {
+            batch.cancel.cancel();
+            let run_ids = batch.run_ids();
+            let policy = batch.policy;
+            let io = Desktop {
+                now,
+                policy,
+                ..self.desktop
+            };
+            let refs: Vec<&str> = run_ids.iter().map(String::as_str).collect();
+            io.restore(Some(&refs), "reminders_paused", &mut actions)
+                .await?;
+            let detail = json!({"paused_until_ms": until});
+            for item in &mut batch.items {
+                if item.settled() {
+                    continue;
+                }
+                if item.run.verification_class == Some(SystemInferred) {
+                    item.finish_inference(io.db, now)?;
+                } else {
+                    item.cancel_unrecorded(io.db, "reminder paused", detail.clone(), now)?;
+                }
+            }
+            self.active = None;
+            self.invalidate_reminder_stats();
+        }
+        Ok((until, actions))
+    }
+
+    pub fn resume_reminders(&mut self) {
+        self.paused_until = None;
+    }
+
+    pub fn reminder_summaries(
+        &mut self,
+        now: i64,
+        ctx: DirectorContext,
+    ) -> Result<Vec<RuleScheduleSummary>> {
+        let day_start = local_day_start_ms(now, ctx);
+        let stats = match &self.today_stats_cache {
+            Some((cached_day, rows)) if *cached_day == ctx.day_bucket => rows.clone(),
+            _ => {
+                let rows = self.desktop.db.today_reminder_stats(day_start)?;
+                self.today_stats_cache = Some((ctx.day_bucket, rows.clone()));
+                rows
+            }
+        };
+        let mut rules = self.desktop.db.list_rules(false)?;
+        rules.sort_by_key(|r| {
+            let p = match r.rule_type {
+                RuleType::DrinkWater => 0,
+                RuleType::StandUp => 1,
+                RuleType::LookAway => 2,
+                RuleType::CustomCondition => 3,
+                RuleType::CustomSchedule => 4,
+            };
+            (p, r.created_at_ms, r.id.clone())
+        });
+        let paused_until = self.paused_until.filter(|&u| u > now);
+        let out = rules
+            .iter()
+            .map(|rule| {
+                let is_active = self
+                    .active
+                    .as_ref()
+                    .is_some_and(|b| b.items.iter().any(|i| i.rule.id == rule.id && !i.settled()));
+                let est = self
+                    .scheduler
+                    .estimate_rule(rule, now, ctx, paused_until, is_active);
+                let row = stats
+                    .iter()
+                    .find(|s| s.rule_id.as_deref() == Some(rule.id.as_str()));
+                RuleScheduleSummary {
+                    rule_id: rule.id.clone(),
+                    rule_type: rule.rule_type,
+                    title: rule.title.clone(),
+                    enabled: rule.enabled,
+                    interval_minutes: rule_interval_minutes(rule),
+                    credited_ms: est.credited_ms,
+                    interval_ms: est.interval_ms,
+                    next_due_ms: est.next_due_ms,
+                    remaining_ms: est.remaining_ms,
+                    state: est.state,
+                    work_schedule: est.work_schedule,
+                    snooze_until_ms: est.snooze_until_ms,
+                    triggered_today: row.map_or(0, |s| s.triggered),
+                    confirmed_today: row.map_or(0, |s| s.user_confirmed),
+                    inferred_today: row.map_or(0, |s| s.system_inferred),
+                    countdown_today: row.map_or(0, |s| s.countdown_completed),
+                    skipped_today: row.map_or(0, |s| s.skipped),
+                }
+            })
+            .collect();
+        Ok(out)
+    }
+
     async fn respond(
         &mut self,
         run_id: &str,
@@ -563,12 +1276,17 @@ impl<'a> PetDirector<'a> {
         class: VerificationClass,
         event: BehaviorEvent,
     ) -> Result<Vec<DirectorAction>> {
-        let rem = self
+        let item = self
             .active
             .as_mut()
-            .filter(|r| r.run.id == run_id && !r.cancel.is_cancelled())
+            .filter(|b| !b.cancel.is_cancelled())
+            .and_then(|b| {
+                b.items
+                    .iter_mut()
+                    .find(|i| i.run.id == run_id && !i.settled())
+            })
             .ok_or(MemoryError::InvalidState)?;
-        if let Some(rest) = &mut rem.rest {
+        if let Some(rest) = &mut item.rest {
             let result = if class == Skipped {
                 rest.skip()
             } else {
@@ -577,7 +1295,8 @@ impl<'a> PetDirector<'a> {
             result.ok_or(MemoryError::InvalidState)?;
         }
         let mut actions = vec![];
-        self.settle(class, None, now, &mut actions).await?;
+        self.settle_item(run_id, class, None, now, &mut actions)
+            .await?;
         self.behavior_tick(now, Some(event))?;
         Ok(actions)
     }
@@ -595,15 +1314,29 @@ impl<'a> PetDirector<'a> {
             quiet: self.context.focus_or_fullscreen_dnd || self.desktop.quiet,
             ..self.desktop
         };
-        if let Some(rem) = &mut self.active {
-            rem.cancel.cancel();
-            rem.overlay_since = None;
-            io.policy = rem.policy;
+        if let Some(batch) = &mut self.active {
+            batch.cancel.cancel();
+            batch.overlay_since = None;
+            batch.overlay_run_id = None;
+            io.policy = batch.policy;
         }
         let mut actions = vec![];
         let (restored_ids, failed_ids) = io.restore(None, "emergency_hotkey", &mut actions).await?;
-        if self.active.is_some() {
-            self.record(Skipped, None, now, &mut actions)?;
+        if let Some(batch) = &mut self.active {
+            for item in &mut batch.items {
+                if item.settled() {
+                    continue;
+                }
+                item.classify(Skipped, None, now);
+                item.checkpoint(io.db, now)?;
+                actions.push(DirectorAction::Verification {
+                    run_id: item.run.id.clone(),
+                    class: Skipped,
+                    confidence: None,
+                });
+            }
+            self.active = None;
+            self.invalidate_reminder_stats();
             self.behavior_tick(now, Some(BehaviorEvent::ReminderSkipped))?;
         }
         let notice = if failed_ids.is_empty() {

@@ -536,6 +536,18 @@ impl MemoryDb {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodayRuleStats {
+    pub rule_id: Option<String>,
+    pub rule_type: Option<RuleType>,
+    pub triggered: u32,
+    pub user_confirmed: u32,
+    pub system_inferred: u32,
+    pub countdown_completed: u32,
+    pub skipped: u32,
+    pub unverifiable: u32,
+}
+
 impl MemoryDb {
     pub fn set_reminders_enabled(&self, enabled: bool, now: i64) -> Result<Vec<String>> {
         let mut conn = self.write()?;
@@ -544,6 +556,47 @@ impl MemoryDb {
             .query_map(params![enabled,now],|row|row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         tx.commit()?;
         Ok(ids)
+    }
+
+    /// Aggregate today's reminder runs per rule. Cancelled runs without a
+    /// verification class (e.g. snoozed or paused) never count as triggered or done.
+    pub fn today_reminder_stats(&self, day_start_ms: i64) -> Result<Vec<TodayRuleStats>> {
+        let conn = self.read()?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                t.rule_id AS rule_id,
+                r.rule_type AS rule_type,
+                COALESCE(SUM(CASE WHEN tr.verification_class IS NOT NULL OR tr.status IN ('running','verifying') THEN 1 ELSE 0 END), 0) AS triggered,
+                COALESCE(SUM(CASE WHEN tr.verification_class = 'user_confirmed' THEN 1 ELSE 0 END), 0) AS user_confirmed,
+                COALESCE(SUM(CASE WHEN tr.verification_class = 'system_inferred' THEN 1 ELSE 0 END), 0) AS system_inferred,
+                COALESCE(SUM(CASE WHEN tr.verification_class = 'countdown_completed' THEN 1 ELSE 0 END), 0) AS countdown_completed,
+                COALESCE(SUM(CASE WHEN tr.verification_class = 'skipped' THEN 1 ELSE 0 END), 0) AS skipped,
+                COALESCE(SUM(CASE WHEN tr.verification_class = 'unverifiable' THEN 1 ELSE 0 END), 0) AS unverifiable
+             FROM task_runs tr
+             JOIN tasks t ON t.id = tr.task_id
+             LEFT JOIN rules r ON t.rule_id = r.id
+             WHERE t.origin = 'rule_trigger' AND tr.started_at_ms >= ?1
+             GROUP BY t.rule_id, r.rule_type",
+        )?;
+        let rows = stmt
+            .query([day_start_ms])?
+            .and_then(|row| {
+                let count = |key: &str| -> Result<u32> {
+                    Ok(row.get::<_, i64>(key)?.max(0).min(i64::from(u32::MAX)) as u32)
+                };
+                Ok(TodayRuleStats {
+                    rule_id: Field::decode(row, "rule_id")?,
+                    rule_type: Field::decode(row, "rule_type")?,
+                    triggered: count("triggered")?,
+                    user_confirmed: count("user_confirmed")?,
+                    system_inferred: count("system_inferred")?,
+                    countdown_completed: count("countdown_completed")?,
+                    skipped: count("skipped")?,
+                    unverifiable: count("unverifiable")?,
+                })
+            })
+            .collect();
+        rows
     }
 }
 
@@ -584,6 +637,64 @@ mod m6_tests {
             .write()?
             .execute("UPDATE skills_registry SET source='other'", [])
             .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn today_reminder_stats_excludes_snoozed_and_preserves_updated_rule_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = MemoryDb::open(dir.path().join("memory.db"))?;
+        let day = 1_000_000;
+        db.save_rule(&Rule {
+            id: "water-1".into(),
+            rule_type: RuleType::DrinkWater,
+            title: "喝水".into(),
+            description: None,
+            schedule_json: json!({"minutes": 60}),
+            verification_json: json!({}),
+            intervention_mode: None,
+            max_escalation_rung: 4,
+            enabled: true,
+            last_triggered_ms: None,
+            next_due_ms: None,
+            created_by: "user".into(),
+            created_at_ms: day,
+            updated_at_ms: day,
+        })?;
+        // Previous day run must not appear.
+        // Confirmed run today, snoozed run (cancelled with NULL verification_class), and user_prompt run.
+        db.write()?.execute_batch(&format!(
+            "INSERT INTO tasks(id,origin,rule_id,goal,status,verification_class,created_at_ms,updated_at_ms) VALUES
+               ('t_old','rule_trigger','water-1','old','completed','user_confirmed',10,10),
+               ('t_ok','rule_trigger','water-1','ok','completed','user_confirmed',{d},{d}),
+               ('t_snooze','rule_trigger','water-1','snooze','cancelled',NULL,{d},{d}),
+               ('t_skip','rule_trigger','water-1','skip','cancelled','skipped',{d},{d}),
+               ('t_prompt','user_prompt','water-1','prompt','completed','user_confirmed',{d},{d});
+             INSERT INTO task_runs(id,task_id,status,verification_class,started_at_ms,finished_at_ms) VALUES
+               ('r_old','t_old','completed','user_confirmed',10,20),
+               ('r_ok','t_ok','completed','user_confirmed',{d},{d}),
+               ('r_snooze','t_snooze','cancelled',NULL,{d},{d}),
+               ('r_skip','t_skip','cancelled','skipped',{d},{d}),
+               ('r_prompt','t_prompt','completed','user_confirmed',{d},{d});",
+            d = day + 1000
+        ))?;
+        let mut updated = db.rule("water-1")?;
+        updated.schedule_json = json!({"minutes": 45});
+        db.save_rule(&updated)?;
+        let stats = db.today_reminder_stats(day)?;
+        assert_eq!(
+            stats,
+            vec![TodayRuleStats {
+                rule_id: Some("water-1".into()),
+                rule_type: Some(RuleType::DrinkWater),
+                triggered: 2,
+                user_confirmed: 1,
+                system_inferred: 0,
+                countdown_completed: 0,
+                skipped: 1,
+                unverifiable: 0,
+            }]
+        );
         Ok(())
     }
 

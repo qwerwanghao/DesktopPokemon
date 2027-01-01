@@ -94,13 +94,13 @@ impl Desktop<'_> {
         sent
     }
 
-    pub fn initial(&self, rem: &mut Reminder, actions: &mut Vec<DirectorAction>) {
+    pub fn initial(&self, batch: &mut ActiveBatch, actions: &mut Vec<DirectorAction>) {
         if self.quiet {
             if self.allowed("quiet_badge", R0) {
                 actions.push(DirectorAction::QuietBadge);
             }
-        } else if !self.bubble(&rem.rule.title, actions) {
-            rem.cap = R0;
+        } else if !self.bubble(&batch.bubble_text(), actions) {
+            batch.cap = R0;
         }
     }
 
@@ -115,29 +115,35 @@ impl Desktop<'_> {
 
     pub async fn advance(
         &self,
-        rem: &mut Reminder,
+        batch: &mut ActiveBatch,
         audio_active: bool,
         actions: &mut Vec<DirectorAction>,
     ) -> Result<()> {
-        let next = match rem.run.escalation_rung {
+        let next = match batch.escalation_rung {
             0 => R1,
             1 => R2,
             2 => R3,
             3 => R4,
             _ => return Ok(()),
         };
-        if self.quiet || next > rem.cap || self.now < rem.next_step || rem.cancel.is_cancelled() {
+        if self.quiet
+            || batch.rest_started
+            || !batch.any_needs_attention()
+            || next > batch.cap
+            || self.now < batch.next_step
+            || batch.cancel.is_cancelled()
+        {
             return Ok(());
         }
-        rem.next_step = self.now.saturating_add(rem.grace);
+        batch.next_step = self.now.saturating_add(batch.grace);
         // Do not replay a partially dispatched step on an I/O failure.
-        let cap = rem.cap;
-        rem.cap = Rung::R0;
+        let cap = batch.cap;
+        batch.cap = Rung::R0;
+        let run_ids = batch.run_ids();
         let reached = match next {
             R1 => {
-                if self.bubble(&rem.rule.title, actions)
-                    && self.toast(&rem.rule.title, actions).await
-                {
+                let text = batch.bubble_text();
+                if self.bubble(&text, actions) && self.toast(&text, actions).await {
                     R1
                 } else {
                     R0
@@ -155,15 +161,16 @@ impl Desktop<'_> {
                     && self.global.mode != InterventionMode::Standard;
                 let locks = tokio::select! {
                     biased;
-                    _ = rem.cancel.cancelled()=>return Ok(()),
+                    _ = batch.cancel.cancelled()=>return Ok(()),
                     guards = self.acquire()=>guards,
                 };
-                let result = self.intervene(rem, pause, actions).await;
+                let result = self.intervene(batch, pause, actions).await;
                 drop(locks);
                 // A denial after minimize must not strand a window or leave
                 // the volume down for the rest of the reminder.
                 if !matches!(result, Ok(R3)) {
-                    self.restore(Some(&rem.run.id), "intervention_aborted", actions)
+                    let refs: Vec<&str> = run_ids.iter().map(String::as_str).collect();
+                    self.restore(Some(&refs), "intervention_aborted", actions)
                         .await?;
                 }
                 result?
@@ -171,10 +178,10 @@ impl Desktop<'_> {
             R4 => {
                 let _window = tokio::select! {
                     biased;
-                    _ = rem.cancel.cancelled()=>return Ok(()),
+                    _ = batch.cancel.cancelled()=>return Ok(()),
                     guard = self.resources[&Resource::WindowFocus].lock()=>guard,
                 };
-                if rem.cancel.is_cancelled() {
+                if batch.cancel.is_cancelled() {
                     return Ok(());
                 }
                 if !self.allowed(LOCK_SCREEN, R4) {
@@ -194,20 +201,51 @@ impl Desktop<'_> {
                 R1
             }
         };
-        rem.cap = if reached == next { cap } else { reached };
-        rem.run.escalation_rung = reached as i64;
-        rem.checkpoint(self.db, self.now)
+        batch.cap = if reached == next { cap } else { reached };
+        batch.escalation_rung = reached as i64;
+        batch.sync_escalation_rung(self.db, self.now)
+    }
+
+    pub async fn start_rest_overlay(
+        &self,
+        batch: &mut ActiveBatch,
+        target_run_id: &str,
+        duration_ms: u64,
+        actions: &mut Vec<DirectorAction>,
+    ) -> Result<bool> {
+        if self.quiet || !self.allowed("rest_overlay", R3) {
+            actions.push(DirectorAction::Denied("rest_overlay"));
+            return Ok(false);
+        }
+        let _overlay = self.resources[&Resource::Overlay].lock().await;
+        if batch.cancel.is_cancelled() {
+            return Ok(false);
+        }
+        if !self.allowed("rest_overlay", R3) {
+            actions.push(DirectorAction::Denied("rest_overlay"));
+            return Ok(false);
+        }
+        self.snapshot(
+            target_run_id,
+            ActionType::RestOverlay,
+            json!({"visible":false}),
+        )?;
+        batch.overlay_run_id = Some(target_run_id.to_owned());
+        batch.overlay_duration = duration_ms;
+        batch.overlay_since = None;
+        actions.push(DirectorAction::RestOverlay { duration_ms });
+        Ok(true)
     }
 
     fn snapshot(
         &self,
-        rem: &Reminder,
+        run_id: &str,
         action: ActionType,
         before: Value,
     ) -> Result<InterventionSnapshot> {
         let snap = InterventionSnapshot {
             id: crate::uid(),
-            task_run_id: Some(rem.run.id.clone()),
+            task_run_id: Some(run_id.to_owned()),
             action_type: action,
             before_state_json: before,
             restored: false,
@@ -228,10 +266,11 @@ impl Desktop<'_> {
 
     async fn intervene(
         &self,
-        rem: &Reminder,
+        batch: &mut ActiveBatch,
         pause: bool,
         actions: &mut Vec<DirectorAction>,
     ) -> Result<Rung> {
+        let primary_run_id = batch.primary_item().run.id.clone();
         // Check the whole group before touching the desktop, then re-evaluate
         // at dispatch after any awaits (a grant may have been revoked).
         for tool in ["volume_adjust", "rest_overlay"]
@@ -258,11 +297,11 @@ impl Desktop<'_> {
             // PlatformAdapter exposes the opaque token only as the result of
             // minimize. Journal intent first; never guess a handle on recovery.
             let mut snap = self.snapshot(
-                rem,
+                &primary_run_id,
                 ActionType::WindowMinimize,
                 json!({"target":"foreground","handle_pending":true}),
             )?;
-            match self.platform.minimize_for_reminder(&rem.cancel).await {
+            match self.platform.minimize_for_reminder(&batch.cancel).await {
                 Ok(window) => {
                     snap.before_state_json = json!(window);
                     if let Err(error) = self.db.save_snapshot(&snap) {
@@ -274,7 +313,7 @@ impl Desktop<'_> {
                         }
                         return Err(error);
                     }
-                    if rem.cancel.is_cancelled() {
+                    if batch.cancel.is_cancelled() {
                         return Ok(R2);
                     }
                     actions.push(DirectorAction::WindowMinimized);
@@ -285,7 +324,7 @@ impl Desktop<'_> {
                     let notice = "当前窗口权限较高，已改为温和提醒";
                     self.warn(
                         notice,
-                        json!({"decision":"downgraded","reason":"privilege_insufficient_uipi","run_id":rem.run.id}),
+                        json!({"decision":"downgraded","reason":"privilege_insufficient_uipi","run_id":primary_run_id}),
                     )?;
                     self.bubble(notice, actions);
                     self.toast(notice, actions).await;
@@ -306,7 +345,7 @@ impl Desktop<'_> {
                 }
             }
         }
-        if rem.cancel.is_cancelled() {
+        if batch.cancel.is_cancelled() {
             return Ok(R2);
         }
         if !self.allowed("volume_adjust", R3) {
@@ -317,10 +356,10 @@ impl Desktop<'_> {
             actions.push(DirectorAction::Failed("volume_adjust"));
             return Ok(R2);
         };
-        if rem.cancel.is_cancelled() {
+        if batch.cancel.is_cancelled() {
             return Ok(R2);
         }
-        self.snapshot(rem, ActionType::VolumeAdjust, json!(before))?;
+        self.snapshot(&primary_run_id, ActionType::VolumeAdjust, json!(before))?;
         let target = VolumeSnapshot {
             master_scalar: before.master_scalar
                 * if self.global.mode == InterventionMode::Custom {
@@ -337,13 +376,16 @@ impl Desktop<'_> {
         actions.push(DirectorAction::VolumeAdjusted(target.master_scalar));
 
         // Play/pause is a toggle. Never issue it on silence or an unknown sensor.
-        if pause && !rem.cancel.is_cancelled() {
+        if pause && !batch.cancel.is_cancelled() {
             if !self.allowed("media_pause", R3) {
                 actions.push(DirectorAction::Denied("media_pause"));
                 return Ok(R2);
             }
-            let mut media =
-                self.snapshot(rem, ActionType::MediaPause, json!({"audio_active":true}))?;
+            let mut media = self.snapshot(
+                &primary_run_id,
+                ActionType::MediaPause,
+                json!({"audio_active":true}),
+            )?;
             if self.platform.media_play_pause().await.is_err() {
                 self.close(&mut media, "media_pause_failed")?;
                 actions.push(DirectorAction::Failed("media_pause"));
@@ -352,17 +394,23 @@ impl Desktop<'_> {
             actions.push(DirectorAction::MediaPauseRequested);
         }
 
-        if rem.cancel.is_cancelled() {
+        if batch.cancel.is_cancelled() {
             return Ok(R2);
         }
         if !self.allowed("rest_overlay", R3) {
             actions.push(DirectorAction::Denied("rest_overlay"));
             return Ok(R2);
         }
-        self.snapshot(rem, ActionType::RestOverlay, json!({"visible":false}))?;
-        actions.push(DirectorAction::RestOverlay {
-            duration_ms: rem.duration,
-        });
+        let (target_run_id, duration_ms) = batch.overlay_target();
+        let target_run_id = target_run_id.to_owned();
+        self.snapshot(
+            &target_run_id,
+            ActionType::RestOverlay,
+            json!({"visible":false}),
+        )?;
+        batch.overlay_run_id = Some(target_run_id);
+        batch.overlay_duration = duration_ms;
+        actions.push(DirectorAction::RestOverlay { duration_ms });
         Ok(R3)
     }
 
@@ -429,14 +477,16 @@ impl Desktop<'_> {
 
     pub async fn restore(
         self,
-        run: Option<&str>,
+        runs: Option<&[&str]>,
         reason: &str,
         actions: &mut Vec<DirectorAction>,
     ) -> Result<(Vec<String>, Vec<String>)> {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
         let locks = timeout(Duration::from_millis(40), self.acquire()).await;
         let mut pending = self.db.pending_snapshots()?;
-        pending.retain(|s| run.is_none() || s.task_run_id.as_deref() == run);
+        pending.retain(|s| {
+            runs.is_none_or(|ids| s.task_run_id.as_deref().is_some_and(|id| ids.contains(&id)))
+        });
         if reason != "intervention_aborted" || !pending.is_empty() {
             actions.push(DirectorAction::ClearIntervention);
         }

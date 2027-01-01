@@ -2,8 +2,8 @@
 use super::*;
 use pet_agent::workspace::{Maintenance, StagePatch, Workspace};
 use pet_agent::{
-    AgentRuntime, DirectorAction, DirectorContext, DirectorTick, PetDirector, RecoveryReport,
-    ReminderEdit,
+    AgentRuntime, DirectorAction, DirectorContext, DirectorTick, PausePreset, PetDirector,
+    RecoveryReport, ReminderEdit,
 };
 use pet_behavior::BehaviorEvent;
 use pet_core::InterventionMode;
@@ -34,6 +34,16 @@ pub(super) enum Control {
     OptIn(bool),
     Confirm(String),
     Skip(String),
+    SkipBatch(String),
+    Snooze {
+        run_id: String,
+        minutes: u32,
+        all: bool,
+    },
+    StartRest(String),
+    Pause(PausePreset),
+    ResumePause,
+    TogglePause,
     Behavior(Interaction),
     List,
     Save(ReminderEdit),
@@ -147,13 +157,14 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     let app = app.clone();
     let (ready, started) = std::sync::mpsc::sync_channel(1);
     tauri::async_runtime::spawn(async move {
-        let director = match PetDirector::for_workspace(&runtime, now()) {
+        let mut director = match PetDirector::for_workspace(&runtime, now()) {
             Ok(d) => d,
             Err(e) => {
                 let _ = ready.send(Err(e));
                 return;
             }
         };
+        director.set_paused_until(app.state::<Workspace>().load_pause_until(now()));
         let mut actor = Actor {
             app,
             db,
@@ -238,26 +249,36 @@ struct Actor<'a> {
 
 impl Actor<'_> {
     fn context(&self, at: i64) -> DirectorContext {
-        let (local_hour, local_minute, day_bucket) = pet_platform::local_calendar(at);
+        let (local_hour, local_minute, day_bucket, utc_offset_ms) =
+            pet_platform::local_calendar_with_offset(at);
         DirectorContext {
             local_hour,
             local_minute,
             day_bucket,
+            utc_offset_ms,
             hidden: self.manual_hidden,
             ..Default::default()
         }
     }
 
-    fn snapshot(&self) -> Value {
+    fn snapshot(&mut self) -> Value {
+        let at = now();
+        let ctx = self.context(at);
+        let reminders = self
+            .director
+            .reminder_summaries(at, ctx)
+            .unwrap_or_default();
         let t = self.tick.as_ref();
         let b = self.director.behavior_state();
         json!({
             "pet_id":self.director.pet_id(), "mode":self.director.policy().mode,
-            "lock_opt_in":pet_agent::lock_screen_opt_in(&self.db,now()),
+            "lock_opt_in":pet_agent::lock_screen_opt_in(&self.db,at),
             "presence":t.map(|t|t.presence.state).unwrap_or(pet_core::PresenceState::Unknown),
             "confidence":t.map_or(0.,|t|t.presence.confidence),
             "sitting_ms":t.map_or(0,|t|t.sitting_ms),
             "manual_hidden":self.manual_hidden,"auto_hidden_for_dnd":self.auto_hidden_for_dnd,
+            "paused_until_ms":self.director.paused_until(),
+            "reminders":reminders,
             "active":self.director.active_summary(),
             "behavior":{"primary_emotion":b.primary_emotion,"energy":b.energy,"bond_score":b.bond_score},
             "hotkey":{"registered":self.hotkey_error.is_none(),"error":self.hotkey_error},
@@ -288,7 +309,8 @@ impl Actor<'_> {
         }
         let (visible, paused) = self.main_visibility();
         if !paused || (visible && !self.main_paused) {
-            let _ = self.app.emit_to("main", "director-update", self.snapshot());
+            let snapshot = self.snapshot();
+            let _ = self.app.emit_to("main", "director-update", snapshot);
         }
         if self.main_paused != paused {
             self.main_paused = paused;
@@ -303,12 +325,17 @@ impl Actor<'_> {
     async fn step(&mut self, event: Option<BehaviorEvent>) -> Result<Value> {
         let at = now();
         let ctx = self.context(at);
+        let was_paused = self.director.paused_until().is_some();
         let tick = self
             .app
             .state::<Workspace>()
             .tick(&mut self.director, at, ctx, event)
             .await
             .map_err(failure)?;
+        if was_paused && self.director.paused_until().is_none() {
+            let _ = self.app.state::<Workspace>().save_pause_until(None);
+            tray::update_pause_label(&self.app, false);
+        }
         self.apply(tick).await
     }
 
@@ -382,10 +409,9 @@ impl Actor<'_> {
                 DirectorAction::RestOverlay { duration_ms } => {
                     let id = self
                         .director
-                        .active_run()
+                        .overlay_run_id()
                         .ok_or_else(|| failure("missing run"))?
-                        .id
-                        .clone();
+                        .to_owned();
                     if let Err(e) = open_window(
                         &self.app,
                         Action::RestMask,
@@ -655,9 +681,81 @@ impl Actor<'_> {
             }
             Confirm(id) => self.director.confirm_reminder(&id, at).await,
             Skip(id) => self.director.skip_reminder(&id, at).await,
+            SkipBatch(id) => {
+                let actions = self.director.skip_batch(&id, at).await.map_err(failure)?;
+                self.effects(&actions).await?;
+                return self.step(None).await;
+            }
+            Snooze {
+                run_id,
+                minutes,
+                all,
+            } => {
+                let actions = self
+                    .director
+                    .snooze_reminder(&run_id, minutes, all, at)
+                    .await
+                    .map_err(failure)?;
+                self.effects(&actions).await?;
+                return self.step(None).await;
+            }
+            StartRest(id) => {
+                let actions = self.director.start_rest(&id, at).await.map_err(failure)?;
+                self.effects(&actions).await?;
+                return self.step(None).await;
+            }
+            Pause(preset) => {
+                let (until, actions) = self
+                    .director
+                    .pause_reminders(preset, at, self.context(at))
+                    .await
+                    .map_err(failure)?;
+                self.app
+                    .state::<Workspace>()
+                    .save_pause_until(Some(until))
+                    .map_err(failure)?;
+                tray::update_pause_label(&self.app, true);
+                self.effects(&actions).await?;
+                let _ = self.step(None).await;
+                return Ok(json!({ "paused_until_ms": until }));
+            }
+            ResumePause => {
+                self.director.resume_reminders();
+                self.app
+                    .state::<Workspace>()
+                    .save_pause_until(None)
+                    .map_err(failure)?;
+                tray::update_pause_label(&self.app, false);
+                return self.step(None).await;
+            }
+            TogglePause => {
+                if self.director.paused_until().is_some_and(|u| u > at) {
+                    self.director.resume_reminders();
+                    self.app
+                        .state::<Workspace>()
+                        .save_pause_until(None)
+                        .map_err(failure)?;
+                    tray::update_pause_label(&self.app, false);
+                    return self.step(None).await;
+                }
+                let (until, actions) = self
+                    .director
+                    .pause_reminders(PausePreset::Minutes30, at, self.context(at))
+                    .await
+                    .map_err(failure)?;
+                self.app
+                    .state::<Workspace>()
+                    .save_pause_until(Some(until))
+                    .map_err(failure)?;
+                tray::update_pause_label(&self.app, true);
+                self.effects(&actions).await?;
+                let _ = self.step(None).await;
+                return Ok(json!({ "paused_until_ms": until }));
+            }
             List => return self.db.list_rules(false).map(|r| json!(r)).map_err(failure),
             Save(edit) => {
                 pet_agent::save_reminder_rule(&self.db, edit, at).map_err(failure)?;
+                self.director.invalidate_reminder_stats();
                 return self.step(None).await;
             }
             Delete(id) => self.director.delete_reminder_rule(&id, at).await,
@@ -789,6 +887,53 @@ pub(super) async fn director_skip_reminder(window: WebviewWindow, run_id: String
         require(&window, "main")?;
     }
     request(window.app_handle(), Control::Skip(run_id)).await
+}
+#[tauri::command]
+pub(super) async fn director_skip_batch(window: WebviewWindow, run_id: String) -> Result<Value> {
+    if window.label() != STAGE {
+        require(&window, "main")?;
+    }
+    request(window.app_handle(), Control::SkipBatch(run_id)).await
+}
+#[tauri::command]
+pub(super) async fn director_snooze_reminder(
+    window: WebviewWindow,
+    run_id: String,
+    minutes: u32,
+    all: Option<bool>,
+) -> Result<Value> {
+    if window.label() != STAGE {
+        require(&window, "main")?;
+    }
+    request(
+        window.app_handle(),
+        Control::Snooze {
+            run_id,
+            minutes,
+            all: all.unwrap_or(false),
+        },
+    )
+    .await
+}
+#[tauri::command]
+pub(super) async fn director_start_rest(window: WebviewWindow, run_id: String) -> Result<Value> {
+    if window.label() != STAGE {
+        require(&window, "main")?;
+    }
+    request(window.app_handle(), Control::StartRest(run_id)).await
+}
+#[tauri::command]
+pub(super) async fn director_pause_reminders(
+    window: WebviewWindow,
+    preset: PausePreset,
+) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::Pause(preset)).await
+}
+#[tauri::command]
+pub(super) async fn director_resume_reminders(window: WebviewWindow) -> Result<Value> {
+    require(&window, "main")?;
+    request(window.app_handle(), Control::ResumePause).await
 }
 #[tauri::command]
 pub(super) async fn director_overlay_ready(window: WebviewWindow, run_id: String) -> Result<Value> {

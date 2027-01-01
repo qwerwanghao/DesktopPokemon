@@ -95,19 +95,22 @@ pub fn migrate_legacy_app_data() -> Result<bool, PlatformError> {
     migrate_legacy_dir(&legacy_data_dir(), &app_data_dir())
 }
 
-/// Local hour, minute and consecutive calendar day (Unix epoch).
-pub fn local_calendar(now_ms: i64) -> (u8, u8, u64) {
-    let mut seconds = now_ms.div_euclid(1000);
+/// Local timezone offset from UTC in milliseconds (positive east of UTC).
+pub fn local_utc_offset_ms(now_ms: i64) -> i64 {
     #[cfg(unix)]
     unsafe {
+        let seconds = now_ms.div_euclid(1000);
         let mut local = std::mem::zeroed::<libc::tm>();
         if !libc::localtime_r(&(seconds as libc::time_t), &mut local).is_null() {
-            seconds += local.tm_gmtoff as i64;
+            (local.tm_gmtoff as i64) * 1000
+        } else {
+            0
         }
     }
     #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        let _ = now_ms;
         let mut zone = TIME_ZONE_INFORMATION::default();
         let bias = match GetTimeZoneInformation(&mut zone) {
             1 => zone.Bias + zone.StandardBias,
@@ -115,13 +118,26 @@ pub fn local_calendar(now_ms: i64) -> (u8, u8, u64) {
             0 => zone.Bias,
             _ => 0,
         };
-        seconds -= i64::from(bias) * 60;
+        -i64::from(bias) * 60_000
     }
+}
+
+/// Local hour, minute, consecutive calendar day (Unix epoch), and UTC offset in ms.
+pub fn local_calendar_with_offset(now_ms: i64) -> (u8, u8, u64, i64) {
+    let offset_ms = local_utc_offset_ms(now_ms);
+    let seconds = now_ms.div_euclid(1000) + offset_ms.div_euclid(1000);
     (
         (seconds.div_euclid(3600).rem_euclid(24)) as u8,
         seconds.div_euclid(60).rem_euclid(60) as u8,
         seconds.max(0) as u64 / 86400,
+        offset_ms,
     )
+}
+
+/// Local hour, minute and consecutive calendar day (Unix epoch).
+pub fn local_calendar(now_ms: i64) -> (u8, u8, u64) {
+    let (hour, minute, day, _) = local_calendar_with_offset(now_ms);
+    (hour, minute, day)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -544,6 +560,20 @@ mod tests {
         ] {
             assert!(HotkeySpec::parse(bad).is_err(), "expected error for {bad}");
         }
+    }
+
+    #[test]
+    fn local_calendar_matches_offset_variant_and_weekday() {
+        let sample_ms = 1_798_785_614_000_i64; // 2027-01-01 (Friday)
+        let (h, m, day, offset) = local_calendar_with_offset(sample_ms);
+        assert_eq!(local_calendar(sample_ms), (h, m, day));
+        assert_eq!(offset, local_utc_offset_ms(sample_ms));
+        assert_eq!(offset % 1000, 0);
+        assert!(h < 24 && m < 60);
+        // 1970-01-01 was Thursday (ISO weekday 4).
+        let iso_weekday = |d: u64| ((d + 3) % 7) + 1;
+        assert_eq!(iso_weekday(0), 4);
+        assert_eq!(iso_weekday(4), 1);
     }
 
     #[cfg(not(windows))]

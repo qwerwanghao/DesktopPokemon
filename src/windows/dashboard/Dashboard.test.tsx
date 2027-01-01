@@ -67,6 +67,15 @@ it.each([true, false])("isolates everyday screens and developer tools (preview=%
       expect(html).not.toContain("桌宠伙伴");
       expect(html).not.toMatch(/AI 助手|快捷对话/);
       expect(html.includes("确认已完成")).toBe(!preview);
+      if (!preview) {
+        expect(html).toContain("稍后提醒 ▾");
+        expect(html).toContain("暂停提醒 ▾");
+        expect(html).toContain("今日完成 14 次");
+        expect(html).toContain("还有 12 分钟");
+        expect(html).toContain("4 次");
+        expect(html).toContain("3 次");
+        expect(html).toContain("7 次");
+      }
       for (const max of [100, 1000]) expect(html).toContain('aria-valuemax="' + max + '"');
     }
     if (i === 4) {
@@ -117,6 +126,77 @@ it("renders rollback alert banner when repeated post-update startup failures occ
   const html = (await new Response(stream).text()).replaceAll("<!-- -->", "");
   expect(html).toContain("一键回滚并退出");
   expect(html).toContain("继续使用当前版本");
+});
+it("renders merged reminder batch and pause state without leaking internal keys", async () => {
+  const session: ReturnType<typeof useSession> = {
+    platform: "win32",
+    info: null,
+    director: {
+      ...director,
+      paused_until_ms: Date.now() + 30 * 60_000,
+      active: {
+        ...director.active!,
+        title: "休息一下吧！",
+        rest_started: false,
+        items: [
+          {
+            run_id: "r1",
+            rule_id: "water",
+            rule_type: "drink_water",
+            title: "喝杯水吧",
+            verification_class: null,
+            interval_minutes: 60,
+            settled: false,
+          },
+          {
+            run_id: "r2",
+            rule_id: "stand",
+            rule_type: "stand_up",
+            title: "起来活动一下吧",
+            verification_class: null,
+            interval_minutes: 45,
+            settled: false,
+          },
+          {
+            run_id: "r3",
+            rule_id: "eye",
+            rule_type: "look_away",
+            title: "放松双眼，看看远处",
+            verification_class: null,
+            interval_minutes: 20,
+            settled: false,
+          },
+        ],
+      },
+    },
+    live: null,
+    updates: { checking: false, progress: null, install: vi.fn() },
+    select: vi.fn(),
+    target: undefined,
+    settings,
+    visible: true,
+    connected: true,
+    reload: vi.fn(),
+    error: "",
+    retry: vi.fn(),
+    message: undefined,
+    announce: vi.fn(),
+    tick: 0,
+  };
+  const stream = await renderToReadableStream(
+    <Session.Provider value={session}>
+      <Dashboard initialPage={0} />
+    </Session.Provider>,
+  );
+  await stream.allReady;
+  const html = (await new Response(stream).text()).replaceAll("<!-- -->", "");
+  expect(html).toContain("☀️ 休息一下吧！");
+  expect(html).toContain("💧 喝一杯水");
+  expect(html).toContain("🧍 站起来活动 2 分钟");
+  expect(html).toContain("👀 看看远处，放松眼睛");
+  expect(html).toContain("开始休息");
+  expect(html).toContain("恢复提醒");
+  expect(html).not.toMatch(/system_inferred|user_confirmed|countdown_completed|work_schedule|snooze_until_ms/);
 });
 it("maps keyboard events to canonical Spotlight hotkeys and rejects reserved combos", () => {
   const base = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };

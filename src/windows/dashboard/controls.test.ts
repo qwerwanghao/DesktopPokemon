@@ -158,6 +158,28 @@ it.skipIf(!existsSync(chrome))(
     const op=args.command?.op??name;
     operations.push(op);
     if(op==="director_behavior_event"){data.director_snapshot.pet_id=args.event.switch_pet;emit("director-update",{...data.director_snapshot})}
+    if(op==="director_save_rule"){
+      window.lastRuleEdit=args.edit;
+      if(args.edit.operation==="update"){
+        const rule=data.director_list_rules.find(r=>r.id===args.edit.id);
+        if(rule){rule.schedule_json.minutes=args.edit.minutes;if(args.edit.work_schedule)rule.schedule_json.work_schedule=args.edit.work_schedule;if(args.edit.clear_work_schedule)delete rule.schedule_json.work_schedule;}
+      }
+      return null;
+    }
+    if(op==="director_pause_reminders"){
+      const until=Date.now()+1800000;
+      data.director_snapshot.paused_until_ms=until;
+      emit("director-update",{...data.director_snapshot});
+      return {paused_until_ms:until};
+    }
+    if(op==="director_resume_reminders"){
+      data.director_snapshot.paused_until_ms=null;
+      emit("director-update",{...data.director_snapshot});
+      return null;
+    }
+    if(op==="director_snooze_reminder"){window.lastSnooze=args;return null}
+    if(op==="director_start_rest"){window.lastRest=args;return null}
+    if(op==="director_skip_batch"){window.lastSkipBatch=args;return null}
     if(op==="set_spotlight_hotkey"){data.settings.shortcuts.spotlight=args.hotkey;return {spotlight:args.hotkey,registered:true}}
     if(op==="save_stage"){
       await new Promise(resolve=>setTimeout(resolve,50));
@@ -242,10 +264,23 @@ it.skipIf(!existsSync(chrome))(
       await until("Math.abs(view[0]-before)>.1");
       await shot("orbit");
       await click(".care-line button");
+      await click(".care-line .schedule-editor .segments button:last-child");
+      await click(".care-line .schedule-editor .spread > button");
       await click(".care-line form .primary");
-      await until('!!document.querySelector("dialog[open]")&&!operations.includes("director_save_rule")');
-      await click("dialog[open] button");
-      await click(".care-line form button[type=button]");
+      await until('operations.includes("director_save_rule")');
+      expect(await evaluate('!!document.querySelector("dialog[open]")')).toBe(false);
+      expect(await evaluate('operations.includes("director_delete_rule")')).toBe(false);
+      expect(await evaluate("window.lastRuleEdit")).toMatchObject({
+        operation: "update",
+        id: "0",
+        work_schedule: { days: [1, 2, 3, 4, 5] },
+      });
+      await click(".care-header .pause-control button");
+      await click(".care-header .pause-menu button:first-child");
+      await until('operations.includes("director_pause_reminders")&&document.body.innerText.includes("恢复提醒")');
+      await click(".care-header .pause-control button");
+      await until('operations.includes("director_resume_reminders")&&document.body.innerText.includes("暂停提醒")');
+      await click(".feedback button");
       await click(".picker-open");
       await until('document.querySelectorAll(".picker-grid button").length===38');
       await shot("picker");
@@ -663,6 +698,16 @@ it.skipIf(!existsSync(chrome))(
       await evaluate("window.pointerFailure=false");
       await until('toggles.at(-1)===false&&!document.querySelector(".stage-notice")');
       await shot("stage-recovered");
+      await evaluate(`emit("director-update",{pet_id:"pikachu",mode:"standard",directive:{animation_state:"intervention_yield",expression:"concerned",target_fps_tier:"interactive",bubble_text:"喝杯水吧"},actions:[{kind:"bubble",data:"喝杯水吧"}],active:{run_id:"w1",rule_id:"water",rule_type:"drink_water",title:"喝杯水吧",rung:0,verification_class:null,started_at_ms:1,interval_minutes:60,rest_started:false,items:[{run_id:"w1",rule_id:"water",rule_type:"drink_water",title:"喝杯水吧",verification_class:null,interval_minutes:60,settled:false}]}})`);
+      await until('document.body.innerText.includes("已经过去 60 分钟了")&&document.body.innerText.includes("喝过了")');
+      await click('.stage-bubble-actions button[aria-expanded="false"]');
+      await until('document.querySelectorAll(".stage-snooze-menu button").length===4');
+      await click(".stage-snooze-menu button:nth-child(2)");
+      await until('window.lastSnooze?.minutes===10&&window.lastSnooze?.all===false');
+      await evaluate(`emit("director-update",{pet_id:"pikachu",mode:"standard",directive:{animation_state:"intervention_yield",expression:"concerned",target_fps_tier:"interactive",bubble_text:"休息一下吧！"},actions:[{kind:"bubble",data:"休息一下吧！"}],active:{run_id:"w2",rule_id:"water",rule_type:"drink_water",title:"休息一下吧！",rung:0,verification_class:null,started_at_ms:1,rest_started:false,items:[{run_id:"w2",rule_id:"water",rule_type:"drink_water",title:"喝杯水吧",verification_class:null,interval_minutes:60,settled:false},{run_id:"s2",rule_id:"stand",rule_type:"stand_up",title:"起来活动一下吧",verification_class:null,interval_minutes:45,settled:false},{run_id:"e2",rule_id:"eye",rule_type:"look_away",title:"放松双眼，看看远处",verification_class:null,interval_minutes:20,settled:false}]}})`);
+      await until('document.body.innerText.includes("休息一下吧！")&&document.body.innerText.includes("开始休息")');
+      await click(".stage-bubble-actions .stage-primary");
+      await until('window.lastRest?.runId==="w2"');
       await send("Page.addScriptToEvaluateOnNewDocument", {
         source:
           'const original=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(type,...args){return type==="webgl2"?null:original.call(this,type,...args)}',

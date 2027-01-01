@@ -880,6 +880,7 @@ async fn workspace_seed_is_atomic_and_does_not_resurrect_data() {
         ReminderEdit::Create {
             rule_type: LookAway,
             minutes: 1,
+            work_schedule: None,
         },
         3,
     )
@@ -971,4 +972,380 @@ async fn failed_display_and_non_eye_timers_do_not_claim_success() {
         }
         assert!(f.db.pending_snapshots().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn snooze_pauses_escalation_rolls_back_and_refires_without_false_completion() {
+    let f = Fixture::new(DrinkWater);
+    let mut d = f.director(Strict);
+    let run_id = trigger(&mut d).await;
+    r3(&mut d, 180_000).await;
+    assert!(f.platform.mock.is_minimized());
+    assert!(!f.db.pending_snapshots().unwrap().is_empty());
+
+    let snooze_at = DUE + 540_000;
+    assert!(d
+        .snooze_reminder(&run_id, 0, false, snooze_at)
+        .await
+        .is_err());
+    assert!(d
+        .snooze_reminder(&run_id, 241, false, snooze_at)
+        .await
+        .is_err());
+    let actions = d
+        .snooze_reminder(&run_id, 10, false, snooze_at)
+        .await
+        .unwrap();
+    assert!(actions.contains(&ClearIntervention));
+    assert!(d.active_run().is_none());
+    assert!(f.db.pending_snapshots().unwrap().is_empty());
+    assert!(!f.platform.mock.is_minimized());
+    let cancelled = f.db.task_run(&run_id).unwrap();
+    assert_eq!(cancelled.status, RunStatus::Cancelled);
+    assert_eq!(cancelled.verification_class, None);
+    let stats = f.db.today_reminder_stats(0).unwrap();
+    assert!(stats
+        .iter()
+        .all(|s| s.triggered == 0 && s.user_confirmed == 0 && s.skipped == 0));
+
+    // Re-fires precisely at snooze deadline and stays idle before it.
+    let target = snooze_at + 600_000;
+    assert!(tick(&mut d, target - 1).await.actions.is_empty());
+    let refired = tick(&mut d, target).await;
+    assert!(refired.actions.contains(&Bubble("休息提醒".into())));
+    assert_eq!(d.active_run().unwrap().escalation_rung, 0);
+
+    // One-shot rule must remain enabled when snoozed.
+    let f2 = Fixture::new(CustomSchedule);
+    let mut one_shot = f2.db.rule("rule").unwrap();
+    one_shot.schedule_json = json!({"minutes": 1, "repeat": false});
+    f2.db.save_rule(&one_shot).unwrap();
+    let mut d2 = f2.director(Gentle);
+    let r2 = trigger(&mut d2).await;
+    assert!(f2.db.list_rules(true).unwrap().is_empty());
+    d2.snooze_reminder(&r2, 5, false, DUE + 1_000)
+        .await
+        .unwrap();
+    assert_eq!(f2.db.list_rules(true).unwrap().len(), 1);
+    assert!(tick(&mut d2, DUE + 301_000)
+        .await
+        .actions
+        .contains(&Bubble("休息提醒".into())));
+}
+
+#[tokio::test]
+async fn work_schedule_blocks_off_hours_and_projects_across_lunch() {
+    use pet_agent::{TimeWindow, WorkSchedule};
+    let f = Fixture::new(DrinkWater);
+    let mut ws = WorkSchedule {
+        days: vec![1, 2, 3, 4, 5],
+        windows: vec![
+            TimeWindow {
+                start_minute: 9 * 60,
+                end_minute: 12 * 60,
+            },
+            TimeWindow {
+                start_minute: 14 * 60,
+                end_minute: 18 * 60 + 30,
+            },
+        ],
+    };
+    ws.validate_and_normalize().unwrap();
+    let mut rule = f.db.rule("rule").unwrap();
+    rule.schedule_json = json!({"minutes": 60, "work_schedule": ws});
+    rule.next_due_ms = None;
+    f.db.save_rule(&rule).unwrap();
+    let mut d = f.director(Gentle);
+
+    // Day 4 = Monday (1970-01-05). Start at 11:40 (active).
+    let mon_1140 = DirectorContext {
+        day_bucket: 4,
+        local_hour: 11,
+        local_minute: 40,
+        ..Default::default()
+    };
+    let t0 = 4 * 86_400_000 + (11 * 60 + 40) * 60_000;
+    d.tick(t0, mon_1140, None).await.unwrap();
+    // Advance 20 minutes to 12:00 (still active at 11:59, lunch starts at 12:00).
+    let mon_1159 = DirectorContext {
+        local_hour: 11,
+        local_minute: 59,
+        ..mon_1140
+    };
+    let t1 = t0 + 19 * 60_000;
+    d.tick(t1, mon_1159, None).await.unwrap();
+    let projected = d.reminder_summaries(t1, mon_1159).unwrap();
+    // Remaining active is 41 min: 1 min before 12:00 + skip 12:00-14:00 + 40 min -> 14:40.
+    let expected_due = 4 * 86_400_000 + (14 * 60 + 40) * 60_000;
+    assert_eq!(projected[0].next_due_ms, Some(expected_due));
+
+    // During lunch (12:30), credit must NOT advance and trigger must NOT fire.
+    let mon_1230 = DirectorContext {
+        local_hour: 12,
+        local_minute: 30,
+        ..mon_1140
+    };
+    let t_lunch = 4 * 86_400_000 + (12 * 60 + 30) * 60_000;
+    assert!(d
+        .tick(t_lunch, mon_1230, None)
+        .await
+        .unwrap()
+        .actions
+        .is_empty());
+    assert_eq!(
+        d.reminder_summaries(t_lunch, mon_1230).unwrap()[0].credited_ms,
+        19 * 60_000
+    );
+
+    // Weekend (day 9 = Saturday) must never fire.
+    let sat_1000 = DirectorContext {
+        day_bucket: 9,
+        local_hour: 10,
+        local_minute: 0,
+        ..Default::default()
+    };
+    let t_sat = 9 * 86_400_000 + 10 * 3_600_000;
+    assert!(d
+        .tick(t_sat, sat_1000, None)
+        .await
+        .unwrap()
+        .actions
+        .is_empty());
+}
+
+#[tokio::test]
+async fn pause_presets_cancel_without_false_stats_and_persist_in_workspace() {
+    use pet_agent::{workspace::Workspace, PausePreset};
+    let f = Fixture::new(DrinkWater);
+    let mut d = f.director(Strict);
+    let run_id = trigger(&mut d).await;
+    r3(&mut d, 180_000).await;
+    let ctx = DirectorContext {
+        day_bucket: 4,
+        local_hour: 15,
+        local_minute: 0,
+        ..Default::default()
+    };
+    let now = 4 * 86_400_000 + 15 * 3_600_000;
+    let (until_30, actions) = d
+        .pause_reminders(PausePreset::Minutes30, now, ctx)
+        .await
+        .unwrap();
+    assert_eq!(until_30, now + 30 * 60_000);
+    assert!(actions.contains(&ClearIntervention));
+    assert!(d.active_run().is_none());
+    assert!(f.db.pending_snapshots().unwrap().is_empty());
+    assert_eq!(f.db.task_run(&run_id).unwrap().verification_class, None);
+
+    // RestOfToday must land on local midnight tomorrow.
+    let (until_day, _) = d
+        .pause_reminders(PausePreset::RestOfToday, now, ctx)
+        .await
+        .unwrap();
+    assert_eq!(until_day, 5 * 86_400_000);
+
+    // Workspace persists pause timestamp across restart.
+    let ws_dir = tempfile::tempdir().unwrap();
+    let ws_db = Arc::new(MemoryDb::open(ws_dir.path().join("data/memory.db")).unwrap());
+    let ws_runtime = AgentRuntime::new(ws_db, f.platform.clone());
+    struct NoopSecretBackend;
+    impl SecretBackend for NoopSecretBackend {
+        fn write_secret(&self, _target: &str, _secret: &[u8]) -> Result<(), PlatformError> {
+            Ok(())
+        }
+        fn read_secret(&self, _target: &str) -> Result<Option<Vec<u8>>, PlatformError> {
+            Ok(None)
+        }
+        fn delete_secret(&self, _target: &str) -> Result<bool, PlatformError> {
+            Ok(false)
+        }
+        fn list_secret_targets(&self, _prefix: &str) -> Result<Vec<String>, PlatformError> {
+            Ok(Vec::new())
+        }
+    }
+    let secrets = Arc::new(pet_security::SecretStore::new(Arc::new(NoopSecretBackend)));
+    let ws = Workspace::new(
+        ws_dir.path().to_path_buf(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets-builtin/skills"),
+        &ws_runtime,
+        secrets,
+    )
+    .unwrap();
+    ws.save_pause_until(Some(until_30)).unwrap();
+    assert_eq!(ws.load_pause_until(now), Some(until_30));
+    assert_eq!(ws.load_pause_until(until_30), None);
+    ws.save_pause_until(None).unwrap();
+    assert_eq!(ws.load_pause_until(now), None);
+
+    // Auto-resume once pause expires; manual resume also clears immediately.
+    d.set_paused_until(Some(now + 60_000));
+    assert!(d
+        .tick(now + 59_999, ctx, None)
+        .await
+        .unwrap()
+        .actions
+        .is_empty());
+    d.tick(now + 60_000, ctx, None).await.unwrap();
+    assert_eq!(d.paused_until(), None);
+}
+
+#[tokio::test]
+async fn coalesced_batch_tracks_each_task_independently_and_respects_start_rest() {
+    let f = Fixture::new(DrinkWater);
+    let make = |id: &str, kind: RuleType, mins: u32, title: &str| Rule {
+        id: id.into(),
+        rule_type: kind,
+        title: title.into(),
+        description: None,
+        schedule_json: json!({"minutes": mins, "repeat": true}),
+        verification_json: json!({}),
+        intervention_mode: None,
+        max_escalation_rung: 4,
+        enabled: true,
+        last_triggered_ms: None,
+        next_due_ms: Some(DUE),
+        created_by: "user".into(),
+        created_at_ms: 0,
+        updated_at_ms: 0,
+    };
+    f.db.save_rule(&make("stand", StandUp, 1, "起身走走"))
+        .unwrap();
+    f.db.save_rule(&make("eye", LookAway, 1, "远眺护眼"))
+        .unwrap();
+
+    // In Standard mode, start_rest opens LookAway overlay and keeps DrinkWater unsettled.
+    let mut d = f.director(Standard);
+    tick(&mut d, 0).await;
+    let first = tick(&mut d, DUE).await;
+    assert_eq!(first.actions, [Bubble("休息一下吧！".into())]);
+    let summary = d.active_summary().unwrap();
+    assert_eq!(summary.items.len(), 3);
+    let water_id = summary
+        .items
+        .iter()
+        .find(|i| i.rule_type == DrinkWater)
+        .unwrap()
+        .run_id
+        .clone();
+    let stand_id = summary
+        .items
+        .iter()
+        .find(|i| i.rule_type == StandUp)
+        .unwrap()
+        .run_id
+        .clone();
+    let eye_id = summary
+        .items
+        .iter()
+        .find(|i| i.rule_type == LookAway)
+        .unwrap()
+        .run_id
+        .clone();
+
+    let rest_actions = d.start_rest(&water_id, DUE + 1_000).await.unwrap();
+    assert!(rest_actions.iter().any(|a| matches!(
+        a,
+        RestOverlay {
+            duration_ms: 20_000
+        }
+    )));
+    assert!(d.active_summary().unwrap().rest_started);
+    assert_eq!(f.db.task_run(&water_id).unwrap().verification_class, None);
+    assert_eq!(f.db.task_run(&stand_id).unwrap().verification_class, None);
+
+    // Complete LookAway overlay countdown; only LookAway settles.
+    d.overlay_started(&eye_id, DUE + 2_000).unwrap();
+    tick(&mut d, DUE + 22_000).await;
+    assert_eq!(
+        f.db.task_run(&eye_id).unwrap().verification_class,
+        Some(CountdownCompleted)
+    );
+    assert!(d.active_summary().is_some());
+    assert_eq!(f.db.task_run(&water_id).unwrap().verification_class, None);
+
+    // Confirm DrinkWater independently, then snooze remaining StandUp without losing DrinkWater.
+    d.confirm_reminder(&water_id, DUE + 23_000).await.unwrap();
+    assert_eq!(
+        f.db.task_run(&water_id).unwrap().verification_class,
+        Some(UserConfirmed)
+    );
+    d.snooze_reminder(&stand_id, 10, true, DUE + 24_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.db.task_run(&water_id).unwrap().verification_class,
+        Some(UserConfirmed)
+    );
+    assert_eq!(f.db.task_run(&stand_id).unwrap().verification_class, None);
+    assert!(d.active_summary().is_none());
+
+    // In Gentle mode, start_rest MUST respect PermissionGateway and deny rest_overlay.
+    let mut gentle = f.director(Gentle);
+    let mut eye2 = make("eye2", LookAway, 1, "护眼2");
+    eye2.next_due_ms = Some(DUE + 90_000);
+    f.db.save_rule(&eye2).unwrap();
+    tick(&mut gentle, DUE + 30_000).await;
+    tick(&mut gentle, DUE + 90_000).await;
+    let active_id = gentle.active_run().unwrap().id.clone();
+    let denied = gentle.start_rest(&active_id, DUE + 91_000).await.unwrap();
+    assert!(denied.contains(&Denied("rest_overlay")));
+}
+
+#[tokio::test]
+async fn in_place_builtin_rule_update_preserves_id_and_history() {
+    use pet_agent::{save_reminder_rule, ReminderEdit, TimeWindow, WorkSchedule};
+    let f = Fixture::new(DrinkWater);
+    let mut d = f.director(Gentle);
+    let run_id = trigger(&mut d).await;
+    d.confirm_reminder(&run_id, DUE + 1_000).await.unwrap();
+    let ws = WorkSchedule {
+        days: vec![1, 2, 3, 4, 5],
+        windows: vec![TimeWindow {
+            start_minute: 9 * 60,
+            end_minute: 18 * 60,
+        }],
+    };
+    save_reminder_rule(
+        &f.db,
+        ReminderEdit::Update {
+            id: "rule".into(),
+            minutes: 45,
+            title: Some("喝温水".into()),
+            work_schedule: Some(ws.clone()),
+            clear_work_schedule: false,
+        },
+        DUE + 2_000,
+    )
+    .unwrap();
+    let updated = f.db.rule("rule").unwrap();
+    assert_eq!(updated.id, "rule");
+    assert_eq!(updated.title, "喝温水");
+    assert_eq!(updated.schedule_json["minutes"], 45);
+    assert_eq!(updated.schedule_json["work_schedule"], json!(ws));
+    let summaries = d
+        .reminder_summaries(DUE + 2_000, DirectorContext::default())
+        .unwrap();
+    let row = summaries.iter().find(|s| s.rule_id == "rule").unwrap();
+    assert_eq!(row.confirmed_today, 1);
+    assert_eq!(row.interval_minutes, Some(45));
+    // Clearing work_schedule removes it cleanly while keeping history.
+    save_reminder_rule(
+        &f.db,
+        ReminderEdit::Update {
+            id: "rule".into(),
+            minutes: 30,
+            title: None,
+            work_schedule: None,
+            clear_work_schedule: true,
+        },
+        DUE + 3_000,
+    )
+    .unwrap();
+    assert!(f
+        .db
+        .rule("rule")
+        .unwrap()
+        .schedule_json
+        .get("work_schedule")
+        .is_none());
 }

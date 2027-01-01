@@ -604,8 +604,12 @@ html:has(.dashboard) {
 .dashboard .meter + .meter i {
   background: #e65c32;
 }
-.dashboard .care h2 {
-  margin-bottom: 10px;
+.dashboard .care-header {
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.dashboard .care-header h2 {
+  margin: 0;
 }
 .dashboard .care-line {
   display: grid;
@@ -617,7 +621,7 @@ html:has(.dashboard) {
   border-top: 1px solid var(--line);
 }
 .dashboard .care-line > div button {
-  min-width: 116px;
+  min-width: 106px;
   justify-content: end;
   font-weight: 500;
   padding: 0 6px;
@@ -625,13 +629,133 @@ html:has(.dashboard) {
   color: var(--quiet);
 }
 .dashboard .care-line .actions {
-  gap: 12px;
+  gap: 10px;
 }
 .dashboard .care-line form {
   margin-block: 10px;
 }
+.dashboard .care-meta {
+  display: grid;
+  gap: 5px;
+  margin-top: 4px;
+  min-height: 25px;
+}
+.dashboard .care-schedule {
+  color: var(--quiet);
+}
+.dashboard .care-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ground);
+  overflow: hidden;
+}
+.dashboard .care-progress i {
+  display: block;
+  height: 100%;
+  background: var(--coral);
+  transform-origin: left;
+  transition-property: transform;
+  transition-duration: 240ms;
+  transition-timing-function: var(--ease);
+}
+.dashboard .care-custom {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
 .dashboard .care input[role="switch"]:checked {
   background: var(--coral);
+}
+.dashboard .pause-control,
+.dashboard .snooze-wrap {
+  position: relative;
+}
+.dashboard .pause-menu,
+.dashboard .snooze-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 6;
+  min-width: 148px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 2px 6px #1c222d14, 0 12px 28px #1c222d26;
+  display: grid;
+  gap: 4px;
+}
+.dashboard .pause-menu button,
+.dashboard .snooze-menu button {
+  justify-content: flex-start;
+  min-height: 36px;
+  padding: 6px 10px;
+  background: transparent;
+  font-weight: 500;
+}
+.dashboard .pause-menu button:enabled:hover,
+.dashboard .snooze-menu button:enabled:hover {
+  background: var(--subtle);
+}
+.dashboard .batch-banner {
+  display: grid;
+  gap: 10px;
+}
+.dashboard .batch-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.dashboard .batch-list li {
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.dashboard .rule-form {
+  display: grid;
+  gap: 12px;
+}
+.dashboard .rule-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 4px;
+}
+.dashboard .schedule-editor {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--subtle);
+}
+.dashboard .weekday-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dashboard .weekday-picks button {
+  min-width: 36px;
+  min-height: 34px;
+  padding: 4px 8px;
+  background: var(--surface);
+}
+.dashboard .window-list {
+  display: grid;
+  gap: 8px;
+}
+.dashboard .window-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dashboard .window-row input[type="time"] {
+  min-height: 36px;
+  padding: 4px 8px;
+  background: var(--surface);
 }
 .dashboard .developer .segments {
   margin-top: 12px;
@@ -957,5 +1081,10 @@ html:has(.dashboard) {
   }
   .dashboard .desktop-settings button {
     padding-inline: 10px;
+  }
+  .dashboard .pause-menu,
+  .dashboard .snooze-menu {
+    left: 0;
+    right: auto;
   }
 }

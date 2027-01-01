@@ -145,10 +145,18 @@ pub trait PlatformAdapter: Send + Sync {
 
 | 提醒类型 | 默认调度举例 | 验收机制与反摸鱼逻辑 | 最终核验分类 |
 | :--- | :--- | :--- | :--- |
-| **喝水 (`drink_water`)** | 每 60 分钟（仅在非 `Away`/`Locked`/`Suspended` 累计活跃时长时触发） | 气泡/通知提供“喝啦！”、“稍后 10 分钟”、“今天跳过”；点击或文字回复记入饮水账本 | 确认 -> `user_confirmed`；忽略超时 -> `unverifiable`；跳过 -> `skipped` |
+| **喝水 (`drink_water`)** | 每 60 分钟（仅在非 `Away`/`Locked`/`Suspended` 累计活跃时长时触发） | 气泡/通知提供“喝过了”、“稍后提醒 ▾（5/10/30/60 分钟）”、“跳过”；延期暂停升级且不计完成或跳过，点击或文字回复记入饮水账本 | 确认 -> `user_confirmed`；延期 -> 取消本次未完成运行并按目标时间重排（`verification_class = NULL`）；忽略超时 -> `unverifiable`；跳过 -> `skipped` |
 | **站起来走一走 (`stand_up`)** | 累计坐姿活跃满 45–60 分钟（`Away`/`Locked` 超阈值清零重计） | 启动休息观察窗口（如 3 分钟）：期间若检测到**活跃键鼠输入（反证）**，抓包吐槽并按模式重置计时或升一档特效；若连续静默/锁屏达标，在用户回来时弹轻气泡询问确认 | 键鼠持续静默达标 -> `system_inferred`（用户再点“确实起来了”升级为 `user_confirmed`）；传感器 `Unknown` -> `unverifiable`；跳过 -> `skipped` |
 | **看远处护眼 (`look_away`)** | 每 20 分钟活跃（20-20-20 法则，20 秒） | 弹出半透明护眼倒计时遮罩（显示明确紧急跳过按钮与热键提示）；若处于全屏游戏/演示模式则自动降级为温和气泡 | 走完倒计时 -> `countdown_completed`；点跳过/紧急退出 -> `skipped` |
 | **通用自然语言任务 (`custom_schedule` / `custom_condition`)** | 用户提示词动态生成 | 由 `AgentRuntime` 解析为结构化 `Rule` JSON，入库后回查核验；到点执行绑定动作并走 `VerificationGate` | 依据工具 `VerificationSpec` 判定 |
+
+### 3.3 智能调度：延期、工作时段、一键暂停、合并与原地编辑 (`v0.4.0`)
+
+- **延期提醒（Snooze）**：未进入 `system_inferred` 的活动提醒均支持延期 `5` / `10` / `30` / `60` 分钟。延期会立即回滚当前激活的干预快照、暂停本次升级阶梯，并以 `status = 'cancelled', verification_class = NULL` 结束原运行（不计入已完成或已跳过），将规则的 `snooze_until_ms` 与 `next_due_ms` 设为目标时间（一次性规则亦保持启用直至延期到期）。
+- **工作时段（`work_schedule`）**：每条规则可在 `schedule_json.work_schedule` 配置 ISO 星期（`1=周一`..`7=周日`）与最多 6 段不重叠的本地分钟区间（如工作日 `09:00–12:00`、`14:00–18:30`）。非工作时段内不累计活跃时长、不触发新提醒，且下一次提醒时间会自动跳过午休与周末。
+- **一键暂停**：支持暂停 `30 分钟`、`2 小时`、`今天剩余时间`（精确至本地次日 `00:00`），状态持久化于 `config/reminder-pause.json`。暂停期间立即回滚当前干预并停止累计/触发（未确认项保持 `verification_class = NULL`），到期自动恢复，亦可在面板或托盘菜单随时手动恢复。
+- **提醒合并**：同时到期或 2 分钟窗口内即将到期的同类可合并健康提醒会收敛为同一张“休息一下吧！”卡片；`[开始休息]` 仅在经 `PermissionGateway` 允许时启动护眼遮罩并重开久坐观察窗口，绝不将饮水或久坐直接标为已完成。每项任务保持独立的 `Task`、`TaskRun` 与 `VerificationClass` 记录。
+- **内置规则原地编辑**：支持 `ReminderEdit::Update` 直接更新既有内置规则的间隔、标题与工作时段，保留原规则 `id` 与历史核验统计。
 
 ---
 

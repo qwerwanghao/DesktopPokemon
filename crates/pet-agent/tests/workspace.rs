@@ -323,6 +323,8 @@ async fn policy_and_custom_rules() -> Result<()> {
                 minutes: 15,
                 repeat: true,
                 condition,
+                work_schedule: None,
+                clear_work_schedule: false,
             },
             100,
         )?;

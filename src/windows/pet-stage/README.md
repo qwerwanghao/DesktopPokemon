@@ -2,4 +2,4 @@
 
 窗口使用 Three.js 模型命中检测。默认只有角色、气泡按钮和右键菜单接收点击。拖动结束后按目标屏可用区域保存位置。设置页中的锁定只限制拖动，完全点击穿透则停止鼠标采样。通过托盘关闭穿透，或使用「找回桌宠」回到主屏右下角。
 
-`preferences.ts` 同步原生偏好并合并 Ctrl + 滚轮事件。`feedback.ts` 只显示短时中文提示，诊断数据只携带固定故障类别。窗口隐藏、渲染暂停或 WebGL 上下文丢失时不进行命中检测。详见 [04 的窗口规范](../../../docs/04-3d-pet-vfx-and-ui.md) 与 [Windows 验收步骤](../../../bench/v0.3.0-desktop-checklist.md)。
+`preferences.ts` 同步原生偏好并合并 Ctrl + 滚轮事件。`feedback.ts` 只显示短时中文提示，诊断数据只携带固定故障类别。活动提醒气泡内嵌延期菜单（5/10/30/60 分钟）与合并休息清单，均保留在 `bubbleRef` 命中区域内以确保点击穿透正常。窗口隐藏、渲染暂停或 WebGL 上下文丢失时不进行命中检测。详见 [04 的窗口规范](../../../docs/04-3d-pet-vfx-and-ui.md)、[v0.3.0 桌面验收](../../../bench/v0.3.0-desktop-checklist.md) 与 [v0.4.0 智能提醒验收](../../../bench/v0.4.0-smart-reminders-checklist.md)。

@@ -3,36 +3,62 @@ import { kinds, DirectorPanel } from "../../DirectorPanel";
 import { type PetId, type PetPackManifest } from "../../engine3d/types";
 import * as ipc from "../../ipc";
 import { Icon } from "../shared/icons";
+import { doneCount, formatNextDue, formatWorkSchedule } from "../shared/reminders";
 import { EditRule, minutes } from "./Reminders";
 import { PetPickerDialog } from "./PetPickerDialog";
 import { useDashboard, useRead, useAction } from "./session";
-import { Reminder } from "./shared";
+import { PauseControl, Reminder, Tag } from "./shared";
 
 const PetShowcase3D = lazy(() => import("./PetShowcase3D"));
 const care = [
-  ["drink_water", "喝水提醒", "drop"],
-  ["stand_up", "起身走走", "walk"],
-  ["look_away", "远眺护眼", "eye"],
+  ["drink_water", "喝水", "drop"],
+  ["stand_up", "久坐", "walk"],
+  ["look_away", "护眼", "eye"],
 ] as const;
 function Care() {
-  const { tick } = useDashboard();
+  const { tick, director } = useDashboard();
   const { data, error, reload } = useRead(ipc.listRules, tick);
   const { run, disabled } = useAction();
   const [edit, setEdit] = useState<ipc.ReminderKind>();
+  const summaries = director?.reminders;
+  const totalDone = summaries?.reduce((sum, s) => sum + doneCount(s), 0) ?? null;
+  const pausedUntil = director?.paused_until_ms ?? null;
+  const customSummaries = summaries?.filter(
+    (s) => s.enabled && (s.rule_type === "custom_schedule" || s.rule_type === "custom_condition"),
+  );
   return (
     <section className="care">
-      <h2>今日照顾</h2>
+      <div className="spread care-header">
+        <div className="actions">
+          <h2>今日照顾</h2>
+          <Tag>{totalDone === null ? "今日 — 次" : `今日完成 ${totalDone} 次`}</Tag>
+        </div>
+        <PauseControl />
+      </div>
       {error && <p role="alert">{error}</p>}
       {care.map(([type, label, icon]) => {
         const matching = data?.filter((r) => r.rule_type === type);
         const rule = matching?.find((r) => r.enabled) ?? matching?.[0];
-        const interval = rule ? minutes(rule) : kinds[type][1];
+        const summary =
+          (rule && summaries?.find((s) => s.rule_id === rule.id)) ??
+          summaries?.find((s) => s.rule_type === type && s.enabled) ??
+          summaries?.find((s) => s.rule_type === type);
+        const interval = rule ? minutes(rule) : summary?.interval_minutes ?? kinds[type][1];
+        const done = summary ? doneCount(summary) : null;
+        const progress =
+          summary?.interval_ms && summary.interval_ms > 0
+            ? Math.min(1, Math.max(0, summary.credited_ms / summary.interval_ms))
+            : 0;
         return (
           <div className="care-line" key={type}>
             <div className="spread">
               <div className="actions">
                 <Icon name={icon} />
                 <strong>{label}</strong>
+                {done !== null && <Tag tone={done > 0 ? "good" : ""}>{done} 次</Tag>}
+                {summary && summary.inferred_today > 0 && (
+                  <small>待确认 {summary.inferred_today}</small>
+                )}
               </div>
               <div className="actions">
                 <button
@@ -62,6 +88,17 @@ function Care() {
                 />
               </div>
             </div>
+            <div className="care-meta">
+              <div className="spread">
+                <small>{formatNextDue(summary, pausedUntil)}</small>
+                {summary?.work_schedule && (
+                  <small className="care-schedule">{formatWorkSchedule(summary.work_schedule)}</small>
+                )}
+              </div>
+              <div className="care-progress" aria-hidden="true">
+                <i style={{ transform: `scaleX(${progress})` }} />
+              </div>
+            </div>
             {matching && matching.length > 1 && (
               <small>这里只控制一条提醒，全部 {matching.length} 条可在「提醒」中管理。</small>
             )}
@@ -80,6 +117,18 @@ function Care() {
           </div>
         );
       })}
+      {customSummaries && customSummaries.length > 0 && (
+        <div className="care-custom">
+          {customSummaries.slice(0, 3).map((s) => (
+            <div className="spread" key={s.rule_id}>
+              <small>{s.title}</small>
+              <small>
+                {formatNextDue(s, pausedUntil)} · {doneCount(s)} 次
+              </small>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

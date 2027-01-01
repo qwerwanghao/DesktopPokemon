@@ -1,6 +1,13 @@
 import { Collapse } from "../shared/Collapse";
 import { Icon } from "../shared/icons";
 import { verification } from "../shared/labels";
+import {
+  batchItemCopy,
+  formatClock,
+  hasRestAction,
+  PAUSE_OPTIONS,
+  SNOOZE_OPTIONS,
+} from "../shared/reminders";
 import { useRef, useState, type ReactNode, type InputHTMLAttributes } from "react";
 import * as ipc from "../../ipc";
 import { required, useAction, useDashboard } from "./session";
@@ -256,11 +263,169 @@ export function Hotkeys() {
     </div>
   );
 }
-export function Reminder() {
-  const { director } = useDashboard();
+export function PauseControl() {
+  const { director, announce } = useDashboard();
   const { run, disabled } = useAction();
+  const [open, setOpen] = useState(false);
+  const pausedUntil = director?.paused_until_ms ?? null;
+  const paused = !!pausedUntil && pausedUntil > Date.now();
+  if (paused) {
+    return (
+      <div className="pause-control actions">
+        <Tag tone="warn">已暂停至 {formatClock(pausedUntil)}</Tag>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() =>
+            void run(async () => {
+              await ipc.resumeReminders();
+              announce({ text: "已恢复提醒。" });
+            })
+          }
+        >
+          恢复提醒
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="pause-control">
+      <button
+        type="button"
+        disabled={disabled || !director}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        暂停提醒 ▾
+      </button>
+      {open && (
+        <div className="pause-menu" role="menu" aria-label="暂停提醒时长">
+          {PAUSE_OPTIONS.map(([preset, label]) => (
+            <button
+              key={preset}
+              type="button"
+              role="menuitem"
+              disabled={disabled}
+              onClick={() => {
+                setOpen(false);
+                void run(async () => {
+                  await ipc.pauseReminders(preset);
+                  announce({ text: "提醒已暂停：" + label + "。" });
+                });
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function Reminder() {
+  const { director, announce } = useDashboard();
+  const { run, disabled } = useAction();
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
   const active = director?.active;
   if (!active) return null;
+  const items = active.items ?? [];
+  const isBatch = items.length >= 2;
+  const canSnooze = active.verification_class !== "system_inferred";
+  if (isBatch) {
+    return (
+      <div className="banner batch-banner" role="status">
+        <div className="spread">
+          <strong>☀️ 休息一下吧！</strong>
+          <Tag>{items.filter((i) => !i.settled).length} 项待处理</Tag>
+        </div>
+        <ul className="batch-list">
+          {items.map((item) => (
+            <li key={item.run_id} className="spread">
+              <span>{batchItemCopy(item)}</span>
+              {item.settled ? (
+                <Tag tone={item.verification_class === "skipped" ? "" : "good"}>
+                  {item.verification_class ? verification[item.verification_class] : "已处理"}
+                </Tag>
+              ) : (
+                <div className="actions">
+                  {item.verification_class === "system_inferred" && (
+                    <small>系统推测，待确认</small>
+                  )}
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void run(() => ipc.confirmReminder(item.run_id))}
+                  >
+                    {item.verification_class === "system_inferred" ? "确认已休息" : "完成"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => void run(() => ipc.skipReminder(item.run_id))}
+                  >
+                    跳过
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+        <div className="actions">
+          {!active.rest_started && hasRestAction(items) && (
+            <button
+              type="button"
+              disabled={disabled}
+              className="primary"
+              onClick={() => void run(() => ipc.startRest(active.run_id))}
+            >
+              开始休息
+            </button>
+          )}
+          {canSnooze && (
+            <div className="snooze-wrap">
+              <button
+                type="button"
+                disabled={disabled}
+                aria-expanded={snoozeOpen}
+                onClick={() => setSnoozeOpen((v) => !v)}
+              >
+                稍后提醒 ▾
+              </button>
+              {snoozeOpen && (
+                <div className="snooze-menu" role="menu" aria-label="延期时长">
+                  {SNOOZE_OPTIONS.map(([mins, label]) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      role="menuitem"
+                      disabled={disabled}
+                      onClick={() => {
+                        setSnoozeOpen(false);
+                        void run(async () => {
+                          await ipc.snoozeReminder(active.run_id, mins, true);
+                          announce({ text: "已延期提醒：" + label + "。" });
+                        });
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void run(() => ipc.skipBatch(active.run_id))}
+          >
+            跳过全部
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="actions banner">
       <strong>{active.title}</strong>
@@ -268,13 +433,47 @@ export function Reminder() {
         ? "系统推测已休息，待你确认"
         : active.verification_class && verification[active.verification_class]}
       <button
+        type="button"
         disabled={disabled}
         className="primary"
-        onClick={() => run(() => ipc.confirmReminder(active.run_id))}
+        onClick={() => void run(() => ipc.confirmReminder(active.run_id))}
       >
         确认已完成
       </button>
-      <button disabled={disabled} onClick={() => run(() => ipc.skipReminder(active.run_id))}>
+      {canSnooze && (
+        <div className="snooze-wrap">
+          <button
+            type="button"
+            disabled={disabled}
+            aria-expanded={snoozeOpen}
+            onClick={() => setSnoozeOpen((v) => !v)}
+          >
+            稍后提醒 ▾
+          </button>
+          {snoozeOpen && (
+            <div className="snooze-menu" role="menu" aria-label="延期时长">
+              {SNOOZE_OPTIONS.map(([mins, label]) => (
+                <button
+                  key={mins}
+                  type="button"
+                  role="menuitem"
+                  disabled={disabled}
+                  onClick={() => {
+                    setSnoozeOpen(false);
+                    void run(async () => {
+                      await ipc.snoozeReminder(active.run_id, mins, false);
+                      announce({ text: "已延期提醒：" + label + "。" });
+                    });
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      <button type="button" disabled={disabled} onClick={() => void run(() => ipc.skipReminder(active.run_id))}>
         跳过
       </button>
     </div>
