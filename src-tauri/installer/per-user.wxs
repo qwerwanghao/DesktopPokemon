@@ -110,40 +110,7 @@
             </Directory>
             <Directory Id="LocalAppDataFolder" Name="LocalAppData">
                 <Directory Id="LocalProgramsFolder" Name="Programs">
-                    <Directory Id="INSTALLDIR" Name="{{product_name}}">
-                        <Directory Id="AssetsBuiltinDir" Name="assets-builtin">
-                            <Directory Id="AssetsBuiltinSkillsDir" Name="skills">
-                                <Directory Id="SkillDailyFocusDir" Name="daily-focus-recap">
-                                    <Component Id="SkillDailyFocus" Guid="bb3f67d8-9976-5cac-a5f2-000000000201" Win64="$(var.Win64)">
-                                        <File Id="SkillDailyFocusFile" Source="..\..\..\..\assets-builtin\skills\daily-focus-recap\SKILL.md" />
-                                        <RemoveFolder Id="RemoveSkillDailyFocusDir" On="uninstall" />
-                                        <RegistryValue Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}\Skills" Name="daily-focus-recap" Type="integer" Value="1" KeyPath="yes" />
-                                    </Component>
-                                </Directory>
-                                <Directory Id="SkillEyeCareDir" Name="eye-care-20-20-20">
-                                    <Component Id="SkillEyeCare" Guid="bb3f67d8-9976-5cac-a5f2-000000000202" Win64="$(var.Win64)">
-                                        <File Id="SkillEyeCareFile" Source="..\..\..\..\assets-builtin\skills\eye-care-20-20-20\SKILL.md" />
-                                        <RemoveFolder Id="RemoveSkillEyeCareDir" On="uninstall" />
-                                        <RegistryValue Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}\Skills" Name="eye-care-20-20-20" Type="integer" Value="1" KeyPath="yes" />
-                                    </Component>
-                                </Directory>
-                                <Directory Id="SkillHydrationDir" Name="health-hydration-coach">
-                                    <Component Id="SkillHydration" Guid="bb3f67d8-9976-5cac-a5f2-000000000203" Win64="$(var.Win64)">
-                                        <File Id="SkillHydrationFile" Source="..\..\..\..\assets-builtin\skills\health-hydration-coach\SKILL.md" />
-                                        <RemoveFolder Id="RemoveSkillHydrationDir" On="uninstall" />
-                                        <RegistryValue Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}\Skills" Name="health-hydration-coach" Type="integer" Value="1" KeyPath="yes" />
-                                    </Component>
-                                </Directory>
-                                <Directory Id="SkillPostureDir" Name="posture-break-enforcer">
-                                    <Component Id="SkillPosture" Guid="bb3f67d8-9976-5cac-a5f2-000000000204" Win64="$(var.Win64)">
-                                        <File Id="SkillPostureFile" Source="..\..\..\..\assets-builtin\skills\posture-break-enforcer\SKILL.md" />
-                                        <RemoveFolder Id="RemoveSkillPostureDir" On="uninstall" />
-                                        <RegistryValue Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}\Skills" Name="posture-break-enforcer" Type="integer" Value="1" KeyPath="yes" />
-                                    </Component>
-                                </Directory>
-                            </Directory>
-                        </Directory>
-                    </Directory>
+                    <Directory Id="INSTALLDIR" Name="{{product_name}}" />
                 </Directory>
             </Directory>
         </Directory>
@@ -153,8 +120,6 @@
                 <RegistryKey Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}">
                     <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
                 </RegistryKey>
-                <RemoveFolder Id="RemoveAssetsBuiltinSkillsDir" Directory="AssetsBuiltinSkillsDir" On="uninstall" />
-                <RemoveFolder Id="RemoveAssetsBuiltinDir" Directory="AssetsBuiltinDir" On="uninstall" />
                 <RemoveFolder Id="RemoveLocalProgramsFolder" Directory="LocalProgramsFolder" On="uninstall" />
             </Component>
             <Component Id="Path" Guid="{{path_component_guid}}" Win64="$(var.Win64)">
@@ -186,10 +151,6 @@
                  Display="expand"
                  Absent="disallow">
             <ComponentRef Id="RegistryEntries"/>
-            <ComponentRef Id="SkillDailyFocus"/>
-            <ComponentRef Id="SkillEyeCare"/>
-            <ComponentRef Id="SkillHydration"/>
-            <ComponentRef Id="SkillPosture"/>
             <Feature Id="ShortcutsFeature" Title="Shortcuts" Level="1">
                 <ComponentRef Id="Path"/>
                 <ComponentRef Id="CMP_UninstallShortcut"/>
