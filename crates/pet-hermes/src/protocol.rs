@@ -1,0 +1,1123 @@
+//! Exact Hermes `hermes-gateway-v1` JSON-RPC 2.0 wire types.
+//!
+//! Derived directly from the authoritative Hermes gateway contracts:
+//! `tui_gateway/contracts/{canonical_hello,canonical_sessions,sessions,prompt_voice,
+//! server_requests,profiles_vault_complete_foreign_subagents,events,config_free_tier_control,
+//! tools_mcp_plugins,liveness}.py` and `apps/shared/src/json-rpc-{channel,gateway}.ts`.
+
+use crate::error::RpcError;
+use crate::secret::RedactedSecret;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Canonical WebSocket subprotocol name echoed by Hermes gateway on `/api/ws`.
+pub const GATEWAY_WS_PROTOCOL: &str = "hermes-gateway-v1";
+/// Prefix for the single-use ticket subprotocol entry sent during WebSocket upgrade.
+pub const GATEWAY_WS_TICKET_PREFIX: &str = "hermes-gateway-ticket.";
+
+// ── JSON-RPC 2.0 transport envelopes ────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct JsonRpcRequestFrame<'a> {
+    pub jsonrpc: &'static str,
+    pub id: &'a str,
+    pub method: &'a str,
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct JsonRpcResponseFrame<'a> {
+    pub jsonrpc: &'static str,
+    pub id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct InboundJsonRpcFrame {
+    #[serde(default)]
+    pub id: Option<Value>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub params: Option<Value>,
+    #[serde(default)]
+    pub result: Option<Value>,
+    #[serde(default)]
+    pub error: Option<RpcError>,
+}
+
+/// Raw `event` notification envelope (`frame.method == "event"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RawGatewayEvent {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub seq: Option<u64>,
+    #[serde(default)]
+    pub replay_epoch: Option<String>,
+    #[serde(default)]
+    pub authority_epoch: Option<u64>,
+    #[serde(default)]
+    pub execution_generation: Option<u64>,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+// ── Handshake & capabilities (`gateway.ready`, `client.hello`, `client.capabilities`) ──
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GatewayReadyPayload {
+    #[serde(default)]
+    pub skin: Option<Value>,
+    #[serde(default)]
+    pub change_events: Option<bool>,
+    #[serde(default)]
+    pub replay_epoch: Option<String>,
+    #[serde(default)]
+    pub heartbeat: Option<bool>,
+    #[serde(default)]
+    pub session_authority: Option<bool>,
+    #[serde(default)]
+    pub reply_surface: Option<bool>,
+    #[serde(default)]
+    pub observe_computer: Option<bool>,
+    #[serde(default)]
+    pub skin_etag: Option<String>,
+    #[serde(default)]
+    pub skin_profile: Option<String>,
+    #[serde(default)]
+    pub resumed_handshake: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalClientIdentity {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientCapabilitiesParams {
+    pub server_requests: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_local: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<CanonicalClientIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClientCapabilitiesResult {
+    #[serde(default)]
+    pub server_requests: Vec<String>,
+    #[serde(default)]
+    pub declines_not_shown: bool,
+    #[serde(default)]
+    pub canonical_clarify_batch: bool,
+    #[serde(default)]
+    pub client_activity: bool,
+    #[serde(default)]
+    pub client_activity_connection: bool,
+    #[serde(default)]
+    pub project_sessions_paging: bool,
+    #[serde(default)]
+    pub device_bridge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientHelloParams {
+    pub capabilities: ClientCapabilitiesParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_epoch: Option<String>,
+    #[serde(default)]
+    pub watermarks: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_epochs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_profiles: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenRequestEntry {
+    pub id: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionReplaySnapshot {
+    pub session_id: String,
+    #[serde(default)]
+    pub events: Vec<RawGatewayEvent>,
+    #[serde(default)]
+    pub latest_seq: u64,
+    #[serde(default)]
+    pub last_sequence: Option<u64>,
+    #[serde(default)]
+    pub epoch: Option<String>,
+    #[serde(default)]
+    pub replay_epoch: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub snapshot_required: Option<bool>,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionResumedResult {
+    #[serde(default)]
+    pub capabilities_result: Option<ClientCapabilitiesResult>,
+    #[serde(default)]
+    pub skin_etag: String,
+    #[serde(default)]
+    pub per_session_replay: Vec<SessionReplaySnapshot>,
+    #[serde(default)]
+    pub open_requests: Vec<OpenRequestEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionEventsSinceResult {
+    #[serde(default)]
+    pub events: Vec<RawGatewayEvent>,
+    #[serde(default)]
+    pub latest_seq: u64,
+    #[serde(default)]
+    pub last_sequence: Option<u64>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub snapshot_required: Option<bool>,
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub epoch: Option<String>,
+    #[serde(default)]
+    pub replay_epoch: Option<String>,
+    #[serde(default)]
+    pub open_requests: Vec<OpenRequestEntry>,
+}
+
+// ── Profiles (`profiles.list`, `profiles.create`, `profiles.configure`, `profiles.describe`) ──
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileSessionPreview {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default)]
+    pub started_at: f64,
+    #[serde(default)]
+    pub last_active: f64,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub live_message_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileRow {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub display_name_from_machine: bool,
+    #[serde(default)]
+    pub skill_count: usize,
+    #[serde(default)]
+    pub previous_names: Vec<String>,
+    #[serde(default)]
+    pub last_session: Option<ProfileSessionPreview>,
+    #[serde(default)]
+    pub has_avatar: bool,
+    #[serde(default)]
+    pub ui_meta: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProfilesListResult {
+    #[serde(default)]
+    pub profiles: Vec<ProfileRow>,
+    #[serde(default)]
+    pub bot_mode_protocol: bool,
+    #[serde(default)]
+    pub install_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CreateProfileParams {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_auth: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_credentials: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_skills: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CreateProfileResult {
+    #[serde(default)]
+    pub ok: bool,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub soul_written: bool,
+    #[serde(default)]
+    pub model_set: bool,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ConfigureProfileParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_expensive_model: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_skills: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_toolsets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_mcp_servers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<BTreeMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ConfigureProfileResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub applied: Value,
+    #[serde(default)]
+    pub confirm_required: Option<bool>,
+    #[serde(default)]
+    pub confirm_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProfileModelPin {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub default: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileCapabilityEntry {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfileMcpEntry {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub transport: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProfileDescription {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub soul: String,
+    #[serde(default)]
+    pub model: ProfileModelPin,
+    #[serde(default)]
+    pub skills: Vec<ProfileCapabilityEntry>,
+    #[serde(default)]
+    pub toolsets: Vec<Value>,
+    #[serde(default)]
+    pub toolsets_pinned: bool,
+    #[serde(default)]
+    pub mcp_servers: Vec<ProfileMcpEntry>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// ── Sessions (`session.*`) ──────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionListScope {
+    Stored,
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ListSessionsParams {
+    pub profile: Option<String>,
+    pub title: Option<String>,
+    pub limit: Option<u32>,
+    pub include_hidden: bool,
+    /// Used when talking to a canonical `session_authority` socket (defaults to `Stored`).
+    pub scope: Option<SessionListScope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub resolved_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default)]
+    pub started_at: Option<f64>,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub live_message_count: Option<usize>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub running: Option<bool>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl SessionSummary {
+    /// Canonical identifier usable with `session.resume` / `session.delete`.
+    pub fn effective_id(&self) -> &str {
+        self.session_id.as_deref().unwrap_or(&self.id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CreateSessionParams {
+    pub profile: Option<String>,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub reasoning_effort: Option<String>,
+    /// When true, sets `hidden: true` (and `close_on_disconnect: true` on legacy gateways)
+    /// and tracks the session for automatic `session.delete` on switch/close/disconnect.
+    pub ephemeral: bool,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptMessage {
+    pub role: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub content: Option<Value>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub timestamp: Option<f64>,
+    #[serde(default)]
+    pub row_id: Option<i64>,
+    #[serde(default)]
+    pub display_kind: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub context: Option<String>,
+    #[serde(default)]
+    pub args: Option<Value>,
+    #[serde(default)]
+    pub reasoning: Option<String>,
+    #[serde(default)]
+    pub row_kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub session_id: String,
+    #[serde(default)]
+    pub stored_session_id: Option<String>,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub messages: Vec<TranscriptMessage>,
+    #[serde(default)]
+    pub info: Value,
+    #[serde(default)]
+    pub running: Option<bool>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub execution_generation: Option<u64>,
+    #[serde(default)]
+    pub authority_epoch: Option<u64>,
+    #[serde(default)]
+    pub replay_epoch: Option<String>,
+    #[serde(default)]
+    pub last_sequence: Option<u64>,
+    #[serde(default)]
+    pub subscription_id: Option<String>,
+    #[serde(default)]
+    pub open_requests: Vec<OpenRequestEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionHistory {
+    pub count: usize,
+    pub messages: Vec<TranscriptMessage>,
+    #[serde(default)]
+    pub fork_after_row_id: Option<i64>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameSessionResult {
+    pub title: String,
+    #[serde(default)]
+    pub session_key: Option<String>,
+    #[serde(default)]
+    pub pending: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteSessionResult {
+    pub deleted: String,
+}
+
+// ── Prompts & Turn Events (`prompt.submit`, `session.interrupt`, usage) ─────
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SubmitPromptParams {
+    pub session_id: String,
+    pub text: String,
+    pub profile: Option<String>,
+    /// If set, truncates/rewinds before this durable row ID before submitting
+    /// (`truncate_before_row_id` + `confirm_truncate: true` on legacy; canonical rewind + submit).
+    pub regenerate_from_row_id: Option<i64>,
+    pub surface: Option<String>,
+    pub display_kind: Option<String>,
+    pub voice_turn: Option<bool>,
+    pub queued: Option<bool>,
+    pub submission_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SubmitPromptResult {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub voice_stopped: Option<bool>,
+    #[serde(default)]
+    pub user_row_id: Option<i64>,
+    #[serde(default)]
+    pub admission_id: Option<String>,
+    #[serde(default)]
+    pub sequence: Option<u64>,
+    #[serde(default)]
+    pub execution_generation: Option<u64>,
+    #[serde(default)]
+    pub authority_epoch: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct InterruptSessionResult {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub interrupted: Option<bool>,
+    #[serde(default)]
+    pub execution_state: Option<String>,
+    #[serde(default)]
+    pub execution_generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStatus {
+    #[default]
+    Complete,
+    Error,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PersistedTurn {
+    #[serde(default)]
+    pub row_ids: Vec<i64>,
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default)]
+    pub user_row_id: Option<i64>,
+    #[serde(default)]
+    pub final_assistant_row_id: Option<i64>,
+    #[serde(default)]
+    pub submission_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UsageSnapshot {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub input: Option<u64>,
+    #[serde(default)]
+    pub output: Option<u64>,
+    #[serde(default)]
+    pub reasoning: Option<u64>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub calls: Option<u64>,
+    #[serde(default)]
+    pub context_used: Option<u64>,
+    #[serde(default)]
+    pub context_max: Option<u64>,
+    #[serde(default)]
+    pub context_percent: Option<u64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub total_tokens: Option<u64>,
+}
+
+// ── Server→Client Requests (`approval`, `clarify`, `sudo`, `secret`) ────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalChoice {
+    Once,
+    Session,
+    Always,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalJob {
+    pub index: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ApprovalRequestPayload {
+    pub request_id: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub choices: Vec<ApprovalChoice>,
+    #[serde(default)]
+    pub allow_permanent: Option<bool>,
+    #[serde(default)]
+    pub allow_session: Option<bool>,
+    #[serde(default)]
+    pub smart_denied: Option<bool>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub access: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub risk: Option<String>,
+    #[serde(default)]
+    pub jobs: Option<Vec<ApprovalJob>>,
+    #[serde(default)]
+    pub runs_on: Option<String>,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default)]
+    pub effect: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClarifyQuestion {
+    pub qid: String,
+    pub question: String,
+    #[serde(default)]
+    pub choices: Option<Vec<String>>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ClarifyRequestPayload {
+    #[serde(default)]
+    pub questions: Vec<ClarifyQuestion>,
+    #[serde(default)]
+    pub answers: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default)]
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SudoRequestPayload {
+    #[serde(default)]
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SecretRequestPayload {
+    pub env_var: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub metadata: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClarifyOutcome {
+    Submitted,
+    TimedOut,
+    Cancelled,
+}
+
+/// Client's answer to an open Hermes server→client request (`srq-*`).
+///
+/// SECURITY: `Sudo` and `Secret` variants hold [`RedactedSecret`] so passwords and
+/// secrets are never exposed via `Debug` logs.
+#[derive(Clone)]
+pub enum ServerRequestResponse {
+    Approval {
+        choice: ApprovalChoice,
+        all: Option<bool>,
+        reason: Option<String>,
+        include: Option<Vec<u32>>,
+    },
+    Clarify {
+        answers: Option<BTreeMap<String, Option<String>>>,
+        outcome: Option<ClarifyOutcome>,
+    },
+    Sudo {
+        value: RedactedSecret,
+    },
+    Secret {
+        value: RedactedSecret,
+    },
+    Raw(Value),
+    Error {
+        code: i32,
+        message: String,
+    },
+}
+
+impl fmt::Debug for ServerRequestResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Approval {
+                choice,
+                all,
+                reason,
+                include,
+            } => f
+                .debug_struct("Approval")
+                .field("choice", choice)
+                .field("all", all)
+                .field("reason", reason)
+                .field("include", include)
+                .finish(),
+            Self::Clarify { answers, outcome } => f
+                .debug_struct("Clarify")
+                .field("answers", answers)
+                .field("outcome", outcome)
+                .finish(),
+            Self::Sudo { value } => f.debug_struct("Sudo").field("value", value).finish(),
+            Self::Secret { value } => f.debug_struct("Secret").field("value", value).finish(),
+            Self::Raw(v) => f.debug_tuple("Raw").field(v).finish(),
+            Self::Error { code, message } => f
+                .debug_struct("Error")
+                .field("code", code)
+                .field("message", message)
+                .finish(),
+        }
+    }
+}
+
+impl ServerRequestResponse {
+    /// Convert into the JSON-RPC `result` or `error` payload for wire transmission.
+    pub(crate) fn into_wire(self) -> Result<Value, RpcError> {
+        match self {
+            Self::Approval {
+                choice,
+                all,
+                reason,
+                include,
+            } => {
+                let mut map = serde_json::Map::new();
+                map.insert(
+                    "choice".into(),
+                    serde_json::to_value(choice).unwrap_or(Value::String("deny".into())),
+                );
+                if let Some(a) = all {
+                    map.insert("all".into(), Value::Bool(a));
+                }
+                if let Some(r) = reason {
+                    map.insert("reason".into(), Value::String(r));
+                }
+                if let Some(inc) = include {
+                    map.insert("include".into(), serde_json::json!(inc));
+                }
+                Ok(Value::Object(map))
+            }
+            Self::Clarify { answers, outcome } => {
+                let mut map = serde_json::Map::new();
+                if let Some(ans) = answers {
+                    map.insert(
+                        "answers".into(),
+                        serde_json::to_value(ans).unwrap_or(Value::Null),
+                    );
+                }
+                if let Some(o) = outcome {
+                    map.insert(
+                        "outcome".into(),
+                        serde_json::to_value(o).unwrap_or(Value::Null),
+                    );
+                }
+                Ok(Value::Object(map))
+            }
+            Self::Sudo { value } | Self::Secret { value } => {
+                Ok(serde_json::json!({ "value": value.expose() }))
+            }
+            Self::Raw(v) => Ok(v),
+            Self::Error { code, message } => Err(RpcError {
+                code,
+                message,
+                data: None,
+            }),
+        }
+    }
+}
+
+// ── Voice & Config (`voice.toggle`, `voice.record`, `voice.tts`, `config.get`/`show`) ──
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceToggleAction {
+    Status,
+    On,
+    Off,
+    Tts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VoiceToggleResult {
+    pub enabled: bool,
+    #[serde(default)]
+    pub record_key: String,
+    #[serde(default)]
+    pub tts: bool,
+    #[serde(default)]
+    pub stop_hint: Option<String>,
+    #[serde(default)]
+    pub available: Option<bool>,
+    #[serde(default)]
+    pub audio_available: Option<bool>,
+    #[serde(default)]
+    pub stt_available: Option<bool>,
+    #[serde(default)]
+    pub details: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceRecordAction {
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceRecordStatus {
+    Recording,
+    Stopped,
+    Busy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceRecordResult {
+    pub status: VoiceRecordStatus,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceTtsResult {
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ConfigGetResult {
+    #[serde(default)]
+    pub value: Option<Value>,
+    #[serde(default)]
+    pub display: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub home: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub config: Option<Value>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub mtime: Option<f64>,
+    #[serde(default)]
+    pub mcp_rev: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSection {
+    pub title: String,
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ConfigShowResult {
+    #[serde(default)]
+    pub sections: Vec<ConfigSection>,
+}
+
+/// Classification of whether an ASR (STT) or TTS engine runs locally or remotely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceProviderLocality {
+    Local,
+    Remote,
+    Disabled,
+    Unknown,
+}
+
+/// Privacy disclosure summary for Hermes voice providers (ASR/STT & TTS).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoicePrivacyDisclosure {
+    pub stt_enabled: Option<bool>,
+    pub stt_provider: Option<String>,
+    pub stt_locality: VoiceProviderLocality,
+    pub tts_provider: Option<String>,
+    pub tts_locality: VoiceProviderLocality,
+    pub auto_tts: Option<bool>,
+    pub source: String,
+}
+
+/// Classify a Hermes STT/ASR provider identifier as local vs remote.
+pub fn classify_stt_provider(
+    provider: Option<&str>,
+    enabled: Option<bool>,
+) -> VoiceProviderLocality {
+    if enabled == Some(false) {
+        return VoiceProviderLocality::Disabled;
+    }
+    let Some(raw) = provider.map(str::trim).filter(|s| !s.is_empty()) else {
+        return VoiceProviderLocality::Unknown;
+    };
+    let lower = raw.to_ascii_lowercase();
+    match lower.as_str() {
+        "local"
+        | "local_command"
+        | "faster-whisper"
+        | "faster_whisper"
+        | "whisper-local"
+        | "local faster-whisper" => VoiceProviderLocality::Local,
+        "openai" | "groq" | "mistral" | "xai" | "elevenlabs" | "deepinfra" | "gemini"
+        | "google" | "azure" | "deepgram" => VoiceProviderLocality::Remote,
+        _ if lower.starts_with("local") => VoiceProviderLocality::Local,
+        _ => VoiceProviderLocality::Unknown,
+    }
+}
+
+/// Classify a Hermes TTS provider identifier as local vs remote.
+pub fn classify_tts_provider(provider: Option<&str>) -> VoiceProviderLocality {
+    let Some(raw) = provider.map(str::trim).filter(|s| !s.is_empty()) else {
+        return VoiceProviderLocality::Unknown;
+    };
+    let lower = raw.to_ascii_lowercase();
+    match lower.as_str() {
+        "piper" | "neutts" | "kittentts" | "local" | "local_command" | "system" | "sapi"
+        | "espeak" => VoiceProviderLocality::Local,
+        "edge" | "openai" | "elevenlabs" | "gemini" | "xai" | "mistral" | "deepinfra" | "nous"
+        | "azure" | "google" => VoiceProviderLocality::Remote,
+        _ if lower.starts_with("local") => VoiceProviderLocality::Local,
+        _ => VoiceProviderLocality::Unknown,
+    }
+}
+
+/// Extract voice privacy disclosure from `config.get { key: "full" }` JSON object.
+pub fn disclosure_from_full_config(config: &Value) -> VoicePrivacyDisclosure {
+    let stt = config.get("stt");
+    let stt_enabled = stt.and_then(|s| s.get("enabled")).and_then(Value::as_bool);
+    let stt_provider = stt
+        .and_then(|s| s.get("provider"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let tts = config.get("tts");
+    let tts_provider = tts
+        .and_then(|t| t.get("provider"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let auto_tts = config
+        .get("voice")
+        .and_then(|v| v.get("auto_tts"))
+        .and_then(Value::as_bool);
+
+    let stt_locality = classify_stt_provider(stt_provider.as_deref(), stt_enabled);
+    let tts_locality = classify_tts_provider(tts_provider.as_deref());
+
+    VoicePrivacyDisclosure {
+        stt_enabled,
+        stt_provider,
+        stt_locality,
+        tts_provider,
+        tts_locality,
+        auto_tts,
+        source: "config.get(full)".into(),
+    }
+}
+
+/// Fallback voice privacy disclosure extracted from `config.show` display sections.
+pub fn disclosure_from_config_show(show: &ConfigShowResult) -> VoicePrivacyDisclosure {
+    let mut stt_provider = None;
+    let mut tts_provider = None;
+    for section in &show.sections {
+        for row in &section.rows {
+            if row.len() >= 2 {
+                let key = row[0].to_ascii_lowercase();
+                let val = row[1].trim();
+                if val.is_empty() || val.starts_with('(') {
+                    continue;
+                }
+                if key.contains("stt") || key.contains("asr") || key.contains("transcription") {
+                    stt_provider = Some(val.to_string());
+                } else if key.contains("tts") || key.contains("speech") {
+                    tts_provider = Some(val.to_string());
+                }
+            }
+        }
+    }
+    let stt_locality = classify_stt_provider(stt_provider.as_deref(), None);
+    let tts_locality = classify_tts_provider(tts_provider.as_deref());
+    VoicePrivacyDisclosure {
+        stt_enabled: None,
+        stt_provider,
+        stt_locality,
+        tts_provider,
+        tts_locality,
+        auto_tts: None,
+        source: "config.show".into(),
+    }
+}
+
+// ── MCP server management RPCs (`mcp.servers.*`) ────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpServersAddResult {
+    #[serde(default)]
+    pub ok: bool,
+    pub name: String,
+    #[serde(default)]
+    pub server: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServersRemoveResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpProbeTool {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct McpServersTestResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub tools: Vec<McpProbeTool>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub oauth_needed: bool,
+}
