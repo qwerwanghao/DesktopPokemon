@@ -7,28 +7,52 @@ pub const DOMAIN_DEPENDENCIES: &[&str] = &[
     pet_memory::CRATE_NAME,
     pet_presence::CRATE_NAME,
     pet_behavior::CRATE_NAME,
-    pet_providers::CRATE_NAME,
-    pet_mcp::CRATE_NAME,
-    pet_skills::CRATE_NAME,
-    pet_voice::CRATE_NAME,
 ];
 
 mod contracts;
 mod director;
 pub mod packs;
-mod planning;
 mod recovery;
 pub mod release;
-mod runtime;
-mod skills;
-mod tools;
+pub mod workspace;
+
 pub use contracts::*;
 pub use director::*;
-pub use planning::*;
-pub use recovery::RecoveryReport;
-pub use runtime::*;
-pub use skills::MemorySkillRegistryStore;
-pub use tools::McpToolHandler;
+pub use recovery::{reconcile_on_startup, RecoveryReport};
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::Mutex;
+
+/// Shared core services for PetDirector, startup recovery, and Workspace.
+pub struct HostServices {
+    pub db: Arc<pet_memory::MemoryDb>,
+    pub platform: Arc<dyn pet_platform::PlatformAdapter>,
+    pub resources: Arc<HashMap<Resource, Mutex<()>>>,
+    pub mode: pet_core::InterventionMode,
+    pub focus: bool,
+    pub builtin_timeout: Duration,
+}
+
+impl HostServices {
+    pub fn new(
+        db: Arc<pet_memory::MemoryDb>,
+        platform: Arc<dyn pet_platform::PlatformAdapter>,
+    ) -> Self {
+        use Resource::*;
+        Self {
+            db,
+            platform,
+            resources: [Audio, Overlay, WindowFocus, PetAction, SqliteWriter]
+                .into_iter()
+                .map(|r| (r, Mutex::new(())))
+                .collect::<HashMap<_, _>>()
+                .into(),
+            mode: pet_core::InterventionMode::Standard,
+            focus: false,
+            builtin_timeout: Duration::from_secs(5),
+        }
+    }
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -74,11 +98,10 @@ mod tests {
     }
 
     #[test]
-    fn host_inventory_contains_all_ten_lower_layer_crates() {
+    fn host_inventory_contains_all_six_lower_layer_crates() {
         let names: std::collections::BTreeSet<_> =
             super::DOMAIN_DEPENDENCIES.iter().copied().collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 6);
         assert!(!names.contains(super::CRATE_NAME));
     }
 }
-pub mod workspace;

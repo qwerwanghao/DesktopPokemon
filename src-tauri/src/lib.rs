@@ -31,9 +31,7 @@ fn app_info(app: tauri::AppHandle) -> AppInfo {
         name: package.name.clone(),
         version: package.version.to_string(),
         config_version: config.config_version,
-        allow_paid_fallback: app
-            .state::<pet_agent::workspace::Workspace>()
-            .paid_fallback(),
+        allow_paid_fallback: false,
         crates: pet_agent::DOMAIN_DEPENDENCIES
             .iter()
             .copied()
@@ -620,18 +618,14 @@ pub fn run() {
             app_info,
             workspace_admin,
             workspace_maintenance,
+            hermes_settings_get,
+            hermes_settings_save,
+            open_dashboard_tab,
             export_diagnostic_zip,
             confirm_startup_healthy,
             check_for_update,
             install_update,
             set_spotlight_hotkey,
-            submit_prompt,
-            resolve_approval,
-            cancel_run,
-            voice_status,
-            transcribe_ptt_pcm,
-            tts_speak,
-            tts_stop,
             open_spotlight,
             hide_spotlight,
             spotlight_height,

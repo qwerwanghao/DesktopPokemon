@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
-    recovery::{VOLUME_RESTORE, WINDOW_RESTORE},
-    tools::matches_volume,
+    recovery::{matches_volume, VOLUME_RESTORE, WINDOW_RESTORE},
     VerificationGate, VerificationKind, VerificationResult, VerificationSpec,
 };
 use pet_core::RiskLevel;

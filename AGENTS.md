@@ -2,17 +2,17 @@
 
 ## 先读规格
 
-以 [docs/README.md](docs/README.md) 为权威索引，首次开工先读 00、06、05。按 05 逐个里程碑交付，标明 `[V1-Must]`、`[V1-Optional]` 或 `[Future]`。生产代码禁止空桩、伪成功和未实现宏，可选能力未启用时明确告知。`M1` 已于 `2026-12-30` 在 Windows 11 内置 Administrator 单屏开发环境按校准后的 [bench/baseline-windows.json](bench/baseline-windows.json) 有条件通过（解除 `M2` 开发冻结；普通账户兼容性、UIPI 跨权限、多屏混合 DPI、双屏热插拔、锁屏/休眠恢复、72h 长稳记为 `Deferred → M9`），`M2` 已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m2-pikachu-visual-report.md](bench/m2-pikachu-visual-report.md)），正式解除 `M8` 开发冻结；`M8-A` 耿鬼 3D、6 技能特效与 Web Audio 合成音效已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m8-gengar-visual-report.md](bench/m8-gengar-visual-report.md)）；`M8-B`（Spotlight、PTT/TTS、完整 Dashboard 与 UI 重构）已于 `2027-01-01` 通过 Windows 11 开发阶段人工验收；`M9-A` 发布工程已完成并由用户确认于 `2027-01-01` 发布 **`v0.1.0`**（Windows 11 NSIS 安装/卸载已实测通过；MSI、自启开关人工核验、更新/回滚演练、诊断包人工审阅、5 大性能基准含 `soak-72h` 与 6 项 `Deferred → M9` 门禁为未实测 / 用户放行，见 [bench/m9-release-acceptance-checklist.md](bench/m9-release-acceptance-checklist.md)）。
+以 [docs/README.md](docs/README.md) 为权威索引，首次开工先读 00、06、05。按 05 逐个里程碑交付，标明 `[V1-Must]`、`[V1-Optional]` 或 `[Future]`。生产代码禁止空桩、伪成功和未实现宏，可选能力未启用时明确告知。`M1` 已于 `2026-12-30` 在 Windows 11 内置 Administrator 单屏开发环境按校准后的 [bench/baseline-windows.json](bench/baseline-windows.json) 有条件通过（解除 `M2` 开发冻结；普通账户兼容性、UIPI 跨权限、多屏混合 DPI、双屏热插拔、锁屏/休眠恢复、72h 长稳记为 `Deferred → M9`），`M2` 已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m2-pikachu-visual-report.md](bench/m2-pikachu-visual-report.md)），正式解除 `M8` 开发冻结；`M8-A` 耿鬼 3D、6 技能特效与 Web Audio 合成音效已于 `2026-12-31` 通过 6 维人工视觉签核（[bench/m8-gengar-visual-report.md](bench/m8-gengar-visual-report.md)）；`M8-B`（Spotlight、PTT/TTS、完整 Dashboard 与 UI 重构）已于 `2027-01-01` 通过 Windows 11 开发阶段人工验收；`M9-A` 发布工程已完成并由用户确认于 `2027-01-01` 发布 **`v0.1.0`**（Windows 11 NSIS 安装/卸载已实测通过；MSI、自启开关人工核验、更新/回滚演练、诊断包人工审阅、5 大性能基准含 `soak-72h` 与 6 项 `Deferred → M9` 门禁为未实测 / 用户放行，见 [bench/m9-release-acceptance-checklist.md](bench/m9-release-acceptance-checklist.md)）。**`v0.5.0` 架构瘦身**：移除自建 AI Provider、语音、Skills、MCP Client、长期记忆浏览器/只读 SQL 沙箱与本地 `soul.md` 热重载编辑器；AI 对话、人格（`SOUL.md`）、记忆与语音统一交由本机 **Hermes Agent** 提供（默认关闭 `hermes.enabled = false`），DesktopPokemon 聚焦 3D 桌宠、在席监测、智能提醒、干预与安全网关，并完整兼容既有 `v0.4.0` SQLite 数据库（`0001_init.sql` 原样保留）。
 
 | docs 编号 | 权威范围 |
 | --- | --- |
 | 00 | 架构、依赖、生命周期与跨平台边界 |
-| 01 | Agent、Provider、MCP、语音 |
-| 02 | SQLite、记忆、审计、soul.md |
+| 01 | Hermes Agent 接入、反向本地 MCP 桥接与语音（v0.5.0） |
+| 02 | SQLite 核心存储、v0.4.0 兼容、审计与静态离线台词 |
 | 03 | 在席、提醒核验、干预与恢复 |
 | 04 | 3D、特效、音频、窗口体验 |
 | 05 | 里程碑、依赖顺序、验收标准 |
-| 06 | 权限、安全、凭据、隐私与预算 |
+| 06 | 权限、安全、Hermes 边界、脱敏与隐私 |
 | 07 | 性能、测试、发布和恢复 |
 | 08 | Skills 信任与自主行为 |
 
@@ -38,16 +38,14 @@
 | memory | core、security（脱敏） |
 | presence | core、platform |
 | behavior | 仅 core，禁 Provider 和 HTTP 客户端 |
-| providers、mcp、voice | core、security、platform |
-| skills | core、security |
-| agent | 上述全部 Layer 0–2 |
+| agent | 上述全部 Layer 0–1（`pet-hermes` 在合并后作为第 8 个领域 crate 接入） |
 | src-tauri | 全部领域 crate，禁止业务规则和 SQL |
 
 Win32 调用集中在 pet-platform。领域层禁止直接或间接引入 Tauri。DAG 脚本检查清单和全特性解析图、默认 sidecar 隔离、HTTP 客户端分类和常用库名单。扫描 Rust 源码中的未实现宏，跳过注释和字符串，不展开宏。引入新网络库时审查传递依赖并维护名单。
 
 ## 本地验证
 
-Rust stable（至少 1.97，含 rustfmt、clippy）、Node 24、npm，保留两份锁文件。仓库根目录无头 Linux 执行以下命令，默认构建 11 个领域 crate。
+Rust stable（至少 1.97，含 rustfmt、clippy）、Node 24、npm，保留两份锁文件。仓库根目录无头 Linux 执行以下命令，默认构建 7 个核心领域 crate（合并 `pet-hermes` 后为 8 个）。
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"

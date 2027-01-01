@@ -129,59 +129,6 @@ export function Confirm({
   );
 }
 
-export function Secret({ target, has }: { target: ipc.SecretTarget; has: boolean }) {
-  const { run, disabled } = useAction();
-  const { platform } = useDashboard();
-  const input = useRef<HTMLInputElement>(null);
-  function submit(remove: boolean) {
-    const value = remove ? "" : input.current?.value;
-    if (input.current) input.current.value = "";
-    if (!remove && !value) return;
-    void run(async () => {
-      try {
-        const response = required(await (value ? ipc.saveSecret(target, value) : ipc.deleteSecret(target)));
-        if (response.has_secret !== !!value) throw Error();
-      } catch {
-        throw Error("凭据状态未确认，请检查存储和连接后重试");
-      }
-    }, true);
-  }
-  return (
-    <form
-      autoComplete="off"
-      className="actions secret"
-      onSubmit={(e) => {
-        e.preventDefault();
-        submit(false);
-      }}
-    >
-      <Tag tone={has ? "good" : ""}>
-        {has ? (platform === "linux_mock" ? "已暂存于内存" : "已安全加密保存") : "未配置密钥"}
-      </Tag>
-      <label>
-        密钥（仅写入）
-        <input
-          ref={input}
-          type="password"
-          name="credential"
-          autoComplete="new-password"
-          required
-          disabled={disabled}
-        />
-      </label>
-      <button disabled={disabled}>保存密钥</button>
-      <Confirm
-        disabled={disabled || !has}
-        label="删除密钥"
-        title="删除已保存的凭据？"
-        confirm={() => submit(true)}
-      >
-        <p>此操作无法撤销，之后需要重新输入。</p>
-      </Confirm>
-    </form>
-  );
-}
-
 export function download(name: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
   const a = document.createElement("a");

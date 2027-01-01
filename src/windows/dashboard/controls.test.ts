@@ -137,17 +137,14 @@ it.skipIf(!existsSync(chrome))(
    const host=new Map(); let id=0; window.emit=(name,payload)=>host.forEach(args=>{if(args.event===name)args.handler({payload})});
    const data={platform_kind:"win32",app_info:{crates:[]},director_snapshot:${JSON.stringify(director)},settings:${JSON.stringify(settings)},
     spike_list_monitors:[],spike_status:{},spike_sample_presence:{},timeline:{task_runs:[],tool_calls:[]},
-    memory_sql_query:{rows:[]},director_list_rules:[],backups:[],pet_packs_list:{available:[],rejected:[]}};
+    director_list_rules:[],backups:[],pet_packs_list:{available:[],rejected:[]}};
    data.director_snapshot.active=null;
  data.spike_status={stage:true,hidden:false,overlay:false};
  data.spike_list_monitors=[{id:"DISPLAY1",x:0,y:0,width:3840,height:2160,dpi_scale:1.5,is_primary:true,work_area_height:2060}];
  data.director_list_rules=["drink_water","stand_up","look_away"].map((rule_type,i)=>({rule_type,id:String(i),title:["喝水提醒","起身走走","远眺护眼"][i],enabled:i<2,schedule_json:{minutes:[45,60,20][i]}}));
  data.pet_packs_list.available=Array.from({length:36},(_,i)=>({pack_id:"pet-"+i,display_name:"外观 "+i,pack_version:"1.0",render_mode:"glb"}));
- data.voice_status={...data.settings.voice_status,active_pet_id:"pikachu",tts:"Ready"};
- data.settings.voice_status.tts="Ready";data.settings.voice.tts_enabled=true;
- data.read_soul={valid:true,metadata:{display_name:"皮卡丘"},markdown:"# 伙伴性格",soul_sha256:"123"};
- data.memories=[{id:"one",data:{category:"preferences",content:"我喜欢喝温水。",sensitivity:"local_only"},confidence:.9,conflict_status:"unresolved",updated_at_ms:Date.now()}];
- data.skills=[];data.audit=[];
+ data.audit=[];
+ data.hermes_settings_get=data.settings.hermes;
  window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_,id)=>host.delete(id)};
    window.toggles=[];window.cursor=[0.5,0.5];window.stageValues=data.settings.stage;
    window.setStage=patch=>{
@@ -215,15 +212,7 @@ it.skipIf(!existsSync(chrome))(
       });
     }
     if(op==="spotlight_height")heights.push(args.height);
-    if(op==="tts_speak")return new Promise((_,reject)=>window.interruptSpeech=()=>reject(Error("cancelled speech")));
-    if(op==="tts_stop")window.interruptSpeech?.();
-    if(op==="submit_prompt"||op==="resolve_approval"){
-     if(args.input==="未收录伙伴")data.voice_status.active_pet_id="unknown-pet";
-     if(args.input==="切到耿鬼")data.voice_status.active_pet_id="gengar";
-     if(args.input==="写笔记")return {kind:"awaiting_permission",run_id:"approve",prompt:{source:"mcp",principal:"笔记",tool_id:"mcp.notes.write",target_scope:"notes",argument_summary:{text:"明天带伞"},risk_explanation:"这会修改本机笔记，请核对内容。"}};
-     return {kind:"finished",run_id:String(id++),status:"completed",message:args.input==="切到耿鬼"?"耿鬼来啦！":"好呀，30 分钟后提醒你喝水。",verification_class:"user_confirmed",evidence:"已核对"};
-    }
-    if(op==="secret")throw Error(args.command.value);
+    if(op==="open_dashboard_tab"){window.lastTab=args.tab;return null}
     if(op==="factory_wipe")window.wipeCommand=args.command;
     return op==="settings"?structuredClone(data.settings):data[op]??null;
    }};
@@ -356,38 +345,13 @@ it.skipIf(!existsSync(chrome))(
       await click("dialog[open] .urgent");
       await until('operations.includes("director_set_lock_opt_in")');
       await go(3);
-      await shot("models");
-      await evaluate('fill(".secret input","sensitive-test-input")');
-      await click("#provider .primary");
-      await until('operations.includes("secret")&&!!document.querySelector("[role=alert]")');
-      expect(await evaluate('document.querySelector(".secret input").value')).toBe("");
-      expect(await evaluate('document.body.innerHTML.includes("sensitive-test-input")')).toBe(false);
-      await click(".feedback button");
-      await click("#voice form .actions button");
-      await until('operations.includes("tts_speak")');
-      await click("#voice form .actions button:nth-child(2)");
-      await until('operations.includes("tts_stop")');
-      expect(await evaluate('!!document.querySelector("[role=alert]")')).toBe(false);
-      await click("#provider .disclosure > button");
-      await until(
-        '(()=>{const c=document.querySelector("#provider .collapse");return c.getAttribute("aria-hidden")==="false"&&c.getBoundingClientRect().height>0&&c.getAnimations().length===0})()',
-      );
-      await evaluate('document.querySelector("#provider .disclosure").scrollIntoView()');
-      await shot("advanced");
+      await until('document.body.innerText.includes("hermes.enabled = false")');
+      await shot("hermes");
       await go(4);
-      await until('document.body.innerText.includes("我喜欢喝温水")');
-      await shot("memory");
-      await click(".editor .disclosure > button");
-      await until(
-        '(()=>{const c=document.querySelector(".editor .collapse");return c.getAttribute("aria-hidden")==="false"&&c.getBoundingClientRect().height>0&&c.getAnimations().length===0})()',
-      );
-      await evaluate('document.querySelector(".editor .disclosure").scrollIntoView()');
-      await shot("soul");
-      await go(5);
       await shot("settings");
       expect(
         await evaluate(
-          '!document.querySelector(".developer input").checked && /AI 助手/.test(document.body.innerText)&&/快捷对话/.test(document.body.innerText)&&!operations.includes("timeline")',
+          '!document.querySelector(".developer input").checked && /Hermes 助手/.test(document.body.innerText)&&/快捷对话/.test(document.body.innerText)&&!operations.includes("timeline")',
         ),
       ).toBe(true);
       const scale = '.stage-slider input[aria-label="桌宠大小"]';
@@ -472,13 +436,12 @@ it.skipIf(!existsSync(chrome))(
       await click(".feedback button");
       await click(".developer input");
       await delay(260);
-      for (let i = 1; i <= 4; i++) {
+      for (let i = 1; i <= 3; i++) {
         await dev(i);
         await delay(240);
         await evaluate('document.querySelector(".developer").scrollIntoView()');
-        if (i === 1) await until('document.querySelectorAll("[aria-label=核验分类] option").length===7');
-        if (i === 2) await until('document.body.innerText.includes("远程技能仓库")');
-        if (i === 3) {
+        if (i === 1) await until('document.body.innerText.includes("今日提醒与核验")');
+        if (i === 2) {
           await until('!!document.querySelector(".lab canvas")');
           expect(await evaluate('document.querySelector(".stack.page a").getAttribute("href")')).toBe(
             "?window=preview3d&pet=gengar",
@@ -489,7 +452,7 @@ it.skipIf(!existsSync(chrome))(
           await until('!!document.querySelector(".lab canvas")');
           await evaluate("window.n=losses");
         }
-        if (i === 4)
+        if (i === 3)
           await until('!document.querySelector("canvas")&&losses>n&&!!document.querySelector("#wipe")');
         await shot("developer-" + i);
       }
@@ -516,13 +479,13 @@ it.skipIf(!existsSync(chrome))(
       });
       await evaluate('document.querySelector("#wipe dialog").close()');
       await resize(340, 400);
-      for (let i = 1; i <= 5; i++) {
+      for (let i = 1; i <= 4; i++) {
         await go(i);
         await shot("compact-" + i);
       }
       await click(".developer input");
       await delay(250);
-      for (let i = 1; i <= 4; i++) {
+      for (let i = 1; i <= 3; i++) {
         await dev(i);
         await evaluate('document.querySelector(".developer").scrollIntoView()');
         await shot("compact-dev-" + i);
@@ -538,100 +501,15 @@ it.skipIf(!existsSync(chrome))(
       await send("Emulation.setEmulatedMedia", { features: [] });
       await resize(600, 540);
       await send("Page.navigate", { url: url + "?window=spotlight" });
-      await until('document.querySelectorAll(".suggestions button").length===3');
+      await until('document.body.innerText.includes("尚未接入 Hermes")');
       await shot("spotlight");
-      const spotLayout = (await evaluate(`(() => {
-        const card = document.querySelector(".spotlight");
-        const chip = document.querySelector(".suggestions button");
-        const cr = card.getBoundingClientRect();
-        const br = chip.getBoundingClientRect();
-        return {
-          scrollTop: document.documentElement.scrollTop,
-          cardTop: cr.top,
-          radius: getComputedStyle(card).borderRadius,
-          chipTop: br.top,
-          chipBottom: br.bottom,
-          innerHeight: window.innerHeight,
-        };
-      })()`)) as {
-        scrollTop: number;
-        cardTop: number;
-        radius: string;
-        chipTop: number;
-        chipBottom: number;
-        innerHeight: number;
-      };
-      expect(spotLayout.scrollTop).toBe(0);
-      expect(spotLayout.cardTop).toBeGreaterThanOrEqual(0);
-      expect(spotLayout.radius).toBe("20px");
-      expect(spotLayout.chipTop).toBeGreaterThanOrEqual(10);
-      expect(spotLayout.chipBottom).toBeLessThanOrEqual(spotLayout.innerHeight);
-      const barTop = await evaluate('document.querySelector(".spot-bar").getBoundingClientRect().top');
-      await evaluate('fill(".spot-bar input","喝")');
-      await delay(250);
-      expect(await evaluate('document.querySelectorAll(".suggestions button").length')).toBe(3);
-      expect(await evaluate('document.querySelector(".spot-bar").getBoundingClientRect().top')).toBe(barTop);
-      expect(await evaluate("heights")).toEqual([
-        await evaluate('Math.ceil(document.querySelector(".spotlight").getBoundingClientRect().height)'),
-      ]);
-      await evaluate('fill(".spot-bar input","")');
-      const color = await evaluate('getComputedStyle(document.querySelector(".pet-crest")).color');
-      await evaluate('document.querySelector(".spot-bar input").blur()');
-      await delay(250);
-      expect(await evaluate('getComputedStyle(document.querySelector(".pet-crest")).color')).not.toBe(color);
       expect(await evaluate("cls")).toBeLessThanOrEqual(0.01);
-      await click(".suggestions button");
-      await until('!!document.querySelector(".pet-avatar[data-pet=pikachu]")');
-      await click(".reply button");
-      await until('operations.includes("tts_speak")');
-      await click(".reply button");
-      await until('operations.includes("tts_stop")');
-      expect(await evaluate('!!document.querySelector("[role=alert]")')).toBe(false);
-      await evaluate('fill(".spot-bar input","切到耿鬼")');
-      await click(".spot-send");
-      await until(
-        '!!document.querySelector(".pet-avatar[data-pet=gengar]")&&!!document.querySelector(".pet-crest[data-pet=gengar]")',
-      );
-      expect(await evaluate('document.querySelectorAll(".bubble.user").length')).toBe(2);
-      await shot("conversation");
-      expect(await evaluate('document.body.innerText.includes("user_confirmed")')).toBe(false);
-      expect(await evaluate('operations.filter(op=>op==="voice_status").length')).toBe(3);
-      await evaluate('fill(".spot-bar input","写笔记")');
-      await click(".spot-send");
-      await until('!!document.querySelector(".approval")');
-      await shot("approval");
-      expect(
-        await evaluate(
-          '!document.querySelector(".approval details").open && !operations.includes("resolve_approval")',
-        ),
-      ).toBe(true);
-      await click(".approval .primary");
-      await until('operations.includes("resolve_approval")&&!document.querySelector(".approval")');
-      await resize(340, 400);
-      await shot("compact-chat");
-      await click(".history-tools button");
-      await until('!document.querySelector(".bubble")');
-      await shot("compact-idle");
-      await evaluate('fill(".spot-bar input","未收录伙伴")');
-      await click(".spot-send");
-      await until('!!document.querySelector(".reply[data-pet=pikachu] .pet-avatar[data-pet=pikachu]")');
-      expect(
-        await evaluate(
-          '!!document.querySelector(".spot-bar[data-pet=pikachu] .pet-crest[data-pet=pikachu]")',
-        ),
-      ).toBe(true);
-      expect(await evaluate('document.querySelector(".spot-bar input").placeholder')).toContain("皮卡丘");
-      expect(await evaluate('!document.querySelector(".suggestions")')).toBe(true);
-      await evaluate(
-        'emit("spotlight-shown");window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))',
-      );
-      await until('operations.includes("hide_spotlight")');
-      expect(await evaluate("heights.every((h,i)=>h>=72&&h<=540&&h!==heights[i-1])&&heights.length>1")).toBe(
-        true,
-      );
-      await until('operations.filter(op=>op==="voice_status").length===7');
-      await evaluate('window.dispatchEvent(new Event("blur"))');
+      await click(".spot-actions .primary");
+      await until('window.lastTab==="hermes"&&operations.includes("hide_spotlight")');
+      await evaluate('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
       await until('operations.filter(op=>op==="hide_spotlight").length>=2');
+      await evaluate('window.dispatchEvent(new Event("blur"))');
+      await until('operations.filter(op=>op==="hide_spotlight").length>=3');
       await resize(320, 320);
       await send("Page.navigate", { url: url + "?window=pet-stage" });
       await until("!!window.toggles && toggles.at(-1)===false");

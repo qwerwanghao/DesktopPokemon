@@ -220,13 +220,6 @@ impl MemoryDb {
         Ok((runs, calls))
     }
 
-    pub fn update_soul(&self, id: &str, path: &str, hash: &str, now: i64) -> Result<()> {
-        crate::changed(self.write()?.execute(
-            "UPDATE pets SET soul_sha256=?1,soul_path=?2,updated_at_ms=?3 WHERE pet_id=?4",
-            params![hash, path, now, id],
-        )?)
-    }
-
     pub fn recent_tasks(&self, limit: usize) -> Result<Vec<Task>> {
         let conn = self.read()?;
         let mut stmt = conn.prepare("SELECT * FROM tasks ORDER BY updated_at_ms DESC LIMIT ?1")?;
@@ -249,15 +242,6 @@ impl MemoryDb {
         rows
     }
 }
-
-choices! {
-    SkillSource{Builtin,UserLocal}
-    SkillTrust{Untrusted,Reviewed,Trusted}
-}
-repository!(SkillRecord,skills_registry,save_skill_record,skill_record,update,skill_id,{
-    source:SkillSource,path:LocalPath,version:String,content_sha256:String,enabled:bool,
-    trust_level:SkillTrust,declared_perms_json:Value,reviewed_at_ms:Option<i64>,updated_at_ms:i64
-});
 
 // Commit a state change and its evidence in one transaction. Keep using the
 // repository Field encoders, including host redaction of strings and JSON.
@@ -391,13 +375,6 @@ impl MemoryDb {
             .query(params![category, limit.min(200) as i64])?
             .and_then(AuditEvent::decode)
             .collect();
-        rows
-    }
-
-    pub fn list_skill_records(&self) -> Result<Vec<SkillRecord>> {
-        let conn = self.read()?;
-        let mut stmt = conn.prepare("SELECT * FROM skills_registry ORDER BY skill_id")?;
-        let rows = stmt.query([])?.and_then(SkillRecord::decode).collect();
         rows
     }
 
@@ -604,41 +581,6 @@ impl MemoryDb {
 mod m6_tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn skill_registry_checks_and_roundtrip() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let db = MemoryDb::open(dir.path().join("memory.db"))?;
-        for (source, trust_level) in [
-            (SkillSource::Builtin, SkillTrust::Trusted),
-            (SkillSource::UserLocal, SkillTrust::Untrusted),
-            (SkillSource::UserLocal, SkillTrust::Reviewed),
-        ] {
-            let r = SkillRecord {
-                skill_id: "skill".into(),
-                source,
-                path: LocalPath("file".into()),
-                version: "1.0.0".into(),
-                content_sha256: "abc".into(),
-                enabled: false,
-                trust_level,
-                declared_perms_json: json!(["L0"]),
-                reviewed_at_ms: None,
-                updated_at_ms: 1,
-            };
-            db.save_skill_record(&r)?;
-            assert_eq!(db.skill_record("skill")?, r);
-            assert_eq!(db.list_skill_records()?, vec![r]);
-        }
-        assert!(db
-            .write()?
-            .execute("UPDATE skills_registry SET trust_level='other'", [])
-            .is_err());
-        assert!(db
-            .write()?
-            .execute("UPDATE skills_registry SET source='other'", [])
-            .is_err());
-        Ok(())
-    }
 
     #[test]
     fn today_reminder_stats_excludes_snoozed_and_preserves_updated_rule_history() -> Result<()> {

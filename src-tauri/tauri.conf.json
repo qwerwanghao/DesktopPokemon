@@ -29,10 +29,7 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "publisher": "DesktopPokemon",
-    "shortDescription": "Windows 桌面宝可梦 AI 伙伴",
-    "resources": {
-      "../assets-builtin/skills/": "assets-builtin/skills/"
-    },
+    "shortDescription": "Windows 桌面宝可梦伙伴",
     "icon": [
       "icons/icon.png",
       "icons/icon.ico",

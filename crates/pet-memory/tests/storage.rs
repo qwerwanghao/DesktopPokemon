@@ -5,6 +5,25 @@ use std::{fs, sync::Arc, thread};
 
 type Test = Result<(), Box<dyn std::error::Error>>;
 
+fn insert_rule(db: &MemoryDb, id: &str, title: &str) -> Result<(), MemoryError> {
+    db.save_rule(&Rule {
+        id: id.into(),
+        rule_type: RuleType::DrinkWater,
+        title: title.into(),
+        description: None,
+        schedule_json: serde_json::json!({"minutes": 30}),
+        verification_json: serde_json::json!({}),
+        intervention_mode: None,
+        max_escalation_rung: 2,
+        enabled: true,
+        last_triggered_ms: None,
+        next_due_ms: None,
+        created_by: "user".into(),
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    })
+}
+
 #[test]
 fn migration_history_backup_and_rollback() -> Test {
     let dir = tempfile::tempdir()?;
@@ -79,30 +98,15 @@ fn unicode_wal_reads_see_only_committed_state() -> Test {
     let db2 = db.clone();
     let worker = thread::spawn(move || {
         tx.send(()).unwrap();
-        db2.remember(
-            MemoryInput::new(Category::Fact, "喝水测试"),
-            Source::UserExplicit,
-            None,
-            0,
-        )
+        insert_rule(&db2, "water", "喝水测试")
     });
     rx.recv().unwrap();
     thread::sleep(std::time::Duration::from_millis(50));
-    assert!(db
-        .memory_search("喝水", Visibility::NormalOnly, None, 2)?
-        .is_empty());
+    assert!(db.list_rules(false)?.is_empty());
     c.execute_batch("COMMIT")?;
-    let id = worker.join().unwrap()?;
-    c.execute_batch("BEGIN IMMEDIATE; UPDATE memories SET content='uncommitted'")?;
-    assert_eq!(db.memory(&id)?.data.content, "喝水测试");
-    assert_eq!(
-        db.execute_readonly_sql(
-            "SELECT content FROM v_agent_memories_normal",
-            SandboxCallerScope::RemoteLlm
-        )?
-        .rows[0][0],
-        "喝水测试"
-    );
+    worker.join().unwrap()?;
+    c.execute_batch("BEGIN IMMEDIATE; UPDATE rules SET title='uncommitted'")?;
+    assert_eq!(db.rule("water")?.title, "喝水测试");
     c.execute_batch("ROLLBACK")?;
     Ok(())
 }
@@ -113,19 +117,14 @@ fn restore_checks_integrity_before_replacing_current_and_keeps_snapshot() -> Tes
     let path = dir.path().join("memory.db");
     let backup = dir.path().join("测试'备份.db");
     let db = MemoryDb::open(&path)?;
-    let id = db.remember(
-        MemoryInput::new(Category::Fact, "喝水测试"),
-        Source::UserExplicit,
-        None,
-        0,
-    )?;
+    insert_rule(&db, "water", "喝水测试")?;
     db.backup_database(&backup)?;
     assert!(db.backup_database(&backup).is_err());
     let bytes = fs::read(&backup)?;
     let sidecar = backup.with_extension("db.sha256");
     let hash = hex::encode(Sha256::digest(&bytes));
     assert_eq!(fs::read_to_string(&sidecar)?.trim(), hash);
-    db.purge_memory(&id)?;
+    db.delete_rule("water")?;
     drop(db);
     fs::write(&sidecar, "wrong")?;
     assert!(matches!(
@@ -137,15 +136,12 @@ fn restore_checks_integrity_before_replacing_current_and_keeps_snapshot() -> Tes
     fs::write(&backup, &corrupt)?;
     fs::write(&sidecar, hex::encode(Sha256::digest(&corrupt)))?;
     assert!(restore_database(&backup, &path).is_err());
-    assert!(MemoryDb::open(&path)?.memory(&id).is_err());
+    assert!(MemoryDb::open(&path)?.rule("water").is_err());
     fs::write(&backup, &bytes)?;
     fs::write(&sidecar, hash)?;
     restore_database(&backup, &path)?;
     let db = MemoryDb::open(&path)?;
-    assert_eq!(
-        db.memory_search("喝水测试", Visibility::NormalOnly, None, 2)?[0].id,
-        id
-    );
+    assert_eq!(db.rule("water")?.title, "喝水测试");
     assert_eq!(fs::read_dir(dir.path().join("backups"))?.count(), 2);
     let oldest = db.rolling_backup(u64::MAX)?;
     for _ in 0..10 {
@@ -162,25 +158,17 @@ fn restore_never_replays_an_external_wal() -> Test {
     let dir = tempfile::tempdir()?;
     let backup = dir.path().join("copy.db");
     let db = MemoryDb::open(dir.path().join("db"))?;
-    let id = db.remember(
-        MemoryInput::new(Category::Fact, "original"),
-        Source::UserExplicit,
-        None,
-        0,
-    )?;
+    insert_rule(&db, "water", "original")?;
     db.backup_database(&backup)?;
     let external = Connection::open(&backup)?;
     external.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")?;
     let hash = hex::encode(Sha256::digest(fs::read(&backup)?));
     fs::write(backup.with_extension("db.sha256"), hash)?;
-    external.execute_batch("UPDATE memories SET content='not checksummed'")?;
+    external.execute_batch("UPDATE rules SET title='not checksummed'")?;
     assert!(backup.with_extension("db-wal").metadata()?.len() > 0);
     let target = dir.path().join("restored.db");
     restore_database(&backup, &target)?;
-    assert_eq!(
-        MemoryDb::open(target)?.memory(&id)?.data.content,
-        "original"
-    );
+    assert_eq!(MemoryDb::open(target)?.rule("water")?.title, "original");
     Ok(())
 }
 
@@ -189,12 +177,7 @@ fn v1_to_v2_migration_upgrade_failure_rollback_and_downgrade_rejection() -> Test
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("data/memory.db");
     let v1_db = MemoryDb::open(&path)?;
-    let id = v1_db.remember(
-        MemoryInput::new(Category::Fact, "v1 记忆保留"),
-        Source::UserExplicit,
-        None,
-        10,
-    )?;
+    insert_rule(&v1_db, "water", "v1 规则保留")?;
     drop(v1_db);
 
     let v1_step = MigrationStep {
@@ -222,16 +205,13 @@ fn v1_to_v2_migration_upgrade_failure_rollback_and_downgrade_rejection() -> Test
         1
     );
     drop(conn);
-    assert_eq!(
-        MemoryDb::open(&path)?.memory(&id)?.data.content,
-        "v1 记忆保留"
-    );
+    assert_eq!(MemoryDb::open(&path)?.rule("water")?.title, "v1 规则保留");
 
     let restore_target = dir.path().join("data/restored.db");
     restore_database(&pre_backup, &restore_target)?;
     assert_eq!(
-        MemoryDb::open(&restore_target)?.memory(&id)?.data.content,
-        "v1 记忆保留"
+        MemoryDb::open(&restore_target)?.rule("water")?.title,
+        "v1 规则保留"
     );
 
     let valid_v2 = [
@@ -242,7 +222,7 @@ fn v1_to_v2_migration_upgrade_failure_rollback_and_downgrade_rejection() -> Test
         },
     ];
     let v2_db = MemoryDb::open_with_migrations(&path, Arc::new(DefaultSecretRedactor), &valid_v2)?;
-    assert_eq!(v2_db.memory(&id)?.data.content, "v1 记忆保留");
+    assert_eq!(v2_db.rule("water")?.title, "v1 规则保留");
     drop(v2_db);
     let conn = Connection::open(&path)?;
     assert!(conn.table_exists(None, "v2_notes")?);

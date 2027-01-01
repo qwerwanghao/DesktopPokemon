@@ -20,8 +20,8 @@ it("does not invent native metadata in browser preview", async () => {
 it("invokes app_info and keeps native command failures distinct from preview", async () => {
   const info: AppInfo = {
     name: "DesktopPokemon",
-    version: "0.2.0",
-    config_version: 2,
+    version: "0.4.0",
+    config_version: 4,
     allow_paid_fallback: false,
     crates: ["pet-core"],
   };
@@ -137,65 +137,47 @@ it("falls back to window events outside Tauri and is safe without window", async
   expect(received).toEqual(["ok"]);
 });
 
-it("keeps workspace edits, approval and raw PCM on separate IPC contracts", async () => {
+it("keeps streamlined workspace and Hermes settings IPC contracts intact", async () => {
   const ipc = await import("./index");
-  const pcm = Uint8Array.of(1, 2, 3, 4);
-  expect(await ipc.transcribePttPcm(pcm)).toBeNull();
   expect(await ipc.workspaceSettings()).toBeNull();
-  expect(await ipc.submitPrompt("你好", "test")).toBeNull();
+  expect(await ipc.hermesSettingsGet()).toBeNull();
   const invoke = vi.fn();
   vi.stubGlobal("isTauri", true);
   vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+  const hermes = { ...ipc.defaultHermesSettings, enabled: true, mcp_bridge_enabled: true };
   await ipc.workspaceSettings();
-  await ipc.saveSecret({ provider: "model" }, "test");
-  await ipc.deleteSecret("whisper");
-  await ipc.restoreSoul("gengar");
-  await ipc.memorySqlQuery("SELECT id FROM tasks");
+  await ipc.saveHermes(hermes);
   await ipc.timeline("unverifiable");
-  await ipc.reviewServer("safe", true, ["read"]);
-  await ipc.updateSkill("example", "reset");
   await ipc.saveRetention([30, 90, 180]);
+  await ipc.exportCoreData();
+  await ipc.hermesSettingsGet();
+  await ipc.hermesSettingsSave(hermes);
+  await ipc.openDashboardTab("hermes");
   await ipc.restoreDatabase("manual.db");
   await ipc.factoryWipe("DELETE", false, false);
-  await ipc.submitPrompt("你好", "k");
-  await ipc.resolveApproval("run", "approve_once");
-  await ipc.cancelRun();
-  await ipc.voiceStatus();
-  await ipc.transcribePttPcm(pcm);
-  await ipc.ttsSpeak("你好");
-  await ipc.ttsStop();
   await ipc.openSpotlight();
   await ipc.spotlightHeight(111.2);
   await ipc.hideSpotlight();
   expect(invoke.mock.calls.map((args) => args.slice(0, 2))).toEqual([
     ...[
       { op: "settings" },
-      { op: "secret", target: { provider: "model" }, value: "test" },
-      { op: "secret", target: "whisper", value: null },
-      { op: "restore_soul", id: "gengar" },
-      { op: "memory_sql_query", sql: "SELECT id FROM tasks" },
+      { op: "save_hermes", hermes },
       { op: "timeline", verification_class: "unverifiable" },
-      { op: "review_server", id: "safe", server_reviewed: true, read_only: ["read"] },
-      { op: "skill", id: "example", action: "reset" },
       { op: "save_retention", days: [30, 90, 180] },
+      { op: "export_core_data" },
     ].map((command) => ["workspace_admin", { command }]),
+    ["hermes_settings_get", {}],
+    ["hermes_settings_save", { settings: hermes }],
+    ["open_dashboard_tab", { tab: "hermes" }],
     ["workspace_maintenance", { command: { op: "restore", name: "manual.db" } }],
     [
       "workspace_maintenance",
       { command: { op: "factory_wipe", confirmation: "DELETE", delete_pets: false, delete_skills: false } },
     ],
-    ["submit_prompt", { input: "你好", key: "k" }],
-    ["resolve_approval", { runId: "run", action: "approve_once" }],
-    ["cancel_run", {}],
-    ["voice_status", {}],
-    ["transcribe_ptt_pcm", pcm],
-    ["tts_speak", { text: "你好" }],
-    ["tts_stop", {}],
     ["open_spotlight", {}],
     ["spotlight_height", { height: 112 }],
     ["hide_spotlight", {}],
   ]);
-  expect(invoke.mock.calls[15][1]).toBe(pcm);
 });
 
 it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", async () => {
@@ -222,8 +204,8 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
   await ipc.confirmStartupHealthy();
   await ipc.spotlightHeight(122, 1.875);
   await ipc.checkForUpdate();
-  await ipc.installUpdate("0.3.0");
-  await ipc.setUpdateReminder("0.3.0", "later");
+  await ipc.installUpdate("0.5.0");
+  await ipc.setUpdateReminder("0.5.0", "later");
   await ipc.stagePreferences();
   await ipc.zoomPet(125);
   await ipc.changeWindow("recover_stage");
@@ -237,8 +219,8 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
     ["confirm_startup_healthy", {}],
     ["spotlight_height", { height: 122, dpr: 1.875 }],
     ["check_for_update", {}],
-    ["install_update", { targetVersion: "0.3.0" }],
-    ["workspace_admin", { command: { op: "set_update_reminder", version: "0.3.0", action: "later" } }],
+    ["install_update", { targetVersion: "0.5.0" }],
+    ["workspace_admin", { command: { op: "set_update_reminder", version: "0.5.0", action: "later" } }],
     ["stage_preferences", {}],
     ["zoom_pet", { scalePercent: 125 }],
     ["spike_window", { action: "recover_stage", monitor: "" }],

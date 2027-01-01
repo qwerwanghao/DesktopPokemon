@@ -4,7 +4,6 @@ use pet_core::{
 };
 use pet_security::{PermissionDecision::*, Rung::*, *};
 use serde_json::{json, Value};
-use std::time::Duration;
 
 fn request(risk: RiskLevel) -> PermissionRequest<'static> {
     let (tool_id, rung) = match risk {
@@ -303,79 +302,6 @@ fn failure_never_escalates() {
         }
     }
 }
-#[test]
-fn inference_only_cli() -> std::io::Result<()> {
-    #[cfg(windows)]
-    let dir = {
-        let root = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
-            .join(r"DesktopPokemon\sandbox\cli-empty");
-        std::fs::create_dir_all(&root)?;
-        tempfile::tempdir_in(root)?
-    };
-    #[cfg(not(windows))]
-    let dir = tempfile::tempdir()?;
-    let policy = CliIsolationPolicy {
-        pure_inference_only: true,
-        native_tools_disabled: true,
-        kill_tree_on_close: true,
-        sandbox_cwd: dir.path(),
-        env_cleared: true,
-        env_keys: &["PATH", "SystemRoot"],
-        timeout: Duration::from_secs(60),
-        stdout_limit: 256 * 1024,
-        stderr_limit: 64 * 1024,
-    };
-    assert!(policy.validate().is_ok());
-    let missing = dir.path().join("missing");
-    for bad in [
-        CliIsolationPolicy {
-            pure_inference_only: false,
-            ..policy
-        },
-        CliIsolationPolicy {
-            native_tools_disabled: false,
-            ..policy
-        },
-        CliIsolationPolicy {
-            kill_tree_on_close: false,
-            ..policy
-        },
-        CliIsolationPolicy {
-            env_cleared: false,
-            ..policy
-        },
-        CliIsolationPolicy {
-            sandbox_cwd: &missing,
-            ..policy
-        },
-        CliIsolationPolicy {
-            env_keys: &["PATH", "APP_API_KEY"],
-            ..policy
-        },
-        CliIsolationPolicy {
-            env_keys: &["pet_db_path"],
-            ..policy
-        },
-        CliIsolationPolicy {
-            timeout: Duration::from_secs(61),
-            ..policy
-        },
-        CliIsolationPolicy {
-            stdout_limit: 256 * 1024 + 1,
-            ..policy
-        },
-        CliIsolationPolicy {
-            stderr_limit: 64 * 1024 + 1,
-            ..policy
-        },
-    ] {
-        assert!(bad.validate().is_err())
-    }
-    std::fs::write(dir.path().join("file"), "text")?;
-    assert!(policy.validate().is_err());
-    Ok(())
-}
-
 #[test]
 fn private_target_scope_matches_without_persisting_usernames() {
     let store = InMemoryGrantStore::default();

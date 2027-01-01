@@ -15,7 +15,7 @@ use schedule::{
 };
 pub use schedule::{DirectorPolicy, PausePreset, TimeWindow, WorkSchedule};
 
-use crate::{AgentRuntime, Resource};
+use crate::{HostServices, Resource};
 use pet_behavior::{BehaviorContext, BehaviorDirective, BehaviorEngine, BehaviorEvent, PetSpecies};
 use pet_core::{
     InterventionMode,
@@ -128,26 +128,26 @@ pub struct PetDirector<'a> {
 }
 
 impl<'a> PetDirector<'a> {
-    /// Borrow only the runtime's repositories, platform and resource locks.
+    /// Borrow only the host services' repositories, platform and resource locks.
     /// The pet must already exist. Rehydrate its cooldowns and mood on restart.
     pub fn new(
-        runtime: &'a AgentRuntime<'_>,
+        services: &'a HostServices,
         pet_id: &str,
         species: PetSpecies,
         policy: DirectorPolicy,
         now_ms: i64,
     ) -> Result<Self> {
-        let db = &*runtime.db;
+        let db = &*services.db;
         db.pet(pet_id)?;
         let behavior = Self::load_behavior(db, pet_id, species, now_ms)?;
         Ok(Self {
             desktop: Desktop {
                 db,
-                platform: &*runtime.platform,
-                resources: &runtime.resources,
+                platform: &*services.platform,
+                resources: &services.resources,
                 global: policy,
                 policy,
-                quiet: runtime.config.focus,
+                quiet: services.focus,
                 now: now_ms,
             },
             pet_id: pet_id.into(),

@@ -1,22 +1,17 @@
 use pet_core::{InterventionMode, PresenceState, RiskLevel, RouteTier, VerificationClass};
-use pet_memory::{soul::*, *};
+use pet_memory::*;
 use serde_json::json;
-use std::{
-    fs,
-    sync::Arc,
-    thread,
-    time::{Duration, Instant},
-};
 
 type Test = Result<(), Box<dyn std::error::Error>>;
+
 fn pet() -> Pet {
     Pet {
         pet_id: "pikachu".into(),
         display_name: "皮卡丘".into(),
         render_mode: RenderMode::Procedural,
         pack_path: LocalPath(r"C:\Users\Me\pack".into()),
-        soul_path: LocalPath("soul.md".into()),
-        soul_sha256: "old".into(),
+        soul_path: LocalPath(String::new()),
+        soul_sha256: String::new(),
         is_active: true,
         slot_index: 0,
         enabled: true,
@@ -51,17 +46,6 @@ fn typed_repositories_constraints_and_redaction() -> Test {
     state.energy = 20.;
     db.save_pet_state(&state)?;
     assert_eq!(db.pet_state("pikachu")?, state);
-    let mut data = MemoryInput::new(Category::Impression, "印象很好");
-    data.pet_id = Some("pikachu".into());
-    db.remember(data, Source::UserExplicit, None, 0)?;
-    assert!(db
-        .memory_search("印象", Visibility::NormalOnly, Some("gengar"), 10)?
-        .is_empty());
-    assert_eq!(
-        db.memory_search("印象很好", Visibility::NormalOnly, Some("pikachu"), 10)?
-            .len(),
-        1
-    );
     let mut conv = Conversation {
         id: "c".into(),
         pet_id: "unknown".into(),
@@ -93,13 +77,7 @@ fn typed_repositories_constraints_and_redaction() -> Test {
     );
     message.content_redacted = "这是新消息".into();
     db.save_message(&message)?;
-    assert!(db
-        .execute_readonly_sql(
-            "SELECT content_redacted FROM messages_fts WHERE messages_fts MATCH '提醒喝水'",
-            SandboxCallerScope::RemoteLlm
-        )?
-        .rows
-        .is_empty());
+    assert_eq!(db.message("m")?.content_redacted, "这是新消息");
     let rule = Rule {
         id: "r".into(),
         rule_type: RuleType::DrinkWater,
@@ -177,8 +155,6 @@ fn typed_repositories_constraints_and_redaction() -> Test {
         read.output_summary_json,
         Some(json!({"url":"?token=[REDACTED]"}))
     );
-    let res=db.execute_readonly_sql("SELECT r.title,t.goal,c.status FROM rules r JOIN tasks t ON r.id=t.rule_id JOIN task_runs u ON u.task_id=t.id JOIN tool_calls c ON c.task_run_id=u.id",SandboxCallerScope::RemoteLlm)?;
-    assert_eq!(res.rows[0][2], "skipped");
     let session = PresenceSession {
         id: "s".into(),
         state: PresenceState::Unknown,
@@ -217,62 +193,79 @@ fn typed_repositories_constraints_and_redaction() -> Test {
 }
 
 #[test]
-fn soul_schema_and_dialogue() -> Test {
-    for (id, text) in [("pikachu", PIKACHU), ("gengar", GENGAR)] {
-        let soul = Soul::parse(text.as_bytes())?;
-        assert_eq!(soul.meta.pet_id, id);
-        assert_eq!(soul.soul_sha256.len(), 64);
-        assert_eq!(soul.dialogue.len(), 5);
-        assert!(soul.dialogue.values().all(|v| v.len() >= 3));
-        for invalid in [
-            text.replace("3200", "6001"),
-            text.replace("## 行为边界", "## other"),
-            text.replace("### welcome_back", "### other"),
-            text.replace("soul_version: 1", "soul_version: 0"),
-            text.replace("3200", "10"),
-            text.replace("species:", "extra:"),
-        ] {
-            assert!(Soul::parse(invalid.as_bytes()).is_err());
-        }
-    }
-    assert!(Soul::parse(&[255, 0]).is_err());
-    Ok(())
-}
-
-fn wait_for(mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while !condition() {
-        assert!(Instant::now() < deadline, "watcher timeout");
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
-#[test]
-fn live_reload_keeps_last_valid_snapshot_and_hash() -> Test {
+fn opens_existing_v040_database_and_preserves_all_core_and_legacy_tables() -> Test {
     let dir = tempfile::tempdir()?;
-    let db = Arc::new(MemoryDb::open(dir.path().join("db"))?);
-    db.save_pet(&pet())?;
-    let path = dir.path().join("人格.md");
-    fs::write(&path, PIKACHU)?;
-    let store = SoulStore::watch(&path, Some(db.clone()))?;
-    let original = store.status().snapshot.soul_sha256.clone();
-    assert_eq!(db.pet("pikachu")?.soul_sha256, original);
-    fs::write(&path, PIKACHU.replace("元气", "闪亮"))?;
-    wait_for(|| store.status().snapshot.soul_sha256 != original);
-    let good = store.status().snapshot;
-    assert!(good.prompt.contains("闪亮"));
-    assert_eq!(db.pet("pikachu")?.soul_sha256, good.soul_sha256);
-    fs::write(&path, PIKACHU.replace("soul_version: 1", "soul_version: ["))?;
-    wait_for(|| store.status().error.is_some());
-    assert!(Arc::ptr_eq(&good, &store.status().snapshot));
-    assert_eq!(db.pet("pikachu")?.soul_sha256, good.soul_sha256);
-    let yaml_error = store.status().error;
-    fs::write(&path, "x".repeat(65537))?;
-    wait_for(|| store.status().error != yaml_error);
-    assert!(store.status().error.is_some());
-    assert!(Arc::ptr_eq(&good, &store.status().snapshot));
-    fs::write(&path, PIKACHU)?;
-    wait_for(|| store.status().error.is_none());
-    assert_eq!(store.status().snapshot.soul_sha256, original);
+    let path = dir.path().join("memory.db");
+    // Build a realistic v0.4.0 DB containing legacy AI/skills/budget rows alongside core tables.
+    let conn = rusqlite::Connection::open(&path)?;
+    let init_sql = include_str!("../../../migrations/0001_init.sql");
+    conn.execute_batch(init_sql)?;
+    use sha2::{Digest, Sha256};
+    let checksum = hex::encode(Sha256::digest(init_sql.replace("\r\n", "\n")));
+    conn.execute(
+        "INSERT INTO schema_migrations(version,name,checksum_sha256,applied_at_ms) VALUES(1,'0001_init.sql',?1,100)",
+        [checksum],
+    )?;
+    conn.execute_batch(
+        "INSERT INTO pets(pet_id,display_name,render_mode,pack_path,soul_path,soul_sha256,is_active,slot_index,enabled,created_at_ms,updated_at_ms)
+           VALUES('pikachu','皮卡丘','procedural','builtin:pikachu','assets-builtin/souls/pikachu/soul.md','abc',1,0,1,10,10);
+         INSERT INTO pet_state(pet_id,valence,arousal,primary_emotion,energy,bond_score,compliance_streak,cheat_count_7d,cooldowns_json,updated_at_ms)
+           VALUES('pikachu',0.6,0.5,'happy',90.0,320.0,5,0,'{}',200);
+         INSERT INTO memories(id,scope,pet_id,category,content,source_type,dedup_hash,created_at_ms,updated_at_ms)
+           VALUES('m1','shared_user',NULL,'preference','喜欢温水','user_explicit','deadbeef',10,10);
+         INSERT INTO skills_registry(skill_id,source,path,version,content_sha256,enabled,trust_level,declared_perms_json,updated_at_ms)
+           VALUES('eye-care','builtin','x','1.0.0','sha',1,'trusted','[]',10);
+         INSERT INTO provider_usage_ledger(id,provider_id,billing_source,route_tier,input_tokens,output_tokens,estimated_cost_usd,day_bucket,month_bucket,status,created_at_ms)
+           VALUES('u1','openai','api_pay_as_you_go','fast_banter',10,20,0.01,'2027-01-01','2027-01','ok',10);
+         INSERT INTO rules(id,rule_type,title,schedule_json,verification_json,enabled,created_at_ms,updated_at_ms)
+           VALUES('water','drink_water','喝杯水吧','{\"minutes\":45,\"work_schedule\":{\"days\":[1,2,3,4,5],\"windows\":[{\"start_minute\":540,\"end_minute\":1080}]}}','{}',1,10,10);
+         INSERT INTO tasks(id,origin,rule_id,pet_id,goal,status,verification_class,created_at_ms,updated_at_ms)
+           VALUES('t1','rule_trigger','water','pikachu','喝杯水吧','completed','user_confirmed',1000,2000);
+         INSERT INTO task_runs(id,task_id,status,verification_class,started_at_ms,finished_at_ms)
+           VALUES('r1','t1','completed','user_confirmed',1000,2000);
+         INSERT INTO presence_sessions(id,state,confidence,evidence_json,started_at_ms,ended_at_ms)
+           VALUES('p1','Present',0.95,'{\"idle_ms\":100}',1000,NULL);
+         INSERT INTO intervention_snapshots(id,task_run_id,action_type,before_state_json,restored,created_at_ms)
+           VALUES('s1','r1','volume_adjust','{\"master_scalar\":0.8,\"muted\":false}',0,1000);
+         INSERT INTO audit_events(id,category,severity,actor,summary_redacted,metadata_json,created_at_ms)
+           VALUES('a1','reminder','info','system','legacy event','{}',1000);
+         INSERT INTO permission_grants(id,scope_type,scope_pattern,risk_level,decision,created_at_ms)
+           VALUES('g1','lock_screen_opt_in','system.lock_screen','L1_OPT_IN','allow',10);",
+    )?;
+    drop(conn);
+
+    let db = MemoryDb::open(&path)?;
+    assert_eq!(db.active_pet()?.pet_id, "pikachu");
+    assert_eq!(db.pet_state("pikachu")?.bond_score, 320.0);
+    assert_eq!(db.list_rules(true)?.len(), 1);
+    assert_eq!(db.rule("water")?.schedule_json["minutes"], 45);
+    assert_eq!(db.today_reminder_stats(0)?[0].user_confirmed, 1);
+    assert_eq!(db.presence_session("p1")?.state, PresenceState::Present);
+    assert_eq!(db.pending_snapshots()?.len(), 1);
+    assert_eq!(db.recent_audit_events("reminder", 10)?.len(), 1);
+    assert_eq!(
+        pet_security::PermissionGrantStore::active_grants(&db, 100)?.len(),
+        1
+    );
+    let exported = db.export_core_data()?;
+    let parsed: serde_json::Value = serde_json::from_str(&exported)?;
+    assert_eq!(parsed["rules"][0]["id"], "water");
+    assert_eq!(parsed["pet_states"][0]["pet_id"], "pikachu");
+    assert_eq!(parsed["presence_sessions"][0]["id"], "p1");
+    assert_eq!(parsed["task_runs"][0]["id"], "r1");
+    assert_eq!(parsed["audit_events"][0]["id"], "a1");
+    drop(db);
+
+    // Verify legacy tables were NOT dropped or altered.
+    let verify = rusqlite::Connection::open(&path)?;
+    for (table, expected) in [
+        ("memories", 1_i64),
+        ("skills_registry", 1_i64),
+        ("provider_usage_ledger", 1_i64),
+    ] {
+        let count: i64 =
+            verify.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+        assert_eq!(count, expected, "legacy table {table} must stay intact");
+    }
     Ok(())
 }

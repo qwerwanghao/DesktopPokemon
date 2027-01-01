@@ -2,7 +2,7 @@
 use super::*;
 use pet_agent::workspace::{Maintenance, StagePatch, Workspace};
 use pet_agent::{
-    AgentRuntime, DirectorAction, DirectorContext, DirectorTick, PausePreset, PetDirector,
+    DirectorAction, DirectorContext, DirectorTick, HostServices, PausePreset, PetDirector,
     RecoveryReport, ReminderEdit,
 };
 use pet_behavior::BehaviorEvent;
@@ -120,12 +120,11 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     };
     #[cfg(not(windows))]
     let platform: Arc<dyn PlatformAdapter> = pet_platform::create_platform_adapter().into();
-    let runtime = AgentRuntime::new(db.clone(), platform.clone());
-    let builtin = app.path().resource_dir()?.join("assets-builtin/skills");
-    let workspace = Workspace::desktop(&runtime, builtin).map_err(failure)?;
+    let services = HostServices::new(db.clone(), platform.clone());
+    let workspace = Workspace::desktop(&services).map_err(failure)?;
     workspace.set_pending_update(pending_update);
     app.manage(workspace);
-    let recovery = tauri::async_runtime::block_on(runtime.reconcile_on_startup())?;
+    let recovery = tauri::async_runtime::block_on(pet_agent::reconcile_on_startup(&services))?;
     app.manage(Spike {
         platform,
         telemetry: Mutex::default(),
@@ -157,7 +156,7 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
     let app = app.clone();
     let (ready, started) = std::sync::mpsc::sync_channel(1);
     tauri::async_runtime::spawn(async move {
-        let mut director = match PetDirector::for_workspace(&runtime, now()) {
+        let mut director = match PetDirector::for_workspace(&services, now()) {
             Ok(d) => d,
             Err(e) => {
                 let _ = ready.send(Err(e));

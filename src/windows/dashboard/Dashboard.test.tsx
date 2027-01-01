@@ -5,7 +5,6 @@ import { Dashboard, pages } from "./Dashboard";
 import { formatHotkeyDisplay, hotkeyFromKeyboardEvent } from "./Settings";
 import { Session, subscribe, required, type useSession } from "./session";
 import { director, settings } from "./fixture.test-data";
-import { readLimits } from "./Budget";
 
 vi.mock("../preview3d/Preview", () => ({
   Lab: ({ embedded }: { embedded: boolean }) => <canvas data-embedded={embedded} />,
@@ -44,51 +43,50 @@ async function render(page: number, preview = false, visible = true) {
   return (await new Response(stream).text()).replaceAll("<!-- -->", "");
 }
 
-it.each([true, false])("isolates everyday screens and developer tools (preview=%s)", async (preview) => {
-  expect(pages.map(([label]) => label)).toEqual(["伙伴", "提醒", "AI 与语音", "记忆与性格", "设置"]);
+it.each([true, false])("renders streamlined 4-tab layout and isolates developer tools (preview=%s)", async (preview) => {
+  expect(pages.map(([label]) => label)).toEqual(["伙伴", "提醒", "Hermes", "设置"]);
   for (const [i, marker] of [
     "键鼠静默不等于已休息",
     "高级干预选项",
-    "Whisper HTTP",
-    "伙伴性格",
+    "hermes.enabled = false",
     "备份与数据迁移",
   ].entries()) {
     const html = await render(i, preview);
     expect(html).toContain(preview ? "预览模式" : "已连接");
     expect(html).toContain(marker);
-    expect(html).not.toMatch(
-      /只读 SQL 沙箱|彻底清除本机数据|data-embedded|MCP 服务器|auth_mode|billing_source|tos_compliance_note|has_secret/,
-    );
+    expect(html).not.toMatch(/只读 SQL 沙箱|彻底清除本机数据|data-embedded|Whisper HTTP|伙伴性格/);
     expect(html.includes("<canvas")).toBe(i === 0);
     if (i === 0) {
       expect(html).toContain("brand-mark");
       expect(html).toContain("nav-ball");
       expect(html).toContain("宝可梦");
       expect(html).not.toContain("桌宠伙伴");
-      expect(html).not.toMatch(/AI 助手|快捷对话/);
       expect(html.includes("确认已完成")).toBe(!preview);
       if (!preview) {
         expect(html).toContain("稍后提醒 ▾");
         expect(html).toContain("暂停提醒 ▾");
         expect(html).toContain("今日完成 14 次");
         expect(html).toContain("还有 12 分钟");
-        expect(html).toContain("4 次");
-        expect(html).toContain("3 次");
-        expect(html).toContain("7 次");
       }
       for (const max of [100, 1000]) expect(html).toContain('aria-valuemax="' + max + '"');
     }
-    if (i === 4) {
-      expect(html).toContain("AI 助手");
+    if (i === 2) {
+      expect(html).toContain("默认关闭");
+      expect(html).toContain("SOUL.md");
+    }
+    if (i === 3) {
+      expect(html).toContain("Hermes 助手");
       expect(html).toContain("快捷对话");
       expect(html).toContain("修改快捷键");
       expect(html).toContain("全屏或专注时自动隐藏宝可梦");
       expect(html).toContain("启动与更新");
       expect(html).toContain("导出诊断包 (.zip)");
+      expect(html).toContain("导出核心数据 JSON");
     }
   }
   expect(await render(0, preview, false)).not.toContain("<canvas");
 });
+
 it("renders rollback alert banner when repeated post-update startup failures occur", async () => {
   const session: ReturnType<typeof useSession> = {
     platform: "win32",
@@ -101,8 +99,8 @@ it("renders rollback alert banner when repeated post-update startup failures occ
     settings: {
       ...settings,
       pending_update: {
-        from_version: "0.1.0",
-        to_version: "0.2.0",
+        from_version: "0.4.0",
+        to_version: "0.5.0",
         failed_starts: 2,
         rollback_recommended: true,
         created_at_ms: 1,
@@ -119,7 +117,7 @@ it("renders rollback alert banner when repeated post-update startup failures occ
   };
   const stream = await renderToReadableStream(
     <Session.Provider value={session}>
-      <Dashboard initialPage={4} />
+      <Dashboard initialPage={3} />
     </Session.Provider>,
   );
   await stream.allReady;
@@ -127,6 +125,7 @@ it("renders rollback alert banner when repeated post-update startup failures occ
   expect(html).toContain("一键回滚并退出");
   expect(html).toContain("继续使用当前版本");
 });
+
 it("renders merged reminder batch and pause state without leaking internal keys", async () => {
   const session: ReturnType<typeof useSession> = {
     platform: "win32",
@@ -198,6 +197,7 @@ it("renders merged reminder batch and pause state without leaking internal keys"
   expect(html).toContain("恢复提醒");
   expect(html).not.toMatch(/system_inferred|user_confirmed|countdown_completed|work_schedule|snooze_until_ms/);
 });
+
 it("maps keyboard events to canonical Spotlight hotkeys and rejects reserved combos", () => {
   const base = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
   expect(hotkeyFromKeyboardEvent({ ...base, altKey: true, code: "Space", key: " " })).toEqual({
@@ -221,34 +221,11 @@ it("maps keyboard events to canonical Spotlight hotkeys and rejects reserved com
   expect(formatHotkeyDisplay("Ctrl+Alt+Backquote")).toBe("Ctrl + Alt + `");
 });
 
-it("keeps keys write-only, optional features honest and lock consent separate", async () => {
-  const models = await render(2);
-  expect(models).toContain("付费回退已关闭");
-  expect(models).not.toMatch(/name="allow_paid_fallback"[^>]*checked/);
-  expect(models).toContain("云端朗读 · 未配置");
-  expect(models).toContain("本地离线识别 · 未启用");
-  expect(models).toContain("接近上限");
-  expect(models).toContain("已暂存于内存");
-  expect(models).toContain('type="password"');
-  expect(models).not.toMatch(/<input[^>]*type="password"[^>]*value=/);
+it("keeps lock-screen opt-in explicit and requires live desktop replies", async () => {
   const reminders = await render(1);
   expect(reminders).toContain("干预剧本拖拽编辑器 · 已停用");
   expect(reminders).toContain('aria-label="锁屏独立授权"');
   expect(() => required(null)).toThrow("未连接");
-});
-it("keeps zero budgets distinct from unlimited and accepts fractional USD", () => {
-  const f = new FormData();
-  f.set("daily_tokens", "0");
-  f.set("monthly_usd", "1.25");
-  f.set("rpm", "12");
-  expect(readLimits(f)).toEqual({
-    daily_tokens: 0,
-    monthly_tokens: null,
-    daily_usd: null,
-    monthly_usd: 1.25,
-    rpm: 12,
-    rph: null,
-  });
 });
 
 it("stops all polling on pause_refresh, host hide and document hide, ignoring stale work", async () => {

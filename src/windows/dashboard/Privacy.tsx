@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { version } from "../../../package.json";
 import * as ipc from "../../ipc";
 import { required, useAction, useDashboard, useRead } from "./session";
-import { Check, Confirm, download, downloadBinary, Field, field, ImportFile, StageControls, Tag } from "./shared";
+import { Check, Confirm, download, downloadBinary, Field, field, StageControls, Tag } from "./shared";
 
 const checks: [ipc.Probe, string][] = [
   ["spike_test_uipi", "检测 UIPI"],
@@ -19,7 +19,7 @@ const signals: [keyof Omit<ipc.Signals, "sampled_at_ms" | "idle_ms">, string][] 
 ];
 
 function Native() {
-  const { info, platform, live, select, target, settings } = useDashboard();
+  const { info, platform, live, select, target } = useDashboard();
   const { run, disabled } = useAction();
   const [result, setResult] = useState("");
   const [pid, setPid] = useState<number>();
@@ -152,7 +152,7 @@ function Native() {
           <>
             <p>
               {info.name} · Tauri v{info.version} · 配置 v{info.config_version} · 付费回退{" "}
-              {(settings?.routes.allow_paid_fallback ?? info.allow_paid_fallback) ? "开启" : "关闭"}
+              {info.allow_paid_fallback ? "开启" : "关闭"}
             </p>
             <p>{info.crates.join("　")}</p>
           </>
@@ -272,21 +272,14 @@ export function Bundles({ refresh }: { refresh: () => void }) {
           创建备份
         </button>
       </div>
-      <p>导出包含仅本机的私密记忆，不含受限记忆。请妥善保管 JSON 文件。</p>
+      <p>导出已脱敏的核心数据（宠物状态、提醒规则、在席会话、近期任务运行与审计事件）。</p>
       <div className="actions">
         <button
           disabled={disabled}
-          onClick={() => run(async () => download("memories.json", required(await ipc.exportMemories())))}
+          onClick={() => run(async () => download("core-data.json", required(await ipc.exportCoreData())))}
         >
-          导出记忆 JSON
+          导出核心数据 JSON
         </button>
-        <ImportFile
-          label="导入记忆 JSON"
-          load={async (text) => {
-            const ids = required(await ipc.importMemories(text));
-            announce({ text: "导入返回 " + ids.length + " 条记忆记录。" });
-          }}
-        />
       </div>
       <h3>脱敏诊断包</h3>
       <p>包含版本、系统摘要、近 7 天脱敏日志与崩溃记录，不含密钥、对话正文或用户路径。</p>
@@ -352,7 +345,7 @@ export function Wipe() {
           }}
         >
           <Check name="delete_pets" label="也删除自定义宠物包" />
-          <Check name="delete_skills" label="也删除自定义技能" />
+          <Check name="delete_skills" label="也清理旧版自定义技能目录" />
           <Field
             label="输入 DELETE 确认"
             name="confirmation"

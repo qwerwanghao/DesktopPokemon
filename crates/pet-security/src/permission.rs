@@ -7,6 +7,16 @@ use std::sync::Mutex;
 
 pub const LOCK_SCREEN: &str = "system.lock_screen";
 
+/// A positive hint must be verified by the host during review. Server review
+/// itself is mandatory in PermissionGateway even when the risk is L2.
+pub fn mcp_tool_default_risk(read_only_hint: Option<bool>, server_reviewed: bool) -> RiskLevel {
+    if server_reviewed && read_only_hint == Some(true) {
+        RiskLevel::L0
+    } else {
+        RiskLevel::L2
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionSource {

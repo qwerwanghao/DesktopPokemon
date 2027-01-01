@@ -1,30 +1,54 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as ipc from "../../ipc";
 import { PokeballBrandMark, PokeballNavIcon, Icon } from "../shared/icons";
 import { useAction, useDashboard, failure } from "./session";
 import { Confirm, Emergency, Tag } from "./shared";
 import { Overview } from "./Overview";
-import { Models } from "./Models";
-import { SoulEditor } from "./SoulEditor";
-import { Memories } from "./Explorer";
 import { Reminders } from "./Reminders";
 import { Settings } from "./Settings";
 
-function MemoryPage() {
+function HermesPlaceholder() {
+  const { settings } = useDashboard();
+  const enabled = settings?.hermes.enabled ?? false;
   return (
-    <div className="stack">
-      <Memories />
-      <SoulEditor />
-    </div>
+    <section className="stack">
+      <div className="spread">
+        <h2>Hermes 智能体接入</h2>
+        <Tag tone={enabled ? "good" : ""}>{enabled ? "已开启" : "默认关闭"}</Tag>
+      </div>
+      <p>
+        v0.5.0 起，AI 对话、人格（SOUL.md）、长期记忆与语音能力统一由本机 Hermes Agent 提供。
+        未接入时，桌宠 3D 互动与智能提醒仍可完全独立运行。
+      </p>
+      <dl className="facts">
+        <div>
+          <dt>接入状态</dt>
+          <dd>{enabled ? "hermes.enabled = true" : "hermes.enabled = false"}</dd>
+        </div>
+        <div>
+          <dt>本地 MCP 桥接</dt>
+          <dd>{settings?.hermes.mcp_bridge_enabled ? "已允许" : "默认关闭"}</dd>
+        </div>
+      </dl>
+      <small>完整 Hermes 绑定、人格与记忆管理面板将在集成阶段接入。</small>
+    </section>
   );
 }
+
 export const pages = [
   ["伙伴", "ball", Overview],
   ["提醒", "bell", Reminders],
-  ["AI 与语音", "waveform", Models],
-  ["记忆与性格", "book", MemoryPage],
+  ["Hermes", "chat", HermesPlaceholder],
   ["设置", "gear", Settings],
 ] as const;
+
+const tabIndex: Record<ipc.DashboardTabId, number> = {
+  companion: 0,
+  reminders: 1,
+  hermes: 2,
+  settings: 3,
+};
+
 export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
   const [page, choose] = useState(initialPage);
   const { platform, info, director, settings, error, retry, message, announce } = useDashboard();
@@ -43,6 +67,13 @@ export function Dashboard({ initialPage = 0 }: { initialPage?: number }) {
     announce(undefined);
     window.scrollTo(0, 0);
   }
+  useEffect(() => {
+    return ipc.onHost<string>("main", "navigate-tab", (tab) => {
+      if (tab in tabIndex) {
+        navigate(tabIndex[tab as ipc.DashboardTabId]);
+      }
+    });
+  }, []);
   return (
     <div className="dashboard">
       <header className="toolbar">

@@ -9,12 +9,9 @@ publish = false
 pet-core.workspace = true
 pet-security.workspace = true
 hex = "0.4"
-notify = "9"
-regex = "1"
 rusqlite = { version = "0.44", features = ["bundled", "modern_sqlite", "hooks", "limits", "functions", "backup", "extra_check"] }
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml_ng = "0.10"
 sha2 = "0.11"
 tempfile = "3"
 thiserror.workspace = true

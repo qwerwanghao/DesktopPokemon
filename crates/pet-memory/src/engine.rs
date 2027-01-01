@@ -33,7 +33,6 @@ pub struct MemoryDb {
     pub(crate) path: PathBuf,
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
-    pub(crate) sandbox: Mutex<()>,
     pub(crate) redactor: Arc<dyn TextRedactor>,
 }
 
@@ -113,13 +112,11 @@ impl MemoryDb {
         } else {
             verified_schema(&writer, migrations)?;
         }
-        crate::memory::register_decay(&writer)?;
         let reader = Mutex::new(readonly(&path)?);
         Ok(Self {
             path,
             writer: Mutex::new(writer),
             reader,
-            sandbox: Mutex::new(()),
             redactor,
         })
     }
@@ -134,7 +131,6 @@ impl MemoryDb {
     /// Terminal maintenance only. Drop both Windows file handles even when
     /// other host objects retain an Arc. Subsequent repository calls fail closed.
     pub fn close_for_wipe(&self) -> Result<()> {
-        let _sandbox = self.sandbox.lock().map_err(|_| MemoryError::Poisoned)?;
         *self.read()? = Connection::open_in_memory()?;
         *self.write()? = Connection::open_in_memory()?;
         Ok(())

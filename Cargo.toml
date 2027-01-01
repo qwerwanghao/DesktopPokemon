@@ -15,10 +15,6 @@ pet-security = { path = "crates/pet-security" }
 pet-memory = { path = "crates/pet-memory" }
 pet-presence = { path = "crates/pet-presence" }
 pet-behavior = { path = "crates/pet-behavior" }
-pet-providers = { path = "crates/pet-providers" }
-pet-mcp = { path = "crates/pet-mcp" }
-pet-skills = { path = "crates/pet-skills" }
-pet-voice = { path = "crates/pet-voice" }
 pet-agent = { path = "crates/pet-agent" }
 
 async-trait = "0.1"

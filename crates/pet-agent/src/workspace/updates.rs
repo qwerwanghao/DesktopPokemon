@@ -1,6 +1,7 @@
 //! [V1-Must] Local update cadence and reminders. The cache is display-only:
 //! the installer must fetch live metadata and verify the signed package again.
 use super::*;
+use std::path::Path;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const CACHE: &str = "config/update-check.json";
@@ -91,7 +92,7 @@ impl Workspace {
         {
             return Ok(false);
         }
-        self.gateway("workspace.admin", None, &Value::Null)?;
+        self.gateway("workspace.admin", &Value::Null)?;
         let mut state = self.update_cache.lock().unwrap();
         if automatic && !state.due(at) {
             return Ok(false);
@@ -107,7 +108,7 @@ impl Workspace {
     }
 
     pub fn finish_update_check(&self, target: Option<&str>, notes: Option<&str>) -> Result<()> {
-        self.gateway("workspace.admin", None, &Value::Null)?;
+        self.gateway("workspace.admin", &Value::Null)?;
         let mut state = self.update_cache.lock().unwrap();
         let mut next = state.clone();
         next.result(target, notes);
@@ -117,7 +118,7 @@ impl Workspace {
     // On Windows a successful handoff exits the process. If launching failed
     // before the first start, leave the snapshot intact and allow a retry.
     pub fn installer_failed(&self, version: &str) -> Result<()> {
-        self.gateway("workspace.admin", None, &Value::Null)?;
+        self.gateway("workspace.admin", &Value::Null)?;
         let mut pending = self.pending_update.lock().unwrap();
         let expected = pending
             .as_ref()
@@ -129,7 +130,7 @@ impl Workspace {
     }
 
     pub fn authorize_install(&self, version: &str) -> Result<()> {
-        self.gateway("workspace.admin", None, &Value::Null)?;
+        self.gateway("workspace.admin", &Value::Null)?;
         if self.pending_update().is_some() {
             return Err("请先处理上一次更新的恢复提示".into());
         }

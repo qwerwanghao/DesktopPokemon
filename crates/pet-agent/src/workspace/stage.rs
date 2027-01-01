@@ -70,7 +70,7 @@ impl Workspace {
     }
 
     pub fn save_stage(&self, patch: StagePatch) -> Result<StageSettings> {
-        self.gateway("workspace.admin", None, &Value::Null)?;
+        self.gateway("workspace.admin", &Value::Null)?;
         self.change(|c| c.stage.apply(patch))?;
         Ok(self.stage_settings())
     }
@@ -78,7 +78,7 @@ impl Workspace {
     // Called by the host after a completed drag or an explicit reposition.
     // Never let a background write replace a damaged or newer config file.
     pub fn remember_stage(&self, anchor: Option<StageAnchor>) -> Result<()> {
-        self.gateway("workspace.admin", None, &Value::Null)?;
+        self.gateway("workspace.admin", &Value::Null)?;
         if self.warning.load(Ordering::Acquire) {
             return Err("配置异常，暂时无法保存桌宠位置".into());
         }

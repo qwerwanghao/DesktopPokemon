@@ -1,7 +1,7 @@
 //! [V1-Must] Trusted host operations. No planner, skill or tool bindings.
 use super::*;
 use pet_core::RiskLevel;
-use pet_memory::{soul, LocalPath, Pet, RenderMode};
+use pet_memory::{LocalPath, Pet, RenderMode};
 use pet_security::{
     PermissionDecision, PermissionGateway, PermissionRequest, PermissionSource, LOCK_SCREEN,
 };
@@ -70,8 +70,8 @@ pub fn ensure_default_workspace_seed(db: &MemoryDb, now_ms: i64) -> Result<()> {
         display_name: "皮卡丘".into(),
         render_mode: RenderMode::Procedural,
         pack_path: LocalPath("builtin:pikachu".into()),
-        soul_path: LocalPath("assets-builtin/souls/pikachu/soul.md".into()),
-        soul_sha256: soul::Soul::parse(soul::PIKACHU.as_bytes())?.soul_sha256,
+        soul_path: LocalPath(String::new()),
+        soul_sha256: String::new(),
         is_active: true,
         slot_index: 0,
         enabled: true,
@@ -82,13 +82,13 @@ pub fn ensure_default_workspace_seed(db: &MemoryDb, now_ms: i64) -> Result<()> {
         pet_id: "gengar".into(),
         display_name: "耿鬼".into(),
         pack_path: LocalPath("builtin:gengar".into()),
-        soul_path: LocalPath("assets-builtin/souls/gengar/soul.md".into()),
-        soul_sha256: soul::Soul::parse(soul::GENGAR.as_bytes())?.soul_sha256,
+        soul_path: LocalPath(String::new()),
+        soul_sha256: String::new(),
         slot_index: 1,
         is_active: false,
         ..pikachu.clone()
     };
-    // Maple only has a procedural rig. Do not advertise a nonexistent soul.
+    // Persona SOUL.md is managed externally by Hermes Agent in v0.5.0+.
     let maple = Pet {
         pet_id: "maple".into(),
         display_name: "枫糖".into(),
@@ -353,10 +353,10 @@ fn species(id: &str) -> Result<PetSpecies> {
 }
 
 impl<'a> PetDirector<'a> {
-    pub fn for_workspace(runtime: &'a AgentRuntime<'_>, now: i64) -> Result<Self> {
-        let pet = runtime.db.active_pet()?;
+    pub fn for_workspace(services: &'a HostServices, now: i64) -> Result<Self> {
+        let pet = services.db.active_pet()?;
         Self::new(
-            runtime,
+            services,
             &pet.pet_id,
             species(&pet.pet_id)?,
             DirectorPolicy::default(),

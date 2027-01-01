@@ -1,4 +1,4 @@
-//! [V1-Must] M9 release tests: config migration, Ed25519 updater verification, rollback, and redacted diagnostic ZIP.
+//! [V1-Must] Release tests: config v1-v3->v4 migration, Ed25519 updater verification, rollback, and redacted diagnostic ZIP.
 #![cfg(target_os = "linux")]
 use base64::Engine;
 use pet_agent::{
@@ -7,11 +7,11 @@ use pet_agent::{
         validate_update_endpoints, verify_update_signature, ReleaseError,
     },
     workspace::{Admin, Maintenance, Workspace},
-    AgentRuntime,
+    HostServices,
 };
 use pet_core::CURRENT_CONFIG_VERSION;
-use pet_memory::{Category, MemoryDb, MemoryInput, Source};
-use pet_security::{validate_diagnostic_bundle_clean, validate_diagnostic_text_clean, SecretStore};
+use pet_memory::{MemoryDb, Rule, RuleType};
+use pet_security::{validate_diagnostic_bundle_clean, validate_diagnostic_text_clean};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -23,25 +23,21 @@ use zip::ZipArchive;
 
 fn open_workspace(root: &tempfile::TempDir) -> (Workspace, Arc<MemoryDb>) {
     let db = Arc::new(MemoryDb::open(root.path().join("data/memory.db")).unwrap());
-    let base = AgentRuntime::new(
+    let base = HostServices::new(
         db.clone(),
         Arc::new(pet_platform::mock::MockPlatformAdapter::default()),
     );
-    let secrets = Arc::new(SecretStore::new(Arc::new(
-        pet_platform::InMemorySecretBackend::default(),
-    )));
     let ws = Workspace::new(
         root.path().into(),
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets-builtin/skills"),
         &base,
-        secrets,
+        Arc::new(pet_platform::InMemorySecretBackend::default()),
     )
     .unwrap();
     (ws, db)
 }
 
 #[tokio::test]
-async fn config_v1_migrates_to_current_with_backup_and_preserves_settings() {
+async fn config_v1_migrates_to_v4_with_backup_and_preserves_settings() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("config")).unwrap();
     let v1 = json!({
@@ -87,6 +83,9 @@ async fn config_v1_migrates_to_current_with_backup_and_preserves_settings() {
     assert_eq!(settings["policy"]["volume_dim_percent"], 35);
     assert_eq!(settings["updates"]["auto_check"], true);
     assert_eq!(settings["retention"], json!([30, 90, 180]));
+    assert_eq!(settings["hermes"]["enabled"], false);
+    assert!(settings.get("providers").is_none());
+    assert!(settings.get("voice").is_none());
 
     let v1_bak = fs::read_to_string(root.path().join("config/app.json.v1.bak")).unwrap();
     assert_eq!(
@@ -98,6 +97,50 @@ async fn config_v1_migrates_to_current_with_backup_and_preserves_settings() {
         serde_json::from_str::<Value>(&migrated).unwrap()["config_version"],
         CURRENT_CONFIG_VERSION
     );
+}
+
+#[tokio::test]
+async fn config_v3_from_v040_migrates_to_v4_dropping_legacy_ai_fields() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("config")).unwrap();
+    let v3 = json!({
+        "config_version": 3,
+        "providers": { "openai": { "id": "openai" } },
+        "routes": { "fast": "openai", "strong": null, "fallback": null, "allow_paid_fallback": false, "limits": {} },
+        "servers": { "notes": {} },
+        "voice": { "tts_enabled": true },
+        "policy": {
+            "mode": "strict",
+            "max_rung": "R3",
+            "volume_dim_percent": 40,
+            "grace_seconds": 180,
+            "allow_media_pause": false,
+            "allow_minimize": true,
+            "allow_overlay": true,
+            "allow_lock_screen": false
+        },
+        "retention": [90, 90, 180],
+        "updates": { "auto_check": false },
+        "shortcuts": { "spotlight": "Ctrl+Shift+K" },
+        "stage": { "auto_hide_on_fullscreen": false, "scale_percent": 110, "opacity_percent": 90, "snap_to_edges": true, "lock_position": false, "click_through": false },
+        "stage_anchor": null
+    });
+    fs::write(
+        root.path().join("config/app.json"),
+        serde_json::to_vec_pretty(&v3).unwrap(),
+    )
+    .unwrap();
+
+    let (ws, _) = open_workspace(&root);
+    let settings = ws.admin(Admin::Settings).await.unwrap();
+    assert_eq!(settings["config_version"], 4);
+    assert_eq!(settings["config_warning"], false);
+    assert_eq!(settings["policy"]["mode"], "strict");
+    assert_eq!(settings["updates"]["auto_check"], false);
+    assert_eq!(settings["shortcuts"]["spotlight"], "Ctrl+Shift+K");
+    assert_eq!(settings["stage"]["scale_percent"], 110);
+    assert_eq!(settings["hermes"]["enabled"], false);
+    assert!(root.path().join("config/app.json.v3.bak").is_file());
 }
 
 #[tokio::test]
@@ -177,7 +220,6 @@ fn ed25519_update_verification_enforces_signature_version_and_https() {
         .arg("0.2.0")
         .arg(&artifact_path)
         .output();
-    // Fall back to invoking signer with stdin/env when CLI rejects combining -f and env.
     let sign = match sign {
         Ok(out) if out.status.success() => out,
         _ => Command::new(&tauri_bin)
@@ -219,7 +261,6 @@ fn ed25519_update_verification_enforces_signature_version_and_https() {
         ));
     }
 
-    // Wrong public key must fail verification.
     let other_key = temp.path().join("other.key");
     let other_pub = temp.path().join("other.key.pub");
     let gen2 = Command::new(&tauri_bin)
@@ -239,18 +280,27 @@ fn ed25519_update_verification_enforces_signature_version_and_https() {
 async fn update_backup_two_failure_rollback_and_healthy_confirmation() {
     let root = tempfile::tempdir().unwrap();
     let (ws, db) = open_workspace(&root);
-    let mem_id = db
-        .remember(
-            MemoryInput::new(Category::Fact, "更新前记忆"),
-            Source::UserExplicit,
-            None,
-            100,
-        )
-        .unwrap();
-    ws.prepare_update("0.1.0", "0.2.0").unwrap();
+    db.save_rule(&Rule {
+        id: "water-pre".into(),
+        rule_type: RuleType::DrinkWater,
+        title: "更新前提醒".into(),
+        description: None,
+        schedule_json: json!({"minutes": 60}),
+        verification_json: json!({}),
+        intervention_mode: None,
+        max_escalation_rung: 2,
+        enabled: true,
+        last_triggered_ms: None,
+        next_due_ms: None,
+        created_by: "user".into(),
+        created_at_ms: 100,
+        updated_at_ms: 100,
+    })
+    .unwrap();
+    ws.prepare_update("0.4.0", "0.5.0").unwrap();
 
     // Mutate both DB and config as if the new version ran partially.
-    db.purge_memory(&mem_id).unwrap();
+    db.delete_rule("water-pre").unwrap();
     ws.admin(Admin::SaveUpdates {
         updates: pet_agent::workspace::UpdateSettings { auto_check: false },
     })
@@ -264,20 +314,18 @@ async fn update_backup_two_failure_rollback_and_healthy_confirmation() {
     let second = record_startup_attempt(root.path()).unwrap().unwrap();
     assert_eq!(second.failed_starts, 2);
     assert!(second.rollback_recommended);
-    // Healthy confirmation must NOT silently dismiss once rollback is recommended.
     assert!(!confirm_startup_healthy(root.path(), false).unwrap());
 
     ws.set_pending_update(Some(second));
     ws.maintain(Maintenance::RollbackUpdate).await.unwrap();
 
     let (ws_after, db_after) = open_workspace(&root);
-    assert_eq!(db_after.memory(&mem_id).unwrap().data.content, "更新前记忆");
+    assert_eq!(db_after.rule("water-pre").unwrap().title, "更新前提醒");
     let settings = ws_after.admin(Admin::Settings).await.unwrap();
     assert_eq!(settings["updates"]["auto_check"], true);
     assert!(settings["pending_update"].is_null());
 
-    // Healthy first start clears pending update marker cleanly.
-    ws_after.prepare_update("0.1.0", "0.1.1").unwrap();
+    ws_after.prepare_update("0.4.0", "0.4.1").unwrap();
     let one = record_startup_attempt(root.path()).unwrap().unwrap();
     assert_eq!(one.failed_starts, 1);
     assert!(confirm_startup_healthy(root.path(), false).unwrap());
@@ -288,12 +336,22 @@ async fn update_backup_two_failure_rollback_and_healthy_confirmation() {
 async fn diagnostic_zip_redacts_secrets_contacts_and_user_paths() {
     let root = tempfile::tempdir().unwrap();
     let (ws, db) = open_workspace(&root);
-    db.remember(
-        MemoryInput::new(Category::Fact, "绝密私人记忆内容不应导出"),
-        Source::UserExplicit,
-        None,
-        10,
-    )
+    db.save_rule(&Rule {
+        id: "private-rule".into(),
+        rule_type: RuleType::CustomSchedule,
+        title: "绝密提醒标题不应导出".into(),
+        description: None,
+        schedule_json: json!({"minutes": 60}),
+        verification_json: json!({}),
+        intervention_mode: None,
+        max_escalation_rung: 1,
+        enabled: true,
+        last_triggered_ms: None,
+        next_due_ms: None,
+        created_by: "user".into(),
+        created_at_ms: 10,
+        updated_at_ms: 10,
+    })
     .unwrap();
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -314,7 +372,6 @@ async fn diagnostic_zip_redacts_secrets_contacts_and_user_paths() {
         Some("mail alice@example.com tel 13812345678"),
     )
     .unwrap();
-    // Simulate a raw unredacted file already sitting on disk in logs/.
     fs::write(
         root.path().join("logs/app-2099-01-01.log"),
         r"raw sk-secret123 alice@example.com 13812345678 C:\Users\alice\x /home/alice/y",
@@ -343,7 +400,7 @@ async fn diagnostic_zip_redacts_secrets_contacts_and_user_paths() {
             validate_diagnostic_text_clean(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
         }
         for forbidden in [
-            "绝密私人记忆内容不应导出",
+            "绝密提醒标题不应导出",
             "sk-secret123",
             "alice@example.com",
             "13812345678",
@@ -420,7 +477,7 @@ async fn v2_migration_preserves_preferences_and_merges_stage_edits() {
         backup
     );
     let loaded = ws.admin(Admin::Settings).await.unwrap();
-    assert_eq!(loaded["config_version"], 3);
+    assert_eq!(loaded["config_version"], 4);
     assert_eq!(loaded["updates"]["auto_check"], false);
     assert_eq!(loaded["config_warning"], false);
     assert!(!ws.auto_hide_on_fullscreen());
@@ -575,7 +632,7 @@ async fn background_preferences_never_overwrite_broken_config_or_reenable_networ
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("config/app.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let broken = br#"{"config_version":3,"stage":{"scale_percent":300}}"#;
+    let broken = br#"{"config_version":4,"stage":{"scale_percent":300}}"#;
     fs::write(&path, broken).unwrap();
     let (ws, _) = open_workspace(&root);
     assert!(ws.admin(Admin::Settings).await.unwrap()["config_warning"]

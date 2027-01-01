@@ -1,9 +1,8 @@
-use pet_core::{BillingSource, RiskLevel, RouteTier};
-use pet_memory::{
-    CallStatus, Category, MemoryDb, MemoryInput, PortableFormat, PruneReport, Source, Visibility,
-};
+use pet_core::RiskLevel;
+use pet_memory::{CallStatus, MemoryDb, PruneReport};
 use pet_security::*;
 use rusqlite::{params, Connection};
+
 type Test = Result<(), Box<dyn std::error::Error>>;
 const DAY: i64 = 86_400_000;
 
@@ -44,101 +43,18 @@ fn persistent_authority_and_revocation() -> Test {
 }
 
 #[test]
-fn utc_buckets_and_sliding_counts_match_memory() -> Test {
+fn prune_only_finished_and_expired_records_and_export_core_redacted() -> Test {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("memory.db");
     let db = MemoryDb::open(&path)?;
-    let mem = InMemoryUsageLedgerStore::default();
-    let feb = 31 * DAY;
-    for (i, offset) in [-DAY, -3_600_000, -60_000, -59_999, 0, 1, DAY]
-        .into_iter()
-        .enumerate()
-    {
-        let r = UsageRecord {
-            id: i.to_string(),
-            provider_id: if i == 5 { "b" } else { "a" }.into(),
-            billing_source: BillingSource::SubscriptionCli,
-            route_tier: RouteTier::FastBanter,
-            input_tokens: 5,
-            output_tokens: 3,
-            estimated_cost_usd: 0.25,
-            status: if i == 3 {
-                UsageStatus::Error
-            } else {
-                UsageStatus::Ok
-            },
-            created_at_ms: feb + offset,
-        };
-        db.append_usage(&r)?;
-        mem.append_usage(&r)?;
-        assert_eq!(db.usage_record(&r.id)?.as_ref(), Some(&r));
-        assert!(db.append_usage(&r).is_err());
-    }
-    let conn = Connection::open(&path)?;
-    let buckets: (String, String) = conn.query_row(
-        "SELECT day_bucket,month_bucket FROM provider_usage_ledger WHERE id=?1",
-        ["4"],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    assert_eq!(buckets, ("1970-02-01".into(), "1970-02".into()));
-    let expected = UsageTotals {
-        daily_tokens: 8,
-        monthly_tokens: 8,
-        daily_usd: 0.25,
-        monthly_usd: 0.25,
-        rpm: 2,
-        rph: 3,
-    };
-    assert_eq!(db.usage_totals(None, feb)?, expected);
-    for time in [feb - 1, feb, feb + 1, feb + DAY] {
-        for provider in [None, Some("a"), Some("b"), Some("absent")] {
-            assert_eq!(
-                db.usage_totals(provider, time)?,
-                mem.usage_totals(provider, time)?
-            );
-        }
-    }
-    let ledger = BudgetLedger::new(
-        &db,
-        BudgetLimits {
-            daily_tokens: Some(8),
-            ..Default::default()
-        },
-    );
-    let mut attempt = db.usage_record("4")?.unwrap();
-    attempt.id = "blocked".into();
-    assert_eq!(
-        ledger.preflight(&attempt)?,
-        BudgetCheckResult::Blocked100Pct
-    );
-    assert_eq!(
-        db.usage_record("blocked")?.unwrap().status,
-        UsageStatus::BudgetBlocked
-    );
-    assert_eq!(db.usage_totals(None, feb)?, expected);
-    Ok(())
-}
-
-#[test]
-fn prune_only_finished_and_expired_records() -> Test {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("memory.db");
-    let soul = dir.path().join("soul.md");
-    std::fs::write(&soul, "preserve")?;
-    let db = MemoryDb::open(&path)?;
-    let id = db.remember(
-        MemoryInput::new(Category::Impression, "pinned sk-hidden"),
-        Source::UserExplicit,
-        None,
-        0,
-    )?;
-    db.set_pinned(&id, true, 1)?;
     let conn = Connection::open(&path)?;
     conn.execute_batch("INSERT INTO pets(pet_id,display_name,render_mode,pack_path,soul_path,soul_sha256,created_at_ms,updated_at_ms)
-        VALUES('p','pet','procedural','pack','soul.md','sha',0,0);
+        VALUES('p','pet','procedural','pack','','',0,0);
         INSERT INTO conversations(id,pet_id,channel,started_at_ms,updated_at_ms) VALUES('c','p','bubble',0,0);
         INSERT INTO tasks(id,origin,goal,status,created_at_ms,updated_at_ms) VALUES('t','user_prompt','goal','running',0,0);
-        INSERT INTO task_runs(id,task_id,status,started_at_ms) VALUES('r','t','running',0);")?;
+        INSERT INTO task_runs(id,task_id,status,started_at_ms) VALUES('r','t','running',0);
+        INSERT INTO audit_events(id,category,severity,actor,summary_redacted,metadata_json,created_at_ms)
+        VALUES('a1','reminder','info','system','secret sk-hidden','{}',10);")?;
     for (key, end) in [("past", Some(1)), ("edge", Some(10 * DAY)), ("open", None)] {
         conn.execute("INSERT INTO presence_sessions(id,state,confidence,evidence_json,started_at_ms,ended_at_ms)
             VALUES(?1,'Unknown',0,'{}',0,?2)",params![key,end])?;
@@ -188,12 +104,9 @@ fn prune_only_finished_and_expired_records() -> Test {
         )?,
         0
     );
-    assert!(db.memory(&id)?.data.pinned);
-    assert_eq!(std::fs::read_to_string(&soul)?, "preserve");
-    for format in [PortableFormat::Json, PortableFormat::JsonLines] {
-        let export = db.export_memories(format, Visibility::NormalOnly)?;
-        assert!(export.contains("[REDACTED_SECRET]"));
-        validate_export_bundle_clean(&export)?;
-    }
+    let export = db.export_core_data()?;
+    assert!(export.contains("[REDACTED_SECRET]"));
+    assert!(!export.contains("sk-hidden"));
+    validate_export_bundle_clean(&export)?;
     Ok(())
 }

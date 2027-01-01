@@ -2,28 +2,16 @@ import { kinds } from "../../DirectorPanel";
 import * as ipc from "../../ipc";
 import { useDashboard, useRead } from "./session";
 import { Tag } from "./shared";
+
 export function Today() {
   const { director } = useDashboard();
   const day = new Date().setHours(0, 0, 0, 0);
   const key = day + ":" + (director?.active?.run_id ?? "");
   const rules = useRead(ipc.listRules, key);
   const history = useRead(ipc.timeline, key);
-  // Timeline is capped at 200 and does not include rule_id. Group reminder runs in
-  // the read-only sandbox so an unrelated user prompt cannot inflate these counts.
-  const summary = useRead(
-    () =>
-      ipc.memorySqlQuery(
-        "SELECT r.rule_type, tr.verification_class, count(tr.id) FROM task_runs tr " +
-          "JOIN tasks t ON t.id=tr.task_id LEFT JOIN rules r ON t.rule_id=r.id " +
-          "WHERE t.origin='rule_trigger' AND tr.started_at_ms >= " +
-          day +
-          " GROUP BY r.rule_type, tr.verification_class",
-      ),
-    key,
-  );
+  const summaries = director?.reminders;
   const today = history.data?.task_runs.filter((r) => r.started_at_ms >= day);
-  const error = rules.error || history.error || summary.error;
-  const rows = summary.data?.rows;
+  const error = rules.error || history.error;
   return (
     <section>
       <div className="spread">
@@ -44,19 +32,19 @@ export function Today() {
           </thead>
           <tbody>
             {[...Object.keys(kinds), "other"].map((k) => {
-              const group = rows?.filter(([type]) =>
-                k === "other" ? !Object.hasOwn(kinds, String(type)) : type === k,
+              const group = summaries?.filter((s) =>
+                k === "other" ? !Object.hasOwn(kinds, s.rule_type) : s.rule_type === k,
               );
-              const sum = (v?: string) =>
-                group?.reduce((n, [, cls, count]) => n + (!v || cls === v ? Number(count) : 0), 0) ?? "—";
+              const sum = (pick: (s: ipc.RuleScheduleSummary) => number) =>
+                group?.reduce((n, s) => n + pick(s), 0) ?? "—";
               return (
                 <tr key={k}>
                   <td>{k === "other" ? "其他" : kinds[k as ipc.ReminderKind][0]}</td>
-                  <td>{sum()}</td>
-                  <td>{sum("user_confirmed")}</td>
-                  <td>{sum("system_inferred")}</td>
-                  <td>{sum("countdown_completed")}</td>
-                  <td>{sum("skipped")}</td>
+                  <td>{sum((s) => s.triggered_today)}</td>
+                  <td>{sum((s) => s.confirmed_today)}</td>
+                  <td>{sum((s) => s.inferred_today)}</td>
+                  <td>{sum((s) => s.countdown_today)}</td>
+                  <td>{sum((s) => s.skipped_today)}</td>
                 </tr>
               );
             })}

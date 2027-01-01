@@ -1,5 +1,7 @@
 # 00. 总体架构与工程骨架
 
+> **v0.5.0 架构变更声明**：自 `v0.5.0` 起，DesktopPokemon 移除自建 AI Provider（`pet-providers`）、自建语音管线（`pet-voice`）、自建 Skills 系统（`pet-skills`）、自建外部 MCP Client（`pet-mcp`）、AI 记忆浏览器 / 只读 SQL 沙箱与本地 `soul.md` 热重载编辑器。所有 AI 对话、人格（`SOUL.md`）、长期记忆与语音能力统一委托给用户本机安装的 **Hermes Agent**，并通过默认关闭的 `hermes.enabled = false` 开关控制。本文保留以下 V1 历史背景，现行 `v0.5.0` 核心领域层已精简为 7 个 crate（`pet-core`、`pet-platform`、`pet-security`、`pet-memory`、`pet-presence`、`pet-behavior`、`pet-agent`），合并阶段新增第 8 个领域 crate `pet-hermes` 负责与 Hermes Gateway 及反向本地 MCP 桥接通信。
+>
 > **权威范围**：产品定位、V1 范围分层与非目标、系统架构图、Rust Workspace Crate DAG、可选 Sidecar 扩展接口、异步与生命周期治理、跨平台开发/验收流、Windows 目录规范。  
 > **关联文档**：安全与隐私见 [06-security-privacy-and-permissions.md](./06-security-privacy-and-permissions.md)；路线图见 [05-codex-execution-roadmap.md](./05-codex-execution-roadmap.md)；性能预算与发布运维见 [07-testing-performance-and-release.md](./07-testing-performance-and-release.md)。
 
@@ -9,9 +11,9 @@
 
 **DesktopPokemon** 是一款面向 Windows 11 的低占用、常驻型 3D 宝可梦桌面宠物 Agent 应用：
 
-- **可配置 AI 大脑**：支持多协议 API Key、本地 Ollama 模型、以及通过纯推理子进程桥接复用本机已登录订阅（Codex CLI / Claude Code CLI / Gemini CLI / 自定义 CLI 模板），并支持 MCP 外挂工具与多模型分级路由。
-- **零 Token 陪伴与健康督察**：日常心跳、在席监测、自主行为与情绪变化由本地 Rust 状态机零 Token 驱动；断网或超预算时依赖本地台词库确保健康提醒不中断。
-- **有灵魂、有证据记忆的伙伴**：静态可热重载 `soul.md` 定义人格与技能风格；嵌入式 SQLite（WAL + FTS5）沉淀共享用户事实、任务审计与分宠关系账本，支持受控只读 SQL 精确追溯历史任务细节。
+- **Hermes 统一 AI 大脑（v0.5.0，默认关闭）**：通过 `HermesSettings`（`enabled: false`、`pet_profiles`、`voice_auto_send`、`voice_auto_tts`、`voice_remote_disclosed`、`mcp_bridge_enabled`）按需接入本机 Hermes Agent；未接入时零 AI 依赖运行 3D 桌宠与智能提醒。
+- **零 Token 陪伴与健康督察**：日常心跳、在席监测、自主行为与情绪变化由本地 Rust 状态机零 Token 驱动；静态内置离线台词库（`pet-memory::dialogue`）保证无 Hermes 时提醒依然生动。
+- **轻量持久化与 v0.4.0 兼容**：`migrations/0001_init.sql` 原样保留，打开既有 `v0.4.0` `memory.db` 不丢表、不破坏提醒/在席/干预/状态/审计数据。
 - **成品级 3D 与技能反馈**：纯 Three.js/WebGL 程序化曲面建模、骨骼动画、表情系统与定制 Toon Shader（首批皮卡丘、耿鬼，预留 `.glb` 热替换与扩展包），搭配双层透明窗与 Web Audio 合成音效。
 - **安全可控的系统执行**：统一 `PermissionGateway` 治理 L0/L1/L1-OptIn/L2 操作，标准非管理员运行，支持温柔/标准/严格/自律/勿扰 5 档模式与紧急解除热键。
 

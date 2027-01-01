@@ -1,5 +1,7 @@
 # 01. Agent 执行闭环、多协议模型、MCP 与语音规格
 
+> **v0.5.0 架构变更声明（Hermes-Only）**：自 `v0.5.0` 起，DesktopPokemon 已移除 `pet-providers`、`pet-mcp`、`pet-skills`、`pet-voice` 及 `AgentRuntime` / `LivePlanner` / 自建工具执行闭环；配置版本升至 `v4`（自动备份 `v1`–`v3` `app.json` 并迁移清理旧 `providers`/`routes`/`servers`/`voice` 字段，新增默认关闭的 `hermes` 配置块）。对话、工具审批、人格（`SOUL.md`）、记忆与 PTT/TTS 语音全部由本机 **Hermes Agent** 承担（经 `pet-hermes` crate 通过 `hermes-gateway-v1` WebSocket 接入）；桌宠控制面通过仅绑定 `127.0.0.1`、带随机 Bearer Token 的反向本地 MCP 桥接按需开放（`hermes.mcp_bridge_enabled` 默认 `false`）。`pet-agent` 现保留 `HostServices`、`PetDirector`（全部 v0.4.0 智能提醒）、`VerificationGate`、`reconcile_on_startup`、`packs`、`release` 与精简版 `Workspace`。下文为历史 V1 设计存档，供追溯核验与恢复语义使用。
+>
 > **权威范围**：`pet-agent` 11 步执行闭环与核验门禁、`pet-providers` HTTP/SSE 与纯推理 CLI 桥接、多模型路由与零 Token 降级、`pet-mcp` 客户端、`pet-voice` Push-to-Talk 语音管线。  
 > **关联文档**：安全/沙箱/预算不变量见 [06-security-privacy-and-permissions.md](./06-security-privacy-and-permissions.md)；SQL 只读/写接口见 [02-sqlite-memory-and-soul.md](./02-sqlite-memory-and-soul.md)；Skills 渐进加载见 [08-skills-and-behavior-system.md](./08-skills-and-behavior-system.md)；核验分类在提醒领域的映射见 [03-presence-reminders-permissions.md](./03-presence-reminders-permissions.md)。
 

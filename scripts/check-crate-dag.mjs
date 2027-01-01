@@ -20,10 +20,6 @@ const allowed = {
   "pet-memory": ["pet-core", "pet-security"],
   "pet-presence": ["pet-core", "pet-platform"],
   "pet-behavior": ["pet-core"],
-  "pet-providers": ["pet-core", "pet-security", "pet-platform"],
-  "pet-mcp": ["pet-core", "pet-security", "pet-platform"],
-  "pet-skills": ["pet-core", "pet-security"],
-  "pet-voice": ["pet-core", "pet-security", "pet-platform"],
 };
 allowed["pet-agent"] = Object.keys(allowed);
 
@@ -44,7 +40,7 @@ function checkBoundary(from, to, categories = []) {
   }
   if (from === "pet-behavior") {
     const http = httpCrates.has(to) || categories.includes("web-programming::http-client");
-    check(to !== "pet-providers" && !http, from + " cannot depend on " + to);
+    check(!http, from + " cannot depend on " + to);
   }
 }
 

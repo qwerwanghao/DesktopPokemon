@@ -3,8 +3,6 @@ import { petLabels } from "../../engine3d/types";
 import * as ipc from "../../ipc";
 import { Collapse } from "../shared/Collapse";
 import { Icon } from "../shared/icons";
-import { Explorer } from "./Explorer";
-import { Trust } from "./Trust";
 import { Bundles, Privacy } from "./Privacy";
 import { Today } from "./Today";
 import { DesktopSettings } from "./DesktopSettings";
@@ -107,7 +105,7 @@ function Studio() {
     </Suspense>
   );
 }
-const tabs = ["SQL 与审计", "Skills 与 MCP", "3D QA Lab", "系统诊断与清除"];
+const tabs = ["今日核验", "3D QA Lab", "系统诊断与清除"];
 export function Settings({ configure }: { configure: () => void }) {
   const { settings: s, director, platform } = useDashboard();
   const { run, disabled } = useAction();
@@ -118,11 +116,7 @@ export function Settings({ configure }: { configure: () => void }) {
   const [hotkeyNote, setHotkeyNote] = useState("");
   const currentHotkey = s?.shortcuts.spotlight ?? DEFAULT_HOTKEY;
   const recovery = director?.recovery;
-  const ready = s?.providers.some(
-    ({ config, descriptor, has_secret }) =>
-      [s.routes.fast, s.routes.strong].includes(config.id) &&
-      (descriptor.auth_mode !== "api_key_dpapi" || has_secret),
-  );
+  const hermesEnabled = s?.hermes.enabled ?? false;
   function applyHotkey(next: string) {
     setRecording(false);
     setHotkeyNote("");
@@ -159,13 +153,13 @@ export function Settings({ configure }: { configure: () => void }) {
       <div className="pairs">
         <section>
           <div className="spread">
-            <h2>AI 助手</h2>
-            <Icon name="waveform" />
+            <h2>Hermes 助手</h2>
+            <Icon name="chat" />
           </div>
           <div className="spread">
-            <Tag tone={ready ? "good" : ""}>{ready ? "已就绪" : "未配置"}</Tag>
+            <Tag tone={hermesEnabled ? "good" : ""}>{hermesEnabled ? "已开启" : "默认关闭"}</Tag>
             <button onClick={configure}>
-              前往 AI 与语音
+              前往 Hermes
               <Icon name="next" size={16} />
             </button>
           </div>
@@ -261,15 +255,9 @@ export function Settings({ configure }: { configure: () => void }) {
       </section>
       {developer && (
         <div key={index} className="stack page">
-          {index === 0 && (
-            <>
-              <Explorer />
-              <Today />
-            </>
-          )}
-          {index === 1 && <Trust />}
-          {index === 2 && <Studio />}
-          {index === 3 && (
+          {index === 0 && <Today />}
+          {index === 1 && <Studio />}
+          {index === 2 && (
             <>
               {platform === null && (
                 <div className="actions">

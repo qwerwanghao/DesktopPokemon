@@ -1,16 +1,13 @@
 //! [V1-Must] Trusted host repositories. No dynamic SQL or agent access.
-use crate::{MemoryDb, Result};
-use pet_security::{
-    usage_buckets, PermissionGrantRecord, PermissionGrantStore, RetentionPolicy, StoreError,
-    UsageLedgerStore, UsageRecord, UsageTotals,
-};
+use crate::{MemoryDb, MemoryError, Result};
+use pet_security::{PermissionGrantRecord, PermissionGrantStore, RetentionPolicy, StoreError};
 use rusqlite::{params, Row};
 use serde::{de::DeserializeOwned, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 type StoreResult<T> = std::result::Result<T, StoreError>;
 
-// Do not forward backend error strings or offending values to the Agent.
+// Do not forward backend error strings or offending values to callers.
 fn unavailable<T>(_: T) -> StoreError {
     StoreError::Unavailable
 }
@@ -76,109 +73,15 @@ impl PermissionGrantStore for MemoryDb {
     }
 }
 
-fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<u64> {
-    let value: i64 = row.get(index)?;
-    value
-        .try_into()
-        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
-}
-
-impl UsageLedgerStore for MemoryDb {
-    fn append_usage(&self, r: &UsageRecord) -> StoreResult<()> {
-        r.validate()?;
-        let (day, month) = usage_buckets(r.created_at_ms)?;
-        self.write().map_err(unavailable)?.execute(
-            "INSERT INTO provider_usage_ledger(id,provider_id,billing_source,route_tier,input_tokens,output_tokens,
-                estimated_cost_usd,day_bucket,month_bucket,status,created_at_ms)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![
-                r.id, r.provider_id, encode(r.billing_source)?, encode(r.route_tier)?,
-                i64::try_from(r.input_tokens).map_err(unavailable)?,
-                i64::try_from(r.output_tokens).map_err(unavailable)?,
-                r.estimated_cost_usd, day, month, encode(r.status)?, r.created_at_ms,
-            ],
-        ).map_err(unavailable)?;
-        Ok(())
-    }
-    fn usage_record(&self, id: &str) -> StoreResult<Option<UsageRecord>> {
-        let c = self.read().map_err(unavailable)?;
-        let mut stmt = c
-            .prepare("SELECT * FROM provider_usage_ledger WHERE id=?1")
-            .map_err(unavailable)?;
-        let mut rows = stmt.query([id]).map_err(unavailable)?;
-        let Some(r) = rows.next().map_err(unavailable)? else {
-            return Ok(None);
-        };
-        Ok(Some(UsageRecord {
-            id: r.get("id").map_err(unavailable)?,
-            provider_id: r.get("provider_id").map_err(unavailable)?,
-            billing_source: decode(r, "billing_source")?,
-            route_tier: decode(r, "route_tier")?,
-            input_tokens: r
-                .get::<_, i64>("input_tokens")
-                .map_err(unavailable)?
-                .try_into()
-                .map_err(unavailable)?,
-            output_tokens: r
-                .get::<_, i64>("output_tokens")
-                .map_err(unavailable)?
-                .try_into()
-                .map_err(unavailable)?,
-            estimated_cost_usd: r.get("estimated_cost_usd").map_err(unavailable)?,
-            status: decode(r, "status")?,
-            created_at_ms: r.get("created_at_ms").map_err(unavailable)?,
-        }))
-    }
-
-    fn usage_totals(&self, provider: Option<&str>, now_ms: i64) -> StoreResult<UsageTotals> {
-        let (day, month) = usage_buckets(now_ms)?;
-        let (_, prior) = usage_buckets(now_ms - 3_600_000)?;
-        // At midnight the previous month can still contribute to both rates.
-        // Bound the scan by indexed bucket, not the lifetime of the ledger.
-        self.read()
-            .map_err(unavailable)?
-            .query_row(
-                "SELECT
-                COALESCE(SUM(input_tokens+output_tokens) FILTER(WHERE day_bucket=?1),0),
-                COALESCE(SUM(input_tokens+output_tokens) FILTER(WHERE month_bucket=?2),0),
-                TOTAL(estimated_cost_usd) FILTER(WHERE day_bucket=?1),
-                TOTAL(estimated_cost_usd) FILTER(WHERE month_bucket=?2),
-                COUNT(*) FILTER(WHERE created_at_ms>?4),
-                COUNT(*) FILTER(WHERE created_at_ms>?5)
-             FROM provider_usage_ledger WHERE month_bucket IN (?2,?3) AND created_at_ms<=?6
-                AND (?7 IS NULL OR provider_id=?7) AND status IN ('ok','error')",
-                params![
-                    day,
-                    month,
-                    prior,
-                    now_ms - 60_000,
-                    now_ms - 3_600_000,
-                    now_ms,
-                    provider
-                ],
-                |r| {
-                    Ok(UsageTotals {
-                        daily_tokens: count(r, 0)?,
-                        monthly_tokens: count(r, 1)?,
-                        daily_usd: r.get(2)?,
-                        monthly_usd: r.get(3)?,
-                        rpm: count(r, 4)?,
-                        rph: count(r, 5)?,
-                    })
-                },
-            )
-            .map_err(unavailable)
-    }
-}
-
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PruneReport {
     pub presence_sessions: usize,
     pub tool_calls: usize,
     pub messages: usize,
 }
+
 impl MemoryDb {
-    /// Leave open sessions, running calls, conversations and all memories intact.
+    /// Leave open sessions, running calls, rules, and legacy memories intact.
     /// The migration's messages_ad trigger updates FTS in this same transaction.
     pub fn prune_expired_telemetry(
         &self,
@@ -201,5 +104,93 @@ impl MemoryDb {
         };
         tx.commit()?;
         Ok(report)
+    }
+
+    /// Export redacted core tables (pet state, reminder rules, recent task runs,
+    /// presence sessions, and audit events) for user privacy review and migration.
+    pub fn export_core_data(&self) -> Result<String> {
+        let conn = self.read()?;
+        let pet_states: Vec<Value> = conn
+            .prepare("SELECT pet_id, valence, arousal, primary_emotion, energy, bond_score, compliance_streak, updated_at_ms FROM pet_state ORDER BY pet_id")?
+            .query_map([], |r| {
+                Ok(json!({
+                    "pet_id": r.get::<_, String>(0)?,
+                    "valence": r.get::<_, f64>(1)?,
+                    "arousal": r.get::<_, f64>(2)?,
+                    "primary_emotion": r.get::<_, String>(3)?,
+                    "energy": r.get::<_, f64>(4)?,
+                    "bond_score": r.get::<_, f64>(5)?,
+                    "compliance_streak": r.get::<_, i64>(6)?,
+                    "updated_at_ms": r.get::<_, i64>(7)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let rules: Vec<Value> = conn
+            .prepare("SELECT id, rule_type, title, schedule_json, enabled, last_triggered_ms, next_due_ms, updated_at_ms FROM rules ORDER BY id")?
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "rule_type": r.get::<_, String>(1)?,
+                    "title": r.get::<_, String>(2)?,
+                    "schedule_json": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or(Value::Null),
+                    "enabled": r.get::<_, bool>(4)?,
+                    "last_triggered_ms": r.get::<_, Option<i64>>(5)?,
+                    "next_due_ms": r.get::<_, Option<i64>>(6)?,
+                    "updated_at_ms": r.get::<_, i64>(7)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let presence: Vec<Value> = conn
+            .prepare("SELECT id, state, confidence, started_at_ms, ended_at_ms FROM presence_sessions ORDER BY started_at_ms DESC LIMIT 500")?
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "state": r.get::<_, String>(1)?,
+                    "confidence": r.get::<_, f64>(2)?,
+                    "started_at_ms": r.get::<_, i64>(3)?,
+                    "ended_at_ms": r.get::<_, Option<i64>>(4)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let task_runs: Vec<Value> = conn
+            .prepare("SELECT id, task_id, status, verification_class, escalation_rung, started_at_ms, finished_at_ms FROM task_runs ORDER BY started_at_ms DESC LIMIT 500")?
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "task_id": r.get::<_, String>(1)?,
+                    "status": r.get::<_, String>(2)?,
+                    "verification_class": r.get::<_, Option<String>>(3)?,
+                    "escalation_rung": r.get::<_, i64>(4)?,
+                    "started_at_ms": r.get::<_, i64>(5)?,
+                    "finished_at_ms": r.get::<_, Option<i64>>(6)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let audits: Vec<Value> = conn
+            .prepare("SELECT id, category, severity, actor, summary_redacted, created_at_ms FROM audit_events ORDER BY created_at_ms DESC LIMIT 500")?
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "category": r.get::<_, String>(1)?,
+                    "severity": r.get::<_, String>(2)?,
+                    "actor": r.get::<_, String>(3)?,
+                    "summary_redacted": r.get::<_, String>(4)?,
+                    "created_at_ms": r.get::<_, i64>(5)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let bundle = crate::redact::json(
+            &json!({
+                "pet_states": pet_states,
+                "rules": rules,
+                "presence_sessions": presence,
+                "task_runs": task_runs,
+                "audit_events": audits,
+            }),
+            &*self.redactor,
+        );
+        let text = serde_json::to_string_pretty(&bundle)?;
+        pet_security::validate_export_bundle_clean(&text).map_err(MemoryError::Invalid)?;
+        Ok(text)
     }
 }

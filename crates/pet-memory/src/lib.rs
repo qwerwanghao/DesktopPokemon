@@ -1,25 +1,19 @@
 //! [V1-Must] Synchronous SQLite repositories. Run blocking work off the UI thread.
-//! Only expose scoped search and sandbox queries to the Agent after gateway evaluation.
-//! The remaining APIs (including export and restore) are trusted host operations.
+//! Schema 0001_init.sql is preserved verbatim for full backward compatibility with v0.4.0 databases.
 
+pub mod dialogue;
 mod engine;
-mod memory;
 mod redact;
 mod repositories;
-mod sandbox;
 mod security;
-pub use security::PruneReport;
-pub mod semantic;
-pub mod soul;
 
 pub use engine::{
     latest_pending_volume_snapshot, restore_database, restore_database_with_migrations, MemoryDb,
     MigrationStep,
 };
-pub use memory::*;
 pub use redact::{DefaultSecretRedactor, TextRedactor};
 pub use repositories::*;
-pub use sandbox::{sandbox_schema_prompt, SandboxCallerScope, SandboxQueryResult};
+pub use security::PruneReport;
 
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 pub const DOMAIN_DEPENDENCIES: &[&str] = &[pet_core::CRATE_NAME, pet_security::CRATE_NAME];
@@ -44,14 +38,6 @@ pub enum MemoryError {
     InvalidState,
     #[error("database lock poisoned")]
     Poisoned,
-    #[error("SQL rejected by sandbox")]
-    QueryRejected,
-    #[error("SQL execution timed out")]
-    Timeout,
-    #[error("file watcher: {0}")]
-    Watch(#[from] notify::Error),
-    #[error("soul frontmatter: {0}")]
-    Yaml(#[from] serde_yaml_ng::Error),
 }
 
 type Result<T> = std::result::Result<T, MemoryError>;

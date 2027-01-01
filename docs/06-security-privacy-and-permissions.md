@@ -1,5 +1,7 @@
 # 06. 安全边界、统一权限网关与隐私数据治理规格
 
+> **v0.5.0 架构变更声明**：自 `v0.5.0` 起，`pet-security` 已精简并移除自建模型预算账本（`budget.rs`）、自建 CLI 隔离策略（`isolation.rs`）与自建 API Key DPAPI 存储封装（`secrets.rs`），保留 `PermissionGateway`（提醒干预模式、锁屏独立 Opt-In、UIPI 降级与显式拒绝）、`Redactor`（全路径/诊断包脱敏）与隐私保留/清除策略。卸载与恢复出厂仍通过 `pet_platform::SecretBackend` 清理遗留 `DesktopPokemon/*` DPAPI 凭据条目。Hermes 接入默认关闭（`hermes.enabled = false`），`pet_profiles` 严格限制为 `[a-zA-Z0-9_-]{1,64}`；反向本地 MCP 桥接默认关闭（`mcp_bridge_enabled = false`），开启时仅监听 `127.0.0.1` 并强制校验每会话随机 Bearer Token 与 `Origin`/Host；Hermes Gateway attach ticket 严禁落盘或输出到日志。
+>
 > **权威范围**：`PermissionGateway` 与 L0/L1/L1-OptIn/L2 风险分级、权限不自动升级不变量、CLI/MCP/Skills/路由安全边界、DPAPI 凭据管理、预算与速率限制、隐私数据分类与脱敏/保留/导出/清除治理。  
 > **关联文档**：Agent 调用流见 [01-agent-providers-mcp-voice.md](./01-agent-providers-mcp-voice.md)；SQLite 只读 Authorizer 见 [02-sqlite-memory-and-soul.md](./02-sqlite-memory-and-soul.md)；干预模式与 UIPI 场景见 [03-presence-reminders-permissions.md](./03-presence-reminders-permissions.md)。
 

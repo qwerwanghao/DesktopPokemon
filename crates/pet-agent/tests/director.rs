@@ -1,7 +1,7 @@
 //! [V1-Must] Virtual time, real SQLite and gateway, scripted platform.
 use async_trait::async_trait;
 use pet_agent::{
-    AgentRuntime, DirectorAction::*, DirectorContext, DirectorPolicy, DirectorTick, PetDirector,
+    DirectorAction::*, DirectorContext, DirectorPolicy, DirectorTick, HostServices, PetDirector,
 };
 use pet_behavior::{BehaviorEvent, FpsTier, PetSpecies};
 use pet_core::{
@@ -18,7 +18,7 @@ use pet_memory::{
 use pet_platform::{mock::MockPlatformAdapter, *};
 use pet_security::{
     CustomPolicy, GrantDecision, GrantScope, PermissionGrantRecord, PermissionGrantStore, Rung,
-    UsageLedgerStore, UsageTotals, LOCK_SCREEN,
+    LOCK_SCREEN,
 };
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,7 @@ impl PlatformAdapter for Probe {
 }
 
 struct Fixture {
-    runtime: AgentRuntime<'static>,
+    services: HostServices,
     db: Arc<MemoryDb>,
     platform: Arc<Probe>,
     _dir: tempfile::TempDir,
@@ -157,9 +157,9 @@ impl Fixture {
             db: db.clone(),
             calls: Mutex::default(),
         });
-        let runtime = AgentRuntime::new(db.clone(), platform.clone());
+        let services = HostServices::new(db.clone(), platform.clone());
         Self {
-            runtime,
+            services,
             db,
             platform,
             _dir: dir,
@@ -167,7 +167,7 @@ impl Fixture {
     }
     fn director(&self, mode: InterventionMode) -> PetDirector<'_> {
         PetDirector::new(
-            &self.runtime,
+            &self.services,
             "p",
             PetSpecies::Pikachu,
             DirectorPolicy {
@@ -460,7 +460,6 @@ async fn emergency_rolls_back_in_reverse_and_suppresses_for_fifteen_minutes() {
 #[tokio::test]
 async fn local_day_has_no_model_usage_and_persists_only_on_edges_or_flush() {
     let f = Fixture::new(DrinkWater);
-    assert!(f.runtime.planner.is_none());
     let mut d = f.director(Gentle);
     let first = tick(&mut d, 0).await;
     tick(&mut d, 59_999).await;
@@ -517,14 +516,6 @@ async fn local_day_has_no_model_usage_and_persists_only_on_edges_or_flush() {
         f.db.pet_state("p").unwrap().last_interaction_ms,
         Some(86_400_001)
     );
-    assert_eq!(
-        f.db.usage_totals(None, 86_400_001).unwrap(),
-        UsageTotals::default()
-    );
-    assert_eq!(
-        f.db.usage_totals(None, 86_399_999).unwrap(),
-        UsageTotals::default()
-    );
 }
 
 #[tokio::test]
@@ -547,7 +538,7 @@ async fn custom_policy_respects_revocation_and_its_own_switch() {
             },
             ..Default::default()
         };
-        let mut d = PetDirector::new(&f.runtime, "p", PetSpecies::Pikachu, policy, 0).unwrap();
+        let mut d = PetDirector::new(&f.services, "p", PetSpecies::Pikachu, policy, 0).unwrap();
         let id = trigger(&mut d).await;
         assert!(f.db.list_rules(true).unwrap().is_empty());
         r3(&mut d, 1_000).await;
@@ -774,7 +765,7 @@ async fn emergency_rollback_ignores_intervention_ceiling_but_honors_explicit_den
         assert_ne!(f.platform.get_master_volume().await.unwrap(), original);
         let pending = f.db.pending_snapshots().unwrap();
         assert_eq!(pending.len(), 3);
-        f.runtime.config.focus = focus;
+        f.services.focus = focus;
         if deny {
             for tool in ["volume_restore", "window_restore"] {
                 f.db.save_grant(&PermissionGrantRecord {
@@ -846,9 +837,9 @@ async fn upgrade_m7_pair_keeps_active_pet_and_switches_to_gengar() {
     assert_eq!(ghost, seed.pet("gengar").unwrap());
     assert_eq!(ghost.slot_index, 1);
     assert!(!ghost.is_active);
-    assert_eq!(ghost.soul_sha256.len(), 64);
-    let runtime = AgentRuntime::new(db.clone(), Arc::new(MockPlatformAdapter::default()));
-    let mut d = PetDirector::for_workspace(&runtime, 2).unwrap();
+    assert_eq!(ghost.soul_sha256, "");
+    let services = HostServices::new(db.clone(), Arc::new(MockPlatformAdapter::default()));
+    let mut d = PetDirector::for_workspace(&services, 2).unwrap();
     d.switch_pet("gengar", 3, Default::default()).await.unwrap();
     assert_eq!(d.pet_id(), "gengar");
     assert_eq!(d.signature_skill(), "shadow_ball");
@@ -869,8 +860,8 @@ async fn workspace_seed_is_atomic_and_does_not_resurrect_data() {
     let mut maple = db.pet("maple").unwrap();
     maple.display_name = "custom".into();
     db.save_pet(&maple).unwrap();
-    let runtime = AgentRuntime::new(db.clone(), Arc::new(MockPlatformAdapter::default()));
-    let mut d = PetDirector::for_workspace(&runtime, 1).unwrap();
+    let services = HostServices::new(db.clone(), Arc::new(MockPlatformAdapter::default()));
+    let mut d = PetDirector::for_workspace(&services, 1).unwrap();
     d.switch_pet("maple", 2, Default::default()).await.unwrap();
     assert!(db.pet_state("pikachu").is_ok());
     assert_eq!(d.pet_id(), "maple");
@@ -940,10 +931,6 @@ async fn host_mode_and_revocation_do_not_bypass_live_lock_gate() {
                 .filter(|e| e.actor == "user")
                 .count(),
             if authorized { 1 } else { 2 }
-        );
-        assert_eq!(
-            f.db.usage_totals(None, DUE + 360_001).unwrap(),
-            UsageTotals::default()
         );
     }
 }
@@ -1147,7 +1134,7 @@ async fn pause_presets_cancel_without_false_stats_and_persist_in_workspace() {
     // Workspace persists pause timestamp across restart.
     let ws_dir = tempfile::tempdir().unwrap();
     let ws_db = Arc::new(MemoryDb::open(ws_dir.path().join("data/memory.db")).unwrap());
-    let ws_runtime = AgentRuntime::new(ws_db, f.platform.clone());
+    let ws_services = HostServices::new(ws_db, f.platform.clone());
     struct NoopSecretBackend;
     impl SecretBackend for NoopSecretBackend {
         fn write_secret(&self, _target: &str, _secret: &[u8]) -> Result<(), PlatformError> {
@@ -1163,12 +1150,10 @@ async fn pause_presets_cancel_without_false_stats_and_persist_in_workspace() {
             Ok(Vec::new())
         }
     }
-    let secrets = Arc::new(pet_security::SecretStore::new(Arc::new(NoopSecretBackend)));
     let ws = Workspace::new(
         ws_dir.path().to_path_buf(),
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets-builtin/skills"),
-        &ws_runtime,
-        secrets,
+        &ws_services,
+        Arc::new(NoopSecretBackend),
     )
     .unwrap();
     ws.save_pause_until(Some(until_30)).unwrap();

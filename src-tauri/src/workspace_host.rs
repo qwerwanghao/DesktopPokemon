@@ -1,15 +1,10 @@
-//! [V1-Must] Native window authority and binary IPC boundary.
+//! [V1-Must] Native window authority and Spotlight/Hermes settings IPC boundary.
 use super::*;
-use pet_agent::workspace::{Admin, Approval, Maintenance, Reply, Workspace};
+use pet_agent::workspace::{Admin, HermesSettings, Maintenance, Workspace};
 use serde_json::Value;
 
 pub(super) const SPOTLIGHT: &str = "spotlight";
-fn chat(window: &WebviewWindow) -> Result<()> {
-    if window.label() != SPOTLIGHT {
-        require(window, "main")?;
-    }
-    Ok(())
-}
+
 #[tauri::command]
 pub(super) async fn workspace_admin(window: WebviewWindow, command: Admin) -> Result<Value> {
     require(&window, "main")?;
@@ -22,6 +17,7 @@ pub(super) async fn workspace_admin(window: WebviewWindow, command: Admin) -> Re
         .await
         .map_err(failure)
 }
+
 #[tauri::command]
 pub(super) async fn workspace_maintenance(
     window: WebviewWindow,
@@ -34,75 +30,48 @@ pub(super) async fn workspace_maintenance(
         .map_err(failure)?;
     request(window.app_handle(), Control::Maintenance(command)).await
 }
+
 #[tauri::command]
-pub(super) async fn submit_prompt(
-    window: WebviewWindow,
-    input: String,
-    key: String,
-) -> Result<Reply> {
-    chat(&window)?;
-    window
-        .state::<Workspace>()
-        .submit_prompt(input, key)
-        .await
-        .map_err(failure)
-}
-#[tauri::command]
-pub(super) async fn resolve_approval(
-    window: WebviewWindow,
-    run_id: String,
-    action: Approval,
-) -> Result<Reply> {
-    chat(&window)?;
-    window
-        .state::<Workspace>()
-        .resolve_approval(run_id, action)
-        .await
-        .map_err(failure)
-}
-#[tauri::command]
-pub(super) fn cancel_run(window: WebviewWindow) -> Result<()> {
-    chat(&window)?;
-    window.state::<Workspace>().cancel_run();
-    Ok(())
-}
-#[tauri::command]
-pub(super) fn voice_status(window: WebviewWindow) -> Result<Value> {
-    chat(&window)?;
-    window.state::<Workspace>().voice_status().map_err(failure)
-}
-#[tauri::command]
-pub(super) async fn transcribe_ptt_pcm(
-    window: WebviewWindow,
-    request: tauri::ipc::Request<'_>,
-) -> Result<String> {
-    chat(&window)?;
-    let tauri::ipc::InvokeBody::Raw(pcm) = request.body() else {
-        return Err(failure("需要二进制 PCM"));
-    };
-    window
-        .state::<Workspace>()
-        .transcribe_ptt_pcm(pcm)
-        .await
-        .map_err(failure)
-}
-#[tauri::command]
-pub(super) async fn tts_speak(window: WebviewWindow, text: String) -> Result<()> {
-    chat(&window)?;
-    window
-        .state::<Workspace>()
-        .tts_speak(text)
-        .await
-        .map_err(failure)
-}
-#[tauri::command]
-pub(super) fn tts_stop(window: WebviewWindow) -> Result<()> {
-    if window.label() != STAGE {
-        chat(&window)?;
+pub(super) fn hermes_settings_get(window: WebviewWindow) -> Result<HermesSettings> {
+    if window.label() != SPOTLIGHT {
+        require(&window, "main")?;
     }
-    window.state::<Workspace>().tts_stop();
+    Ok(window.state::<Workspace>().hermes_settings())
+}
+
+#[tauri::command]
+pub(super) fn hermes_settings_save(
+    window: WebviewWindow,
+    settings: HermesSettings,
+) -> Result<HermesSettings> {
+    require(&window, "main")?;
+    window
+        .state::<Workspace>()
+        .save_hermes_settings(settings)
+        .map_err(failure)
+}
+
+#[tauri::command]
+pub(super) fn open_dashboard_tab(window: WebviewWindow, tab: String) -> Result<()> {
+    if !matches!(window.label(), "main" | SPOTLIGHT | STAGE) {
+        return Err(PlatformError::Unsupported("wrong calling window"));
+    }
+    if !matches!(
+        tab.as_str(),
+        "companion" | "reminders" | "hermes" | "settings"
+    ) {
+        return Err(PlatformError::Unsupported("unknown dashboard tab"));
+    }
+    let app = window.app_handle();
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        main.show().map_err(failure)?;
+        main.set_focus().map_err(failure)?;
+    }
+    app.emit_to("main", "navigate-tab", tab).map_err(failure)?;
     Ok(())
 }
+
 #[tauri::command]
 pub(super) async fn open_spotlight(window: WebviewWindow) -> Result<()> {
     if window.label() != STAGE {
@@ -110,6 +79,7 @@ pub(super) async fn open_spotlight(window: WebviewWindow) -> Result<()> {
     }
     show_spotlight(window.app_handle(), false).map_err(failure)
 }
+
 fn spotlight_logical_height(css_height: u32, os_scale: f64, dpr: Option<f64>) -> u32 {
     let clamped = css_height.clamp(72, 540);
     let zoom = match dpr {
@@ -120,6 +90,7 @@ fn spotlight_logical_height(css_height: u32, os_scale: f64, dpr: Option<f64>) ->
     };
     ((f64::from(clamped) * zoom).ceil() as u32).clamp(72, 720)
 }
+
 #[tauri::command]
 pub(super) fn spotlight_height(window: WebviewWindow, height: u32, dpr: Option<f64>) -> Result<()> {
     require(&window, SPOTLIGHT)?;
@@ -129,11 +100,13 @@ pub(super) fn spotlight_height(window: WebviewWindow, height: u32, dpr: Option<f
         .set_size(tauri::LogicalSize::new(600, logical_height))
         .map_err(failure)
 }
+
 #[tauri::command]
 pub(super) fn hide_spotlight(window: WebviewWindow) -> Result<()> {
     require(&window, SPOTLIGHT)?;
     window.hide().map_err(failure)
 }
+
 pub(super) fn toggle_spotlight(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -142,6 +115,7 @@ pub(super) fn toggle_spotlight(app: &AppHandle) {
         }
     });
 }
+
 fn show_spotlight(app: &AppHandle, toggle: bool) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(SPOTLIGHT) {
         if toggle && w.is_visible()? {
