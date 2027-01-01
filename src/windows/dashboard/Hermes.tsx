@@ -211,7 +211,13 @@ export function Hermes({
       if (nextEnabled) {
         const saved = await api.saveSettings({ ...settings, enabled: true });
         setSettings(saved);
-        const nextStatus = api.connect ? await api.connect(status.active_profile ?? undefined) : await api.getStatus();
+        const currentStatus = await api.getStatus().catch(() => null);
+        const nextStatus =
+          currentStatus?.connection_state === "connected"
+            ? currentStatus
+            : api.connect
+              ? await api.connect(status.active_profile ?? undefined)
+              : (currentStatus ?? (await api.getStatus()));
         setStatus(nextStatus);
         if (nextStatus.connection_state === "connected") {
           await loadConnectedData(api, nextStatus.active_profile ?? undefined);

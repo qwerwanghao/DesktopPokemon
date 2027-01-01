@@ -351,4 +351,35 @@ describe("ChatWindow", () => {
     expect(plan!.sliced.map((m) => m.id)).toEqual(["u1"]);
     expect(plan!.snapshot.map((m) => m.id)).toEqual(["u1", "a1"]);
   });
+
+  it("renders a reconnect button in ChatWindow header when enabled but disconnected", () => {
+    const html = renderToStaticMarkup(
+      <ChatWindow
+        api={{
+          listSessions: vi.fn(),
+          createSession: vi.fn(),
+          resumeSession: vi.fn(),
+          renameSession: vi.fn(),
+          deleteSession: vi.fn(),
+          submitPrompt: vi.fn(),
+          stopGeneration: vi.fn(),
+          respondApproval: vi.fn(),
+          connect: vi.fn(),
+        }}
+        pet="pikachu"
+        initialStatus={{
+          enabled: true,
+          installed: true,
+          version: "1.1.2",
+          gateway_state: "error",
+          connection_state: "disconnected",
+          active_profile: "default",
+          error: null,
+          mcp_bridge_running: false,
+        }}
+      />,
+    );
+    expect(html).toContain("未连接");
+    expect(html).toContain("重试连接");
+  });
 });

@@ -681,10 +681,13 @@ export function ChatWindow({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
+  const focusSessionRef = useRef(focusSession);
+  focusSessionRef.current = focusSession;
   const settingsRef = useRef<HermesSettings | undefined>(settings);
   settingsRef.current = settings;
   const ephemeralRef = useRef(ephemeral);
@@ -736,19 +739,23 @@ export function ChatWindow({
         const nextSessions = await api.listSessions(resolvedProfile);
         if (!alive) return;
         setSessions(nextSessions);
-        const targetSessionId = activeSessionRef.current ?? nextStatus?.active_session_id ?? null;
-        if (targetSessionId) {
-          const resumed = await api.resumeSession(targetSessionId).catch(() => null);
-          if (!alive || !resumed) return;
-          setActiveSessionId(resumed.session.id);
-          activeSessionRef.current = resumed.session.id;
-          setMessages(resumed.messages);
-          setEphemeral(resumed.session.ephemeral);
-          if (resumed.open_requests?.length) {
-            setPendingApproval(resumed.open_requests[0]);
+        // When focusSession is present on mount, let the dedicated focusSession effect
+        // perform a single resumeSession with requestId matching (avoid duplicate resume).
+        if (!focusSessionRef.current?.sessionId) {
+          const targetSessionId = activeSessionRef.current ?? nextStatus?.active_session_id ?? null;
+          if (targetSessionId) {
+            const resumed = await api.resumeSession(targetSessionId).catch(() => null);
+            if (!alive || !resumed) return;
+            setActiveSessionId(resumed.session.id);
+            activeSessionRef.current = resumed.session.id;
+            setMessages(resumed.messages);
+            setEphemeral(resumed.session.ephemeral);
+            if (resumed.open_requests?.length) {
+              setPendingApproval(resumed.open_requests[0]);
+            }
+            setStreaming(resumed.messages.some((m) => m.streaming));
+            onSessionFocused?.(resumed.session.id);
           }
-          setStreaming(resumed.messages.some((m) => m.streaming));
-          onSessionFocused?.(resumed.session.id);
         }
       } catch (e) {
         if (alive) setError(userMessage(e, "无法加载 Hermes 对话状态，请检查连接。"));
@@ -1305,6 +1312,26 @@ export function ChatWindow({
     }
   }
 
+  async function handleReconnect() {
+    if (!api?.connect || reconnecting) return;
+    setReconnecting(true);
+    setError(null);
+    try {
+      const nextStatus = await api.connect(boundProfileRef.current);
+      setStatus(nextStatus);
+      if (nextStatus.connection_state === "connected") {
+        const nextSessions = await api.listSessions(boundProfileRef.current).catch(() => null);
+        if (nextSessions) setSessions(nextSessions);
+      } else {
+        setError("重连未成功，请确认本机 Hermes 网关正在运行。");
+      }
+    } catch (e) {
+      setError(userMessage(e, "重连 Hermes 网关失败。"));
+    } finally {
+      setReconnecting(false);
+    }
+  }
+
   return (
     <div
       className="chat-window"
@@ -1503,6 +1530,19 @@ export function ChatWindow({
               <span className="chat-ephemeral-badge">临时模式 · 不保存历史</span>
             )}
             <span className={`chat-pill ${connMeta.tone}`}>{connMeta.label}</span>
+            {status?.enabled &&
+              connState !== "connected" &&
+              connState !== "connecting" &&
+              api?.connect && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={reconnecting}
+                  onClick={() => void handleReconnect()}
+                >
+                  {reconnecting ? "连接中…" : "重试连接"}
+                </button>
+              )}
             {onOpenSettings && (
               <button type="button" aria-label="打开 Hermes 设置" onClick={onOpenSettings}>
                 <Icon name="gear" size={18} />

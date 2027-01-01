@@ -336,6 +336,7 @@ export type HermesChatApi = Pick<
       HermesClientApi,
       | "getStatus"
       | "getSettings"
+      | "connect"
       | "getVoiceState"
       | "startVoiceRecord"
       | "stopVoiceRecord"

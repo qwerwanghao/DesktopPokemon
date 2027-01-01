@@ -530,6 +530,9 @@ it.skipIf(!existsSync(chrome))(
       await click(".spot-head-tools .primary");
       await until('window.lastOpenChat?.sessionId==="sess-live-1"');
       await shot("spotlight-connected");
+      // Disconnecting Hermes in Dashboard immediately returns Spotlight to the guide card.
+      await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"disconnected",gateway_state:"stopped",active_profile:null,mcp_bridge_running:false})`);
+      await until('document.body.innerText.includes("尚未接入 Hermes")');
 
       await resize(320, 320);
       await send("Page.navigate", { url: url + "?window=pet-stage" });

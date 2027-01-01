@@ -330,14 +330,12 @@ impl HermesHost {
     }
 
     fn is_chat_ui_focused(&self, app: &AppHandle) -> bool {
-        let win_focused = |label: &str| {
+        let is_visible = |label: &str| {
             app.get_webview_window(label)
-                .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+                .is_some_and(|w| w.is_visible().unwrap_or(false))
         };
-        self.spotlight_focused.load(Ordering::Acquire)
-            || self.chat_focused.load(Ordering::Acquire)
-            || win_focused(SPOTLIGHT)
-            || win_focused(CHAT)
+        (self.spotlight_focused.load(Ordering::Acquire) && is_visible(SPOTLIGHT))
+            || (self.chat_focused.load(Ordering::Acquire) && is_visible(CHAT))
     }
 
     pub(super) fn on_window_focus_changed(&self, app: &AppHandle, label: &str, focused: bool) {
@@ -605,7 +603,12 @@ impl HermesHost {
     }
 
     /// Reconcile live Hermes connection and MCP bridge after settings change.
-    pub(super) async fn sync_settings(&self, app: &AppHandle, settings: &HermesSettings) {
+    pub(super) async fn sync_settings(
+        &self,
+        app: &AppHandle,
+        prev_enabled: bool,
+        settings: &HermesSettings,
+    ) {
         if !settings.enabled {
             let _ = self.disconnect(app).await;
             return;
@@ -619,6 +622,9 @@ impl HermesHost {
                 .map(|c| (c.profile.clone(), c.client.clone()))
         };
         let Some((current_profile, client)) = current else {
+            if !prev_enabled {
+                let _ = self.connect(app, Some(target_profile)).await;
+            }
             return;
         };
         if current_profile != target_profile {
@@ -1269,8 +1275,10 @@ fn map_connection_state(state: &ConnectionState) -> (&'static str, &'static str,
 }
 
 fn gateway_state_from_probe(probe: Option<&HermesProbe>, conn: Option<&ConnectionState>) -> String {
-    if let Some(ConnectionState::Connected { .. }) = conn {
-        return "running".into();
+    match conn {
+        Some(ConnectionState::Connected { .. }) => return "running".into(),
+        Some(ConnectionState::Error { .. }) => return "error".into(),
+        _ => {}
     }
     let Some(p) = probe else {
         return "unknown".into();
@@ -1717,6 +1725,9 @@ pub(super) fn open_chat_window_internal(
             .center()
             .focused(true)
             .build()?;
+    }
+    if let Some(host) = app.try_state::<HermesHost>() {
+        host.on_window_focus_changed(app, CHAT, true);
     }
     Ok(())
 }
@@ -2572,6 +2583,15 @@ mod tests {
             error: None,
         };
         assert_eq!(gateway_state_from_probe(Some(&running), None), "running");
+        assert_eq!(
+            gateway_state_from_probe(
+                Some(&running),
+                Some(&ConnectionState::Error {
+                    message: "gateway unreachable".into()
+                })
+            ),
+            "error"
+        );
     }
 
     #[test]

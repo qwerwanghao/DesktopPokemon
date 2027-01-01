@@ -239,7 +239,13 @@ export function Spotlight({
             applyConnectionChangedEvent(prev ?? undefined, event, boundProfileRef.current),
           );
           if (event.connection_state === "connected") {
-            setSettings((prev) => (prev ? { ...prev, enabled: true } : prev));
+            setSettings((prev) => ({ ...(prev ?? DEFAULT_HERMES_SETTINGS), enabled: true }));
+          } else if (event.connection_state === "disconnected") {
+            void (client.getSettings ? client.getSettings() : ipc.hermesSettingsGet())
+              .then((next) => {
+                if (alive && next) setSettings(next);
+              })
+              .catch(() => {});
           }
           break;
         case "message_start":

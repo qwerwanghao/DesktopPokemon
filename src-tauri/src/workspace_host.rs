@@ -12,6 +12,7 @@ pub(super) async fn workspace_admin(window: WebviewWindow, command: Admin) -> Re
         return request(window.app_handle(), Control::Stage(stage)).await;
     }
     let is_hermes_save = matches!(command, Admin::SaveHermes { .. });
+    let prev_enabled = window.state::<Workspace>().hermes_settings().enabled;
     let result = window
         .state::<Workspace>()
         .admin(command)
@@ -21,7 +22,7 @@ pub(super) async fn workspace_admin(window: WebviewWindow, command: Admin) -> Re
         let latest = window.state::<Workspace>().hermes_settings();
         window
             .state::<HermesHost>()
-            .sync_settings(window.app_handle(), &latest)
+            .sync_settings(window.app_handle(), prev_enabled, &latest)
             .await;
     }
     Ok(result)
@@ -54,13 +55,14 @@ pub(super) async fn hermes_settings_save(
     settings: HermesSettings,
 ) -> Result<HermesSettings> {
     require(&window, "main")?;
+    let prev_enabled = window.state::<Workspace>().hermes_settings().enabled;
     let saved = window
         .state::<Workspace>()
         .save_hermes_settings(settings)
         .map_err(failure)?;
     window
         .state::<HermesHost>()
-        .sync_settings(window.app_handle(), &saved)
+        .sync_settings(window.app_handle(), prev_enabled, &saved)
         .await;
     Ok(saved)
 }
@@ -122,7 +124,11 @@ pub(super) fn spotlight_height(window: WebviewWindow, height: u32, dpr: Option<f
 #[tauri::command]
 pub(super) fn hide_spotlight(window: WebviewWindow) -> Result<()> {
     require(&window, SPOTLIGHT)?;
-    window.hide().map_err(failure)
+    window.hide().map_err(failure)?;
+    if let Some(host) = window.app_handle().try_state::<HermesHost>() {
+        host.on_window_focus_changed(window.app_handle(), SPOTLIGHT, false);
+    }
+    Ok(())
 }
 
 pub(super) fn toggle_spotlight(app: &AppHandle) {
@@ -144,10 +150,13 @@ fn show_spotlight_with_focus(
     session_id: Option<String>,
     request_id: Option<String>,
 ) -> tauri::Result<()> {
-    let _ = app.emit_to(STAGE, "hermes-bubble", &StageHermesBubble::Clear);
     if let Some(w) = app.get_webview_window(SPOTLIGHT) {
         if toggle && w.is_visible()? {
-            return w.hide();
+            w.hide()?;
+            if let Some(host) = app.try_state::<HermesHost>() {
+                host.on_window_focus_changed(app, SPOTLIGHT, false);
+            }
+            return Ok(());
         }
         w.center()?;
         w.show()?;
@@ -184,6 +193,11 @@ fn show_spotlight_with_focus(
             .center()
             .focused(true)
             .build()?;
+    }
+    if let Some(host) = app.try_state::<HermesHost>() {
+        host.on_window_focus_changed(app, SPOTLIGHT, true);
+    } else {
+        let _ = app.emit_to(STAGE, "hermes-bubble", &StageHermesBubble::Clear);
     }
     Ok(())
 }
