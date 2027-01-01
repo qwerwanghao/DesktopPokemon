@@ -20,6 +20,7 @@ const allowed = {
   "pet-memory": ["pet-core", "pet-security"],
   "pet-presence": ["pet-core", "pet-platform"],
   "pet-behavior": ["pet-core"],
+  "pet-hermes": ["pet-core", "pet-platform"],
 };
 allowed["pet-agent"] = Object.keys(allowed);
 
@@ -27,6 +28,7 @@ const httpCrates = new Set([
   "http", "reqwest", "hyper", "hyper-util", "ureq", "surf", "isahc", "attohttpc", "awc",
   "curl", "curl-sys", "minreq", "http-client", "ehttp", "ureq-proto", "rquest",
   "wreq", "reqwest-middleware", "hreq", "tinyget", "yawc",
+  "tungstenite", "tokio-tungstenite",
 ]);
 
 function check(condition, message) {

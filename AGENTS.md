@@ -37,15 +37,16 @@
 | security | core、platform（系统密钥） |
 | memory | core、security（脱敏） |
 | presence | core、platform |
-| behavior | 仅 core，禁 Provider 和 HTTP 客户端 |
-| agent | 上述全部 Layer 0–1（`pet-hermes` 在合并后作为第 8 个领域 crate 接入） |
+| behavior | 仅 core，禁 HTTP/WS 客户端 |
+| hermes | core、platform |
+| agent | 上述全部 Layer 0–2（8 个领域 crate 已集成） |
 | src-tauri | 全部领域 crate，禁止业务规则和 SQL |
 
 Win32 调用集中在 pet-platform。领域层禁止直接或间接引入 Tauri。DAG 脚本检查清单和全特性解析图、默认 sidecar 隔离、HTTP 客户端分类和常用库名单。扫描 Rust 源码中的未实现宏，跳过注释和字符串，不展开宏。引入新网络库时审查传递依赖并维护名单。
 
 ## 本地验证
 
-Rust stable（至少 1.97，含 rustfmt、clippy）、Node 24、npm，保留两份锁文件。仓库根目录无头 Linux 执行以下命令，默认构建 7 个核心领域 crate（合并 `pet-hermes` 后为 8 个）。
+Rust stable（至少 1.97，含 rustfmt、clippy）、Node 24、npm，保留两份锁文件。仓库根目录无头 Linux 执行以下命令，默认构建 8 个领域 crate（`pet-core`、`pet-platform`、`pet-security`、`pet-memory`、`pet-presence`、`pet-behavior`、`pet-hermes`、`pet-agent`）。
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"

@@ -525,6 +525,13 @@ pub struct TodayRuleStats {
     pub unverifiable: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodayReminderCompletion {
+    pub rule_id: String,
+    pub title: String,
+    pub completed_at_ms: i64,
+}
+
 impl MemoryDb {
     pub fn set_reminders_enabled(&self, enabled: bool, now: i64) -> Result<Vec<String>> {
         let mut conn = self.write()?;
@@ -570,6 +577,40 @@ impl MemoryDb {
                     countdown_completed: count("countdown_completed")?,
                     skipped: count("skipped")?,
                     unverifiable: count("unverifiable")?,
+                })
+            })
+            .collect();
+        rows
+    }
+
+    /// Return today's verified reminder completions (confirmed, inferred, or countdown completed).
+    pub fn today_completed_reminders(
+        &self,
+        day_start_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<TodayReminderCompletion>> {
+        let conn = self.read()?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                COALESCE(t.rule_id, '') AS rule_id,
+                COALESCE(r.title, t.goal) AS title,
+                COALESCE(tr.finished_at_ms, tr.started_at_ms) AS completed_at_ms
+             FROM task_runs tr
+             JOIN tasks t ON t.id = tr.task_id
+             LEFT JOIN rules r ON t.rule_id = r.id
+             WHERE t.origin = 'rule_trigger'
+               AND tr.started_at_ms >= ?1
+               AND tr.verification_class IN ('user_confirmed', 'system_inferred', 'countdown_completed')
+             ORDER BY completed_at_ms DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query(params![day_start_ms, limit.min(200) as i64])?
+            .and_then(|row| {
+                Ok(TodayReminderCompletion {
+                    rule_id: row.get("rule_id")?,
+                    title: row.get("title")?,
+                    completed_at_ms: row.get("completed_at_ms")?,
                 })
             })
             .collect();

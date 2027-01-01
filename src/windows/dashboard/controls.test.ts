@@ -145,6 +145,9 @@ it.skipIf(!existsSync(chrome))(
  data.pet_packs_list.available=Array.from({length:36},(_,i)=>({pack_id:"pet-"+i,display_name:"外观 "+i,pack_version:"1.0",render_mode:"glb"}));
  data.audit=[];
  data.hermes_settings_get=data.settings.hermes;
+ data.hermes_status={enabled:false,installed:false,version:null,gateway_state:"unknown",connection_state:"disconnected",active_profile:null,error:null,mcp_bridge_running:false};
+ data.hermes_sessions_list=[];
+ data.hermes_voice_disclosure={available:false,recording:false,speaking:false,level:0,partial:"",remote:false,provider_label:null,fee_notice:null,error:null};
  window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_,id)=>host.delete(id)};
    window.toggles=[];window.cursor=[0.5,0.5];window.stageValues=data.settings.stage;
    window.setStage=patch=>{
@@ -213,6 +216,9 @@ it.skipIf(!existsSync(chrome))(
     }
     if(op==="spotlight_height")heights.push(args.height);
     if(op==="open_dashboard_tab"){window.lastTab=args.tab;return null}
+    if(op==="open_spotlight"){window.lastOpenSpotlight=args;return null}
+    if(op==="open_chat_window"){window.lastOpenChat=args;return null}
+    if(op==="hermes_mark_read"){window.lastMarkedRead=args;return null}
     if(op==="factory_wipe")window.wipeCommand=args.command;
     return op==="settings"?structuredClone(data.settings):data[op]??null;
    }};
@@ -345,7 +351,7 @@ it.skipIf(!existsSync(chrome))(
       await click("dialog[open] .urgent");
       await until('operations.includes("director_set_lock_opt_in")');
       await go(3);
-      await until('document.body.innerText.includes("hermes.enabled = false")');
+      await until('document.body.innerText.includes("默认关闭：不接入 Hermes")');
       await shot("hermes");
       await go(4);
       await shot("settings");
@@ -510,6 +516,21 @@ it.skipIf(!existsSync(chrome))(
       await until('operations.filter(op=>op==="hide_spotlight").length>=2');
       await evaluate('window.dispatchEvent(new Event("blur"))');
       await until('operations.filter(op=>op==="hide_spotlight").length>=3');
+
+      // Connected Spotlight: streaming markdown + blur/Escape must NOT interrupt active Hermes turn + expand to chat window.
+      await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"connected",gateway_state:"running",active_profile:"u76ae-u5361-u4e18",mcp_bridge_running:true})`);
+      await until('document.body.innerText.includes("展开到对话窗")');
+      await evaluate(`emit("hermes-event",{type:"message_start",session_id:"sess-live-1",message_id:"m-1",profile:"u76ae-u5361-u4e18"})`);
+      await evaluate(`emit("hermes-event",{type:"message_delta",session_id:"sess-live-1",message_id:"m-1",delta:"你好！\`rust\`"})`);
+      await until('document.body.innerText.includes("停止生成")&&document.body.innerText.includes("你好！")');
+      await evaluate('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
+      await evaluate('window.dispatchEvent(new Event("blur"))');
+      await delay(80);
+      expect(await evaluate('operations.includes("hermes_session_interrupt")')).toBe(false);
+      await click(".spot-head-tools .primary");
+      await until('window.lastOpenChat?.sessionId==="sess-live-1"');
+      await shot("spotlight-connected");
+
       await resize(320, 320);
       await send("Page.navigate", { url: url + "?window=pet-stage" });
       await until("!!window.toggles && toggles.at(-1)===false");
@@ -586,6 +607,35 @@ it.skipIf(!existsSync(chrome))(
       await until('document.body.innerText.includes("休息一下吧！")&&document.body.innerText.includes("开始休息")');
       await click(".stage-bubble-actions .stage-primary");
       await until('window.lastRest?.runId==="w2"');
+
+      // Hermes stage bubbles follow strict priority: ActiveReminder > approval_needed > reply_ready > idle banter.
+      await evaluate(`emit("director-update",{pet_id:"pikachu",mode:"standard",directive:{animation_state:"idle",expression:"happy",target_fps_tier:"idle",bubble_text:"闲聊测试"},actions:[],active:null})`);
+      await until('document.body.innerText.includes("闲聊测试")');
+      await evaluate(`emit("hermes-bubble",{kind:"reply_ready",preview:"后台回复已就绪",session_id:"sess-bg-1"})`);
+      await until('document.body.innerText.includes("后台回复已就绪")&&document.body.innerText.includes("查看回复")');
+      await evaluate(`emit("hermes-bubble",{kind:"approval_needed",summary:"执行 git status",request_id:"srq-1",session_id:"sess-bg-1"})`);
+      await until('document.body.innerText.includes("需要你的确认：执行 git status")&&document.body.innerText.includes("查看审批")');
+      // A later reply_ready must NOT demote an active approval_needed bubble.
+      await evaluate(`emit("hermes-bubble",{kind:"reply_ready",preview:"普通回复",session_id:"sess-bg-2"})`);
+      await delay(120);
+      expect(await evaluate('document.body.innerText.includes("需要你的确认：执行 git status")')).toBe(true);
+      // An active reminder must supersede approval_needed.
+      await evaluate(`emit("director-update",{pet_id:"pikachu",mode:"standard",directive:{animation_state:"intervention_yield",expression:"concerned",target_fps_tier:"interactive",bubble_text:"喝杯水吧"},actions:[{kind:"bubble",data:"喝杯水吧"}],active:{run_id:"w3",rule_id:"water",rule_type:"drink_water",title:"喝杯水吧",rung:0,verification_class:null,started_at_ms:1,interval_minutes:60,rest_started:false,items:[{run_id:"w3",rule_id:"water",rule_type:"drink_water",title:"喝杯水吧",verification_class:null,interval_minutes:60,settled:false}]}})`);
+      await until('document.body.innerText.includes("已经过去 60 分钟了")');
+      // Clearing the active reminder restores the pending approval bubble; clicking opens Spotlight & marks read.
+      await evaluate(`emit("director-update",{pet_id:"pikachu",mode:"standard",directive:{animation_state:"idle",expression:"content",target_fps_tier:"idle",bubble_text:null},actions:[],active:null})`);
+      await until('document.body.innerText.includes("查看审批")');
+      await click(".stage-hermes-bubble .stage-primary");
+      await until('window.lastOpenSpotlight?.sessionId==="sess-bg-1"&&window.lastOpenSpotlight?.requestId==="srq-1"&&window.lastMarkedRead?.sessionId==="sess-bg-1"');
+
+      // Dedicated chat window renders cleanly at desktop and compact sizes with zero CLS/overflow.
+      await resize(960, 680);
+      await send("Page.navigate", { url: url + "?window=chat" });
+      await until('document.body.innerText.includes("新对话")&&document.body.innerText.includes("临时对话")');
+      await shot("chat-desktop");
+      await resize(420, 460);
+      await shot("chat-compact");
+
       await send("Page.addScriptToEvaluateOnNewDocument", {
         source:
           'const original=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(type,...args){return type==="webgl2"?null:original.call(this,type,...args)}',

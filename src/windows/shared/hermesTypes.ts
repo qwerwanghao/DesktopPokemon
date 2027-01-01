@@ -18,6 +18,8 @@ export interface HermesStatus {
   gateway_state: HermesGatewayState;
   connection_state: HermesConnectionState;
   active_profile: string | null;
+  active_pet?: PetId | string | null;
+  active_session_id?: string | null;
   error: string | null;
   mcp_bridge_running: boolean;
 }
@@ -165,6 +167,8 @@ export type HermesEvent =
       type: "connection_changed";
       connection_state: HermesConnectionState;
       gateway_state?: HermesGatewayState;
+      active_profile?: string | null;
+      mcp_bridge_running?: boolean;
       error?: string | null;
     }
   | {
@@ -280,7 +284,13 @@ export interface HermesClientApi {
 
   listSessions(profile?: string): Promise<HermesSessionSummary[]>;
   createSession(options?: { profile?: string; ephemeral?: boolean }): Promise<HermesSessionSummary>;
-  resumeSession(sessionId: string): Promise<{ session: HermesSessionSummary; messages: ChatMessage[] }>;
+  resumeSession(
+    sessionId: string,
+  ): Promise<{
+    session: HermesSessionSummary;
+    messages: ChatMessage[];
+    open_requests?: HermesApprovalRequest[];
+  }>;
   renameSession(sessionId: string, title: string): Promise<HermesSessionSummary>;
   deleteSession(sessionId: string): Promise<void>;
   submitPrompt(input: HermesSubmitPromptInput): Promise<void>;

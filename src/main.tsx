@@ -11,6 +11,11 @@ async function mount() {
       root.render(<Spotlight />);
       break;
     }
+    case "chat": {
+      const { ChatWindowHost } = await import("./windows/chat/ChatWindowHost");
+      root.render(<ChatWindowHost />);
+      break;
+    }
     case "preview3d": {
       const { Preview } = await import("./windows/preview3d/Preview");
       root.render(<Preview />);

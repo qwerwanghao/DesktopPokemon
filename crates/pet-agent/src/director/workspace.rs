@@ -146,6 +146,8 @@ pub enum ReminderEdit {
         rule_type: RuleType,
         minutes: u32,
         #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
         work_schedule: Option<WorkSchedule>,
     },
     Update {
@@ -203,20 +205,39 @@ fn apply_work_schedule(
 }
 
 pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result<()> {
+    save_reminder_rule_returning_rule(db, edit, now).map(|_| ())
+}
+
+pub fn save_reminder_rule_returning_rule(
+    db: &MemoryDb,
+    edit: ReminderEdit,
+    now: i64,
+) -> Result<Rule> {
     let mut rule = match edit {
         ReminderEdit::Create {
             rule_type,
             minutes,
+            title,
             work_schedule,
         } => {
             if !(1..=1440).contains(&minutes) {
                 return Err(MemoryError::Invalid("minutes"));
             }
-            let title = match rule_type {
+            let default_title = match rule_type {
                 RuleType::DrinkWater => "喝杯水吧",
                 RuleType::StandUp => "起来活动一下吧",
                 RuleType::LookAway => "放松双眼，看看远处",
                 _ => return Err(MemoryError::Invalid("reminder type")),
+            };
+            let title = match title {
+                Some(custom) if !custom.trim().is_empty() => {
+                    let trimmed = custom.trim();
+                    if trimmed.len() > 256 {
+                        return Err(MemoryError::Invalid("title"));
+                    }
+                    trimmed.to_owned()
+                }
+                _ => default_title.to_owned(),
             };
             let mut schedule_json = json!({"minutes":minutes});
             let ws = normalized_schedule(work_schedule)?;
@@ -224,7 +245,7 @@ pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result
             Rule {
                 id: crate::uid(),
                 rule_type,
-                title: title.into(),
+                title,
                 description: None,
                 schedule_json,
                 verification_json: json!({}),
@@ -340,7 +361,8 @@ pub fn save_reminder_rule(db: &MemoryDb, edit: ReminderEdit, now: i64) -> Result
         }
     };
     rule.updated_at_ms = now;
-    db.save_rule(&rule)
+    db.save_rule(&rule)?;
+    Ok(rule)
 }
 
 fn species(id: &str) -> Result<PetSpecies> {

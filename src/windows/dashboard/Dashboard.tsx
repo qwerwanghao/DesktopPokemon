@@ -1,44 +1,44 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as ipc from "../../ipc";
 import { PokeballBrandMark, PokeballNavIcon, Icon } from "../shared/icons";
 import { useAction, useDashboard, failure } from "./session";
 import { Confirm, Emergency, Tag } from "./shared";
 import { Overview } from "./Overview";
 import { Reminders } from "./Reminders";
+import { Hermes } from "./Hermes";
 import { Settings } from "./Settings";
 
-function HermesPlaceholder() {
-  const { settings } = useDashboard();
-  const enabled = settings?.hermes.enabled ?? false;
+function HermesPage() {
+  const { settings, connected, announce, reload } = useDashboard();
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  const wrappedApi = useMemo(() => {
+    if (!connected) return undefined;
+    return {
+      ...ipc.hermesApi,
+      async saveSettings(next: ipc.HermesSettings) {
+        const saved = await ipc.hermesApi.saveSettings(next);
+        reloadRef.current();
+        return saved;
+      },
+    };
+  }, [connected]);
   return (
-    <section className="stack">
-      <div className="spread">
-        <h2>Hermes 智能体接入</h2>
-        <Tag tone={enabled ? "good" : ""}>{enabled ? "已开启" : "默认关闭"}</Tag>
-      </div>
-      <p>
-        v0.5.0 起，AI 对话、人格（SOUL.md）、长期记忆与语音能力统一由本机 Hermes Agent 提供。
-        未接入时，桌宠 3D 互动与智能提醒仍可完全独立运行。
-      </p>
-      <dl className="facts">
-        <div>
-          <dt>接入状态</dt>
-          <dd>{enabled ? "hermes.enabled = true" : "hermes.enabled = false"}</dd>
-        </div>
-        <div>
-          <dt>本地 MCP 桥接</dt>
-          <dd>{settings?.hermes.mcp_bridge_enabled ? "已允许" : "默认关闭"}</dd>
-        </div>
-      </dl>
-      <small>完整 Hermes 绑定、人格与记忆管理面板将在集成阶段接入。</small>
-    </section>
+    <Hermes
+      api={wrappedApi}
+      initialSettings={settings?.hermes ?? ipc.defaultHermesSettings}
+      onOpenChat={() =>
+        void ipc.openChatWindow().catch((e) => announce({ text: failure(e), error: true }))
+      }
+      onAnnounce={announce}
+    />
   );
 }
 
 export const pages = [
   ["伙伴", "ball", Overview],
   ["提醒", "bell", Reminders],
-  ["Hermes", "chat", HermesPlaceholder],
+  ["Hermes", "chat", HermesPage],
   ["设置", "gear", Settings],
 ] as const;
 

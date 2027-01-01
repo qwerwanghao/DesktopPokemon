@@ -1,6 +1,6 @@
 # 00. 总体架构与工程骨架
 
-> **v0.5.0 架构变更声明**：自 `v0.5.0` 起，DesktopPokemon 移除自建 AI Provider（`pet-providers`）、自建语音管线（`pet-voice`）、自建 Skills 系统（`pet-skills`）、自建外部 MCP Client（`pet-mcp`）、AI 记忆浏览器 / 只读 SQL 沙箱与本地 `soul.md` 热重载编辑器。所有 AI 对话、人格（`SOUL.md`）、长期记忆与语音能力统一委托给用户本机安装的 **Hermes Agent**，并通过默认关闭的 `hermes.enabled = false` 开关控制。本文保留以下 V1 历史背景，现行 `v0.5.0` 核心领域层已精简为 7 个 crate（`pet-core`、`pet-platform`、`pet-security`、`pet-memory`、`pet-presence`、`pet-behavior`、`pet-agent`），合并阶段新增第 8 个领域 crate `pet-hermes` 负责与 Hermes Gateway 及反向本地 MCP 桥接通信。
+> **v0.5.0 架构变更声明**：自 `v0.5.0` 起，DesktopPokemon 移除自建 AI Provider（`pet-providers`）、自建语音管线（`pet-voice`）、自建 Skills 系统（`pet-skills`）、自建外部 MCP Client（`pet-mcp`）、AI 记忆浏览器 / 只读 SQL 沙箱与本地 `soul.md` 热重载编辑器。所有 AI 对话、人格（`SOUL.md`）、长期记忆与语音能力统一委托给用户本机安装的 **Hermes Agent**，并通过默认关闭的 `hermes.enabled = false` 开关控制。现行 `v0.5.0` 领域层由 **8 个纯 Rust crate** 构成：`pet-core`、`pet-platform`、`pet-security`、`pet-memory`、`pet-presence`、`pet-behavior`、`pet-hermes`、`pet-agent`；桌面宿主新增独立 `chat` 对话窗口（`DesktopPokemon 对话`，960×680，与 Spotlight 共享实时会话与后台宠物气泡提醒）。
 >
 > **权威范围**：产品定位、V1 范围分层与非目标、系统架构图、Rust Workspace Crate DAG、可选 Sidecar 扩展接口、异步与生命周期治理、跨平台开发/验收流、Windows 目录规范。  
 > **关联文档**：安全与隐私见 [06-security-privacy-and-permissions.md](./06-security-privacy-and-permissions.md)；路线图见 [05-codex-execution-roadmap.md](./05-codex-execution-roadmap.md)；性能预算与发布运维见 [07-testing-performance-and-release.md](./07-testing-performance-and-release.md)。
@@ -172,24 +172,21 @@ DesktopPokemon/
 └── docs/                           # 本规格套件
 ```
 
-### 4.1 严格依赖约束表
+### 4.1 严格依赖约束表（v0.5.0 现行 8 领域 Crate + Tauri 宿主）
 
 | Crate | 允许依赖的内部 Crate | 禁止依赖 |
 | :--- | :--- | :--- |
 | `pet-core` | 无 | 其他任何内部 Crate、`tauri`、`rusqlite` |
 | `pet-platform` | `pet-core` | `pet-agent`、`pet-memory`、`tauri` |
 | `pet-security` | `pet-core`, `pet-platform`（仅 DPAPI/系统密钥封装） | `pet-agent`、`tauri` |
-| `pet-memory` | `pet-core`, `pet-security`（敏感过滤/脱敏） | `pet-agent`、`pet-providers`、`tauri` |
-| `pet-presence` | `pet-core`, `pet-platform` | `pet-providers`、`tauri` |
-| `pet-behavior` | `pet-core` | `pet-providers`（严禁调 LLM）、`tauri` |
-| `pet-providers` | `pet-core`, `pet-security`, `pet-platform`（Job Object） | `pet-agent`、`tauri` |
-| `pet-mcp` | `pet-core`, `pet-security`, `pet-platform`（Job Object） | `pet-agent`、`tauri` |
-| `pet-skills` | `pet-core`, `pet-security` | `pet-providers`、`tauri` |
-| `pet-voice` | `pet-core`, `pet-security`, `pet-platform` | `pet-agent`、`tauri` |
-| `pet-agent` | 除 `src-tauri` 外的全部 Layer 0–2 Crates | `tauri` |
-| `src-tauri` | 全部 Crates | 禁止把业务规则/SQL 写在 `src-tauri` |
+| `pet-memory` | `pet-core`, `pet-security`（敏感过滤/脱敏） | `pet-agent`、`pet-hermes`、`tauri` |
+| `pet-presence` | `pet-core`, `pet-platform` | `pet-hermes`、`tauri` |
+| `pet-behavior` | `pet-core` | 任何 HTTP/WS 客户端与 `pet-hermes`（零网络 / 零 Token）、`tauri` |
+| `pet-hermes` | `pet-core`, `pet-platform` | `pet-agent`、`pet-memory`、`rusqlite`、`tauri` |
+| `pet-agent` | 除 `src-tauri` 外的全部 7 个下层领域 Crate | `tauri` |
+| `src-tauri` | 全部 8 个领域 Crate | 禁止把业务规则/SQL 写在 `src-tauri` |
 
-> **关键设计**：`pet-behavior` 物理上不依赖 `pet-providers`，从编译期保证自主行为与情绪演化绝不可能意外调用 LLM 消耗 Token。
+> **关键设计**：`pet-behavior` 物理上不依赖 `pet-hermes` 与任何 HTTP/WebSocket 客户端，从编译期与 `scripts/check-crate-dag.mjs` 保证自主行为与情绪演化绝不可能意外产生网络请求或 Token 消耗。
 
 ---
 

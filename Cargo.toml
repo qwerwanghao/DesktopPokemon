@@ -5,7 +5,7 @@ default-members = ["crates/*"]
 
 [workspace.package]
 edition = "2021"
-version = "0.4.0"
+version = "0.5.0"
 rust-version = "1.97"
 
 [workspace.dependencies]
@@ -15,6 +15,7 @@ pet-security = { path = "crates/pet-security" }
 pet-memory = { path = "crates/pet-memory" }
 pet-presence = { path = "crates/pet-presence" }
 pet-behavior = { path = "crates/pet-behavior" }
+pet-hermes = { path = "crates/pet-hermes" }
 pet-agent = { path = "crates/pet-agent" }
 
 async-trait = "0.1"

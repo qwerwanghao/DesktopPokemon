@@ -871,6 +871,7 @@ async fn workspace_seed_is_atomic_and_does_not_resurrect_data() {
         ReminderEdit::Create {
             rule_type: LookAway,
             minutes: 1,
+            title: None,
             work_schedule: None,
         },
         3,

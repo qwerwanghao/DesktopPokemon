@@ -226,3 +226,86 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
     ["spike_window", { action: "recover_stage", monitor: "" }],
   ]);
 });
+
+it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () => {
+  const ipc = await import("./index");
+  // Safe preview fallbacks outside Tauri
+  const previewStatus = await ipc.hermesApi.getStatus();
+  expect(previewStatus.enabled).toBe(false);
+  expect(previewStatus.connection_state).toBe("disconnected");
+  expect(await ipc.hermesApi.listProfiles()).toEqual([]);
+  expect(await ipc.hermesApi.listSessions()).toEqual([]);
+  expect(await ipc.openChatWindow()).toBeNull();
+  expect(await ipc.hermesMarkRead("s1")).toBeNull();
+
+  const invoke = vi.fn().mockImplementation(async (name: string) => {
+    if (name === "hermes_profile_create") return { name: "coder", display_name: "Coder" };
+    if (name === "hermes_soul_save" || name === "hermes_memory_reset")
+      return { profile: "default", soul_markdown: "", memory_markdown: "", user_markdown: "", memory_provider: null };
+    if (name === "hermes_session_create" || name === "hermes_session_rename")
+      return { id: "s1", title: "Hi", preview: "", started_at: 1, last_active: 1, message_count: 0, ephemeral: false };
+    if (name === "hermes_session_resume")
+      return { session: { id: "s1", title: "Hi", preview: "", started_at: 1, last_active: 1, message_count: 0, ephemeral: false }, messages: [] };
+    return {};
+  });
+  vi.stubGlobal("isTauri", true);
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+
+  await ipc.hermesApi.probe();
+  await ipc.hermesApi.getStatus();
+  await ipc.hermesApi.connect?.("u76ae-u5361-u4e18");
+  await ipc.hermesApi.disconnect?.();
+  await ipc.hermesApi.listProfiles();
+  await ipc.hermesApi.createProfile({ name: "coder" });
+  await ipc.hermesProfileConfigure({ name: "coder" });
+  await ipc.hermesApi.getPersonaMemory("default");
+  await ipc.hermesApi.saveSoulMarkdown("default", "# Soul");
+  await ipc.hermesApi.resetProfileMemory("default", "all");
+  await ipc.hermesApi.listSessions("default");
+  await ipc.hermesApi.createSession({ profile: "default", ephemeral: true });
+  await ipc.hermesApi.resumeSession("s1");
+  await ipc.hermesSessionHistory("s1", "default");
+  await ipc.hermesApi.renameSession("s1", "Renamed");
+  await ipc.hermesApi.deleteSession("s1");
+  await ipc.hermesSessionCloseEphemeral("s1");
+  await ipc.hermesApi.submitPrompt({ sessionId: "s1", text: "hi", profile: "default", regenerateFromRowId: 42 });
+  await ipc.hermesApi.stopGeneration("s1");
+  await ipc.hermesApi.respondApproval("srq-1", "once", undefined);
+  await ipc.hermesApi.startVoiceRecord?.("s1");
+  await ipc.hermesApi.stopVoiceRecord?.("s1", true);
+  await ipc.hermesApi.speakText?.("m1", "你好", "default");
+  await ipc.hermesApi.stopSpeaking?.();
+  await ipc.hermesApi.getVoiceState?.();
+  await ipc.openChatWindow("s1", "srq-1");
+  await ipc.hermesMarkRead("s1");
+
+  expect(invoke.mock.calls.map((c) => c[0])).toEqual([
+    "hermes_probe",
+    "hermes_status",
+    "hermes_connect",
+    "hermes_disconnect",
+    "hermes_profiles_list",
+    "hermes_profile_create",
+    "hermes_profile_configure",
+    "hermes_persona_get",
+    "hermes_soul_save",
+    "hermes_memory_reset",
+    "hermes_sessions_list",
+    "hermes_session_create",
+    "hermes_session_resume",
+    "hermes_session_history",
+    "hermes_session_rename",
+    "hermes_session_delete",
+    "hermes_session_close_ephemeral",
+    "hermes_prompt_submit",
+    "hermes_session_interrupt",
+    "hermes_approval_respond",
+    "hermes_voice_record_start",
+    "hermes_voice_record_stop",
+    "hermes_voice_tts",
+    "hermes_voice_tts",
+    "hermes_voice_disclosure",
+    "open_chat_window",
+    "hermes_mark_read",
+  ]);
+});

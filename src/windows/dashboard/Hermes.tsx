@@ -150,6 +150,12 @@ export function Hermes({
           ...prev,
           connection_state: event.connection_state,
           gateway_state: event.gateway_state ?? prev.gateway_state,
+          active_profile:
+            event.active_profile !== undefined ? event.active_profile : prev.active_profile,
+          mcp_bridge_running:
+            event.mcp_bridge_running !== undefined
+              ? event.mcp_bridge_running
+              : prev.mcp_bridge_running,
           error: event.error ?? null,
         }));
       }
@@ -238,6 +244,8 @@ export function Hermes({
     try {
       const saved = await api.saveSettings(merged);
       setSettings(saved);
+      const nextStatus = await api.getStatus().catch(() => null);
+      if (nextStatus) setStatus(nextStatus);
       if (note) notify(note);
     } catch (e) {
       notify(userMessage(e, "保存设置失败。"), true);

@@ -699,6 +699,16 @@ canvas {
 .stage-bubble .stage-primary:hover:enabled {
   background: #353f52;
 }
+.stage-hermes-bubble {
+  border-color: #9ec8bd;
+  background: #f8fffc;
+  text-align: left;
+  max-width: min(280px, 92vw);
+}
+.stage-hermes-approval {
+  border-color: #e6a84c;
+  background: #fff9ef;
+}
 .stage-bubble-actions {
   display: flex;
   flex-wrap: wrap;

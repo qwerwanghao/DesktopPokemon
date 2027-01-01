@@ -180,6 +180,82 @@ body:has(.spotlight) {
   transition-duration: 180ms;
   transition-timing-function: var(--ease);
 }
+.spotlight-connected {
+  gap: 8px;
+  padding: 10px 12px;
+}
+.spotlight .spot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.spotlight .spot-identity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.spotlight .spot-identity strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+.spotlight .spot-identity small {
+  font-size: 12px;
+  color: var(--quiet);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
+}
+.spotlight .spot-ephemeral-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 14%, white);
+  color: #8a4b00;
+}
+.spotlight .spot-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.spotlight .spot-head-tools button {
+  padding: 4px 10px;
+  font-size: 12px;
+  min-height: 28px;
+  border-radius: 999px;
+}
+.spotlight .spot-head-tools button.primary {
+  background: var(--primary);
+  color: #fff;
+  border-color: transparent;
+}
+.spotlight .spot-ephemeral-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.spotlight .spot-stream-wrap {
+  min-height: 0;
+  max-height: 330px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.spotlight .spot-stream-wrap .chat-stream {
+  padding: 4px 2px;
+}
+.spotlight-connected .chat-composer {
+  padding: 6px 0 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+}
 @media (max-width: 440px) {
   .spotlight {
     max-height: min(540px, 100dvh);

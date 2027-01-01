@@ -97,6 +97,7 @@ pub fn install(
     let menu = MenuBuilder::new(app)
         .text("main", "打开主控面板")
         .item(&spotlight_item)
+        .text("chat", "打开对话窗口")
         .text("show", "显示桌宠")
         .text("hide", "隐藏桌宠")
         .item(&click_through)
@@ -137,6 +138,12 @@ pub fn install(
                     toggle_spotlight(app);
                     return;
                 }
+                "chat" => {
+                    if let Err(e) = open_chat_window_internal(app, None, None) {
+                        eprintln!("chat: {e}");
+                    }
+                    return;
+                }
                 "recover-stage" => Control::Window(Action::RecoverStage, String::new(), false),
                 "click-through" => Control::ToggleClickThrough,
                 "pause-reminders" => Control::TogglePause,
@@ -163,11 +170,32 @@ pub fn install(
 pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
     let app = window.app_handle();
     match (window.label(), event) {
-        (SPOTLIGHT, WindowEvent::Focused(false)) => {
-            let _ = window.hide();
+        (SPOTLIGHT, WindowEvent::Focused(focused)) => {
+            if let Some(host) = app.try_state::<HermesHost>() {
+                host.on_window_focus_changed(app, SPOTLIGHT, *focused);
+            }
+            if !*focused {
+                // Hide Spotlight ONLY — never cancel an active Hermes turn.
+                let _ = window.hide();
+            }
         }
         (SPOTLIGHT, WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
+            if let Some(host) = app.try_state::<HermesHost>() {
+                host.on_window_focus_changed(app, SPOTLIGHT, false);
+            }
+            let _ = window.hide();
+        }
+        (CHAT, WindowEvent::Focused(focused)) => {
+            if let Some(host) = app.try_state::<HermesHost>() {
+                host.on_window_focus_changed(app, CHAT, *focused);
+            }
+        }
+        (CHAT, WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            if let Some(host) = app.try_state::<HermesHost>() {
+                host.on_window_focus_changed(app, CHAT, false);
+            }
             let _ = window.hide();
         }
         ("main", WindowEvent::CloseRequested { api, .. }) => {

@@ -12,6 +12,8 @@ pet-security.workspace = true
 pet-memory.workspace = true
 pet-presence.workspace = true
 pet-behavior.workspace = true
+pet-hermes.workspace = true
+async-trait.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true

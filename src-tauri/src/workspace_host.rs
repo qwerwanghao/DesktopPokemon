@@ -11,11 +11,20 @@ pub(super) async fn workspace_admin(window: WebviewWindow, command: Admin) -> Re
     if let Admin::SaveStage { stage } = command {
         return request(window.app_handle(), Control::Stage(stage)).await;
     }
-    window
+    let is_hermes_save = matches!(command, Admin::SaveHermes { .. });
+    let result = window
         .state::<Workspace>()
         .admin(command)
         .await
-        .map_err(failure)
+        .map_err(failure)?;
+    if is_hermes_save {
+        let latest = window.state::<Workspace>().hermes_settings();
+        window
+            .state::<HermesHost>()
+            .sync_settings(window.app_handle(), &latest)
+            .await;
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -33,27 +42,32 @@ pub(super) async fn workspace_maintenance(
 
 #[tauri::command]
 pub(super) fn hermes_settings_get(window: WebviewWindow) -> Result<HermesSettings> {
-    if window.label() != SPOTLIGHT {
-        require(&window, "main")?;
+    if !matches!(window.label(), "main" | SPOTLIGHT | CHAT) {
+        return Err(PlatformError::Unsupported("wrong calling window"));
     }
     Ok(window.state::<Workspace>().hermes_settings())
 }
 
 #[tauri::command]
-pub(super) fn hermes_settings_save(
+pub(super) async fn hermes_settings_save(
     window: WebviewWindow,
     settings: HermesSettings,
 ) -> Result<HermesSettings> {
     require(&window, "main")?;
-    window
+    let saved = window
         .state::<Workspace>()
         .save_hermes_settings(settings)
-        .map_err(failure)
+        .map_err(failure)?;
+    window
+        .state::<HermesHost>()
+        .sync_settings(window.app_handle(), &saved)
+        .await;
+    Ok(saved)
 }
 
 #[tauri::command]
 pub(super) fn open_dashboard_tab(window: WebviewWindow, tab: String) -> Result<()> {
-    if !matches!(window.label(), "main" | SPOTLIGHT | STAGE) {
+    if !matches!(window.label(), "main" | SPOTLIGHT | CHAT | STAGE) {
         return Err(PlatformError::Unsupported("wrong calling window"));
     }
     if !matches!(
@@ -73,11 +87,15 @@ pub(super) fn open_dashboard_tab(window: WebviewWindow, tab: String) -> Result<(
 }
 
 #[tauri::command]
-pub(super) async fn open_spotlight(window: WebviewWindow) -> Result<()> {
-    if window.label() != STAGE {
-        require(&window, "main")?;
+pub(super) async fn open_spotlight(
+    window: WebviewWindow,
+    session_id: Option<String>,
+    request_id: Option<String>,
+) -> Result<()> {
+    if !matches!(window.label(), "main" | STAGE | CHAT) {
+        return Err(PlatformError::Unsupported("wrong calling window"));
     }
-    show_spotlight(window.app_handle(), false).map_err(failure)
+    show_spotlight_with_focus(window.app_handle(), false, session_id, request_id).map_err(failure)
 }
 
 fn spotlight_logical_height(css_height: u32, os_scale: f64, dpr: Option<f64>) -> u32 {
@@ -117,6 +135,16 @@ pub(super) fn toggle_spotlight(app: &AppHandle) {
 }
 
 fn show_spotlight(app: &AppHandle, toggle: bool) -> tauri::Result<()> {
+    show_spotlight_with_focus(app, toggle, None, None)
+}
+
+fn show_spotlight_with_focus(
+    app: &AppHandle,
+    toggle: bool,
+    session_id: Option<String>,
+    request_id: Option<String>,
+) -> tauri::Result<()> {
+    let _ = app.emit_to(STAGE, "hermes-bubble", &StageHermesBubble::Clear);
     if let Some(w) = app.get_webview_window(SPOTLIGHT) {
         if toggle && w.is_visible()? {
             return w.hide();
@@ -125,23 +153,37 @@ fn show_spotlight(app: &AppHandle, toggle: bool) -> tauri::Result<()> {
         w.show()?;
         w.set_focus()?;
         w.emit("spotlight-shown", ())?;
+        if session_id.is_some() || request_id.is_some() {
+            w.emit(
+                "hermes-focus-session",
+                FocusSessionPayload {
+                    session_id,
+                    request_id,
+                },
+            )?;
+        }
     } else {
-        WebviewWindowBuilder::new(
-            app,
-            SPOTLIGHT,
-            WebviewUrl::App("index.html?window=spotlight".into()),
-        )
-        .title("快捷对话")
-        .decorations(false)
-        .shadow(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .inner_size(600., 160.)
-        .resizable(false)
-        .center()
-        .focused(true)
-        .build()?;
+        let mut route = String::from("index.html?window=spotlight");
+        if let Some(sid) = session_id.as_deref().filter(|s| !s.is_empty()) {
+            route.push_str("&session=");
+            route.push_str(&encode_query_component(sid));
+        }
+        if let Some(rid) = request_id.as_deref().filter(|s| !s.is_empty()) {
+            route.push_str("&request=");
+            route.push_str(&encode_query_component(rid));
+        }
+        WebviewWindowBuilder::new(app, SPOTLIGHT, WebviewUrl::App(route.into()))
+            .title("快捷对话")
+            .decorations(false)
+            .shadow(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .inner_size(600., 160.)
+            .resizable(false)
+            .center()
+            .focused(true)
+            .build()?;
     }
     Ok(())
 }

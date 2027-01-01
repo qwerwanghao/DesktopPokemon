@@ -3,9 +3,11 @@ use stage_host::*;
 mod workspace_host;
 use workspace_host::*;
 mod director_host;
+mod hermes_host;
 mod tray;
 mod updater_host;
 use director_host::*;
+use hermes_host::*;
 use pet_core::{AppConfig, AppInfo};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -604,11 +606,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            app.manage(HermesHost::new());
             director_host::start(app.handle())?;
             let hotkey = app
                 .state::<pet_agent::workspace::Workspace>()
                 .spotlight_hotkey();
             tray::install(app, &hotkey)?;
+            HermesHost::maybe_start_on_boot(app.handle());
             start_updates(app.handle());
             tauri::async_runtime::spawn(watch_displays(app.handle().clone()));
             Ok(())
@@ -620,6 +624,32 @@ pub fn run() {
             workspace_maintenance,
             hermes_settings_get,
             hermes_settings_save,
+            hermes_probe,
+            hermes_status,
+            hermes_connect,
+            hermes_disconnect,
+            hermes_profiles_list,
+            hermes_profile_create,
+            hermes_profile_configure,
+            hermes_persona_get,
+            hermes_soul_save,
+            hermes_memory_reset,
+            hermes_sessions_list,
+            hermes_session_create,
+            hermes_session_resume,
+            hermes_session_history,
+            hermes_session_rename,
+            hermes_session_delete,
+            hermes_session_close_ephemeral,
+            hermes_prompt_submit,
+            hermes_session_interrupt,
+            hermes_approval_respond,
+            hermes_voice_record_start,
+            hermes_voice_record_stop,
+            hermes_voice_tts,
+            hermes_voice_disclosure,
+            open_chat_window,
+            hermes_mark_read,
             open_dashboard_tab,
             export_diagnostic_zip,
             confirm_startup_healthy,

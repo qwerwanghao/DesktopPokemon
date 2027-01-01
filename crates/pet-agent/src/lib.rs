@@ -7,10 +7,12 @@ pub const DOMAIN_DEPENDENCIES: &[&str] = &[
     pet_memory::CRATE_NAME,
     pet_presence::CRATE_NAME,
     pet_behavior::CRATE_NAME,
+    pet_hermes::CRATE_NAME,
 ];
 
 mod contracts;
 mod director;
+pub mod hermes_bridge;
 pub mod packs;
 mod recovery;
 pub mod release;
@@ -98,10 +100,10 @@ mod tests {
     }
 
     #[test]
-    fn host_inventory_contains_all_six_lower_layer_crates() {
+    fn host_inventory_contains_all_seven_lower_layer_crates() {
         let names: std::collections::BTreeSet<_> =
             super::DOMAIN_DEPENDENCIES.iter().copied().collect();
-        assert_eq!(names.len(), 6);
+        assert_eq!(names.len(), 7);
         assert!(!names.contains(super::CRATE_NAME));
     }
 }

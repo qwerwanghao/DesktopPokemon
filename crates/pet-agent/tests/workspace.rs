@@ -106,6 +106,7 @@ async fn policy_retention_prune_export_backup_and_diagnostics() -> Result<()> {
         ReminderEdit::Create {
             rule_type: pet_memory::RuleType::DrinkWater,
             minutes: 45,
+            title: None,
             work_schedule: None,
         },
         100,
@@ -173,6 +174,7 @@ async fn restore_recovers_backup_and_stops_service() -> Result<()> {
         ReminderEdit::Create {
             rule_type: pet_memory::RuleType::StandUp,
             minutes: 50,
+            title: None,
             work_schedule: None,
         },
         100,

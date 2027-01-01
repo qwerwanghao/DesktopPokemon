@@ -31,6 +31,7 @@ import {
 } from "../shared/hermesTypes";
 import { Icon, PetAvatar, PetCrestIcon } from "../shared/icons";
 import { CopyButton, MarkdownView } from "../shared/markdown";
+import { startMicLevelMeter, type MicLevelHandle } from "../shared/micLevel";
 import "./chat.css";
 
 const APPROVAL_KIND_LABELS: Record<HermesApprovalKind, string> = {
@@ -78,15 +79,16 @@ export interface ApprovalCardProps {
 export function ApprovalCard({ request, busy = false, onRespond }: ApprovalCardProps) {
   const [inputValue, setInputValue] = useState("");
   const choices = defaultChoicesFor(request);
-  const needsInput = request.kind === "secret" || request.kind === "clarify";
+  const isPasswordKind = request.kind === "secret" || request.kind === "sudo";
+  const needsInput = isPasswordKind || request.kind === "clarify";
 
   function isRejectChoice(choice: HermesApprovalChoice): boolean {
-    return choice.value === "reject" || choice.value === "cancel" || choice.tone === "danger";
+    return choice.value === "reject" || choice.value === "cancel" || choice.value === "deny" || choice.tone === "danger";
   }
 
   function handleChoice(choice: HermesApprovalChoice) {
     const extra = needsInput && !isRejectChoice(choice) ? inputValue : undefined;
-    if (request.kind === "secret") setInputValue("");
+    if (isPasswordKind) setInputValue("");
     onRespond(request.request_id, choice.value, extra);
   }
 
@@ -111,10 +113,10 @@ export function ApprovalCard({ request, busy = false, onRespond }: ApprovalCardP
       {needsInput && (
         <input
           className="chat-approval-input"
-          type={request.kind === "secret" ? "password" : "text"}
-          autoComplete={request.kind === "secret" ? "new-password" : "off"}
-          aria-label={request.kind === "secret" ? "输入敏感信息（仅本次发送）" : "填写补充答复"}
-          placeholder={request.kind === "secret" ? "仅写入本次请求，不会保存到界面" : "输入你的答复…"}
+          type={isPasswordKind ? "password" : "text"}
+          autoComplete={isPasswordKind ? "new-password" : "off"}
+          aria-label={isPasswordKind ? "输入敏感信息（仅本次发送）" : "填写补充答复"}
+          placeholder={isPasswordKind ? "仅写入本次请求，不会保存到界面" : "输入你的答复…"}
           value={inputValue}
           disabled={busy}
           onChange={(e) => setInputValue(e.target.value)}
@@ -125,7 +127,7 @@ export function ApprovalCard({ request, busy = false, onRespond }: ApprovalCardP
           <button
             key={choice.id}
             type="button"
-            disabled={busy || (request.kind === "secret" && !isRejectChoice(choice) && !inputValue)}
+            disabled={busy || (isPasswordKind && !isRejectChoice(choice) && !inputValue)}
             className={choice.tone === "primary" ? "primary" : choice.tone === "danger" ? "danger" : ""}
             onClick={() => handleChoice(choice)}
           >
@@ -536,15 +538,18 @@ export function applyConnectionChangedEvent(
       version: null,
       gateway_state: gatewayState,
       connection_state: event.connection_state,
-      active_profile: fallbackProfile ?? null,
+      active_profile: event.active_profile ?? fallbackProfile ?? null,
       error: event.error ?? null,
-      mcp_bridge_running: false,
+      mcp_bridge_running: event.mcp_bridge_running ?? false,
     };
   }
   return {
     ...prev,
     connection_state: event.connection_state,
     gateway_state: gatewayState,
+    active_profile: event.active_profile !== undefined ? event.active_profile : prev.active_profile,
+    mcp_bridge_running:
+      event.mcp_bridge_running !== undefined ? event.mcp_bridge_running : prev.mcp_bridge_running,
     error: event.error ?? null,
   };
 }
@@ -618,8 +623,11 @@ export interface ChatWindowProps {
   initialEphemeral?: boolean;
   initialStreaming?: boolean;
   initialSidebarOpen?: boolean;
+  focusSession?: { sessionId?: string | null; requestId?: string | null; nonce: number } | null;
+  emergencyNonce?: number;
   nowMs?: number;
   onOpenSettings?: () => void;
+  onSessionFocused?: (sessionId: string) => void;
 }
 
 const DEFAULT_VOICE_STATE: HermesVoiceState = {
@@ -648,8 +656,11 @@ export function ChatWindow({
   initialEphemeral = false,
   initialStreaming = false,
   initialSidebarOpen = true,
+  focusSession = null,
+  emergencyNonce = 0,
   nowMs,
   onOpenSettings,
+  onSessionFocused,
 }: ChatWindowProps) {
   const [sidebarOpen, setSidebarOpen] = useState(initialSidebarOpen);
   const [status, setStatus] = useState<HermesStatus | undefined>(initialStatus);
@@ -678,6 +689,7 @@ export function ChatWindow({
   settingsRef.current = settings;
   const ephemeralRef = useRef(ephemeral);
   ephemeralRef.current = ephemeral;
+  const micMeterRef = useRef<MicLevelHandle | null>(null);
   const voiceDedupeRef = useRef<VoiceTranscriptDedupeState>({
     turnId: 0,
     turnActive: false,
@@ -724,6 +736,20 @@ export function ChatWindow({
         const nextSessions = await api.listSessions(resolvedProfile);
         if (!alive) return;
         setSessions(nextSessions);
+        const targetSessionId = activeSessionRef.current ?? nextStatus?.active_session_id ?? null;
+        if (targetSessionId) {
+          const resumed = await api.resumeSession(targetSessionId).catch(() => null);
+          if (!alive || !resumed) return;
+          setActiveSessionId(resumed.session.id);
+          activeSessionRef.current = resumed.session.id;
+          setMessages(resumed.messages);
+          setEphemeral(resumed.session.ephemeral);
+          if (resumed.open_requests?.length) {
+            setPendingApproval(resumed.open_requests[0]);
+          }
+          setStreaming(resumed.messages.some((m) => m.streaming));
+          onSessionFocused?.(resumed.session.id);
+        }
       } catch (e) {
         if (alive) setError(userMessage(e, "无法加载 Hermes 对话状态，请检查连接。"));
       }
@@ -794,8 +820,27 @@ export function ChatWindow({
           const isCurrent = event.session_id === activeSessionRef.current;
           if (isCurrent) {
             setStreaming(false);
-            setMessages((prev) =>
-              prev.map((m) =>
+            setMessages((prev) => {
+              const exists = prev.some((m) => m.id === event.message_id);
+              if (!exists) {
+                if (!event.content && !event.error) return prev;
+                return [
+                  ...prev,
+                  {
+                    id: event.message_id,
+                    row_id: event.row_id,
+                    role: "assistant",
+                    content: event.content ?? "",
+                    created_at: Date.now(),
+                    streaming: false,
+                    interim: false,
+                    error: event.error ?? null,
+                    pet_id: pet,
+                    profile: boundProfileRef.current,
+                  },
+                ];
+              }
+              return prev.map((m) =>
                 m.id === event.message_id
                   ? {
                       ...m,
@@ -806,8 +851,8 @@ export function ChatWindow({
                       interim: false,
                     }
                   : m,
-              ),
-            );
+              );
+            });
             if (settingsRef.current?.voice_auto_tts && event.content && api.speakText) {
               setSpeakingMessageId(event.message_id);
               void api.speakText(event.message_id, event.content, boundProfileRef.current).catch(() => {
@@ -933,9 +978,58 @@ export function ChatWindow({
     const unsubscribe = api.subscribe?.(handleEvent);
     return () => {
       alive = false;
+      micMeterRef.current?.stop();
+      micMeterRef.current = null;
       unsubscribe?.();
     };
   }, [api, profile, pet]);
+
+  // Focus a specific session requested by Spotlight ("展开到对话窗") or pet-stage bubble.
+  useEffect(() => {
+    if (!api || !focusSession?.sessionId) return;
+    let alive = true;
+    const sid = focusSession.sessionId;
+    void api
+      .resumeSession(sid)
+      .then((resumed) => {
+        if (!alive) return;
+        setActiveSessionId(resumed.session.id);
+        activeSessionRef.current = resumed.session.id;
+        setMessages(resumed.messages);
+        setEphemeral(resumed.session.ephemeral);
+        setSessions((prev) => {
+          const exists = prev.some((s) => s.id === resumed.session.id);
+          return exists
+            ? prev.map((s) => (s.id === resumed.session.id ? { ...resumed.session, unread: false } : s))
+            : [{ ...resumed.session, unread: false }, ...prev];
+        });
+        if (resumed.open_requests?.length) {
+          const matched = focusSession.requestId
+            ? resumed.open_requests.find((r) => r.request_id === focusSession.requestId)
+            : undefined;
+          setPendingApproval(matched ?? resumed.open_requests[0]);
+        }
+        setStreaming(resumed.messages.some((m) => m.streaming));
+        onSessionFocused?.(resumed.session.id);
+      })
+      .catch((e) => {
+        if (alive) setError(userMessage(e, "恢复会话失败。"));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api, focusSession?.nonce]);
+
+  // Clear local streaming / voice UI immediately on Emergency Stop.
+  useEffect(() => {
+    if (emergencyNonce === 0) return;
+    micMeterRef.current?.stop();
+    micMeterRef.current = null;
+    setStreaming(false);
+    setSpeakingMessageId(null);
+    setVoice((prev) => ({ ...prev, recording: false, speaking: false, level: 0, partial: "" }));
+    setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
+  }, [emergencyNonce]);
 
   // Close mobile sidebar on Escape
   useEffect(() => {
@@ -1055,10 +1149,12 @@ export function ChatWindow({
       setActiveSessionId(resumed.session.id);
       setMessages(resumed.messages);
       setEphemeral(resumed.session.ephemeral);
+      setPendingApproval(resumed.open_requests?.[0] ?? null);
       setSessions((prev) =>
         prev.map((s) => (s.id === session.id ? { ...resumed.session, unread: false } : s)),
       );
       setStreaming(resumed.messages.some((m) => m.streaming));
+      onSessionFocused?.(resumed.session.id);
     } catch (e) {
       setError(userMessage(e, "恢复会话失败。"));
     }
@@ -1162,9 +1258,21 @@ export function ChatWindow({
       lastAt: 0,
     };
     setVoice((prev) => ({ ...prev, recording: true, partial: "", error: null }));
+    micMeterRef.current?.stop();
+    void startMicLevelMeter((lvl) => {
+      setVoice((prev) => (prev.recording ? { ...prev, level: lvl } : prev));
+    }).then((handle) => {
+      if (voiceDedupeRef.current.turnActive) {
+        micMeterRef.current = handle;
+      } else {
+        handle?.stop();
+      }
+    });
     try {
       await api.startVoiceRecord(activeSessionId ?? undefined);
     } catch (e) {
+      micMeterRef.current?.stop();
+      micMeterRef.current = null;
       voiceDedupeRef.current.turnActive = false;
       setVoice((prev) => ({
         ...prev,
@@ -1177,6 +1285,8 @@ export function ChatWindow({
 
   async function handleVoiceStop(cancel = false) {
     if (!api?.stopVoiceRecord) return;
+    micMeterRef.current?.stop();
+    micMeterRef.current = null;
     const stopTurnId = voiceDedupeRef.current.turnId;
     setVoice((prev) => ({ ...prev, recording: false, partial: "", level: 0 }));
     try {

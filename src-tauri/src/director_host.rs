@@ -47,6 +47,8 @@ pub(super) enum Control {
     Behavior(Interaction),
     List,
     Save(ReminderEdit),
+    CreateRuleReturningId(ReminderEdit),
+    BridgeState(oneshot::Sender<pet_agent::hermes_bridge::DirectorBridgeState>),
     Delete(String),
     Window(Action, String, bool),
     Timeout(u64),
@@ -95,7 +97,15 @@ pub(super) fn emergency(app: &AppHandle) -> oneshot::Receiver<Result<Value>> {
         }
     });
     let _ = app.emit_to(SPOTLIGHT, "spotlight-emergency", ());
+    let _ = app.emit_to(CHAT, "chat-emergency", ());
     app.state::<Workspace>().emergency();
+    let hermes_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        hermes_app
+            .state::<HermesHost>()
+            .emergency_stop(&hermes_app)
+            .await;
+    });
     rx
 }
 
@@ -214,7 +224,7 @@ pub(super) fn start(app: &AppHandle) -> std::result::Result<(), Box<dyn std::err
                         actor.app.exit(0);
                         break;
                     }
-                    let refresh=!matches!(control,Control::Snapshot|Control::List|Control::Timeout(_)|Control::OverlayReady(_));
+                    let refresh=!matches!(control,Control::Snapshot|Control::List|Control::BridgeState(_)|Control::Timeout(_)|Control::OverlayReady(_));
                     let result=actor.control(control).await;
                     if refresh || result.is_err() { actor.publish(&result); }
                     let _=reply.send(result);
@@ -541,6 +551,7 @@ impl Actor<'_> {
 
     async fn shutdown(&mut self) -> Result<Value> {
         self.app.state::<Workspace>().emergency();
+        self.app.state::<HermesHost>().shutdown(&self.app).await;
         if self.app.state::<Spike>().stage_move.try_lock().is_err() {
             if let Err(e) = finish_drag(&self.app).await {
                 eprintln!("stage position: {e}");
@@ -757,6 +768,33 @@ impl Actor<'_> {
                 self.director.invalidate_reminder_stats();
                 return self.step(None).await;
             }
+            CreateRuleReturningId(edit) => {
+                let id = pet_agent::hermes_bridge::create_rule_in_db(&self.db, edit, at)
+                    .map_err(failure)?;
+                self.director.invalidate_reminder_stats();
+                let _ = self.step(None).await;
+                return Ok(json!(id));
+            }
+            BridgeState(tx) => {
+                let ctx = self.context(at);
+                let reminders = self
+                    .director
+                    .reminder_summaries(at, ctx)
+                    .unwrap_or_default();
+                let mcp_bridge_enabled = self
+                    .app
+                    .state::<Workspace>()
+                    .hermes_settings()
+                    .mcp_bridge_enabled;
+                let _ = tx.send(pet_agent::hermes_bridge::DirectorBridgeState {
+                    active_pet: self.director.pet_id().to_owned(),
+                    mode: self.director.policy().mode,
+                    paused_until_ms: self.director.paused_until(),
+                    reminders,
+                    mcp_bridge_enabled,
+                });
+                return Ok(Value::Null);
+            }
             Delete(id) => self.director.delete_reminder_rule(&id, at).await,
             Behavior(Interaction::PetHead) => return self.step(Some(BehaviorEvent::PetHead)).await,
             Behavior(Interaction::DragStart) => {
@@ -768,7 +806,18 @@ impl Actor<'_> {
                     .switch_pet(&id, at, self.context(at))
                     .await
                     .map_err(failure)?;
-                return self.apply(tick).await;
+                let applied = self.apply(tick).await;
+                if applied.is_ok() {
+                    let handle = self.app.clone();
+                    let next_pet = id.clone();
+                    tauri::async_runtime::spawn(async move {
+                        handle
+                            .state::<HermesHost>()
+                            .on_active_pet_changed(&handle, &next_pet)
+                            .await;
+                    });
+                }
+                return applied;
             }
             Window(action, monitor, from_overlay) => {
                 return self.window(action, &monitor, from_overlay).await

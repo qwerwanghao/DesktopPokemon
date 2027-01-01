@@ -3,6 +3,19 @@ import { listen } from "@tauri-apps/api/event";
 import type { GlbPack } from "../engine3d/packManifest";
 import type { Skill } from "../engine3d/skills";
 import type { PetId, PetPackManifest } from "../engine3d/types";
+import {
+  DEFAULT_HERMES_SETTINGS,
+  type ChatMessage,
+  type CreateHermesProfileInput,
+  type HermesClientApi,
+  type HermesEvent,
+  type HermesMemoryResetTarget,
+  type HermesPersonaMemory,
+  type HermesProfile,
+  type HermesSessionSummary,
+  type HermesStatus,
+  type HermesVoiceState,
+} from "../windows/shared/hermesTypes";
 
 export interface AppInfo {
   name: string;
@@ -274,8 +287,20 @@ export const listRules = () => call<Rule[]>("director_list_rules");
 export const saveRule = (edit: RuleEdit) => call<void>("director_save_rule", { edit });
 export const deleteRule = (id: string) => call<void>("director_delete_rule", { id });
 
+export type HostWindowTarget = "main" | "pet-stage" | "spotlight" | "chat";
+
+export type StageHermesBubble =
+  | { kind: "reply_ready"; preview: string; session_id: string }
+  | { kind: "approval_needed"; summary: string; request_id: string; session_id: string }
+  | { kind: "clear" };
+
+export interface FocusSessionPayload {
+  session_id?: string | null;
+  request_id?: string | null;
+}
+
 export function onHost<T>(
-  target: "main" | "pet-stage" | "spotlight",
+  target: HostWindowTarget,
   name: string,
   callback: (value: T) => void,
 ) {
@@ -498,7 +523,32 @@ export const factoryWipe = (confirmation: string, delete_pets: boolean, delete_s
   call<void>("workspace_maintenance", {
     command: { op: "factory_wipe", confirmation, delete_pets, delete_skills },
   }).catch(packFailure);
-export const openSpotlight = () => call<void>("open_spotlight").catch(packFailure);
+export const openSpotlight = (sessionId?: string, requestId?: string) => {
+  const args: Record<string, unknown> = {};
+  if (sessionId) args.sessionId = sessionId;
+  if (requestId) args.requestId = requestId;
+  return (Object.keys(args).length > 0
+    ? call<void>("open_spotlight", args)
+    : call<void>("open_spotlight")
+  ).catch(packFailure);
+};
+export const openChatWindow = (sessionId?: string, requestId?: string) => {
+  const args: Record<string, unknown> = {};
+  if (sessionId) args.sessionId = sessionId;
+  if (requestId) args.requestId = requestId;
+  return (Object.keys(args).length > 0
+    ? call<void>("open_chat_window", args)
+    : call<void>("open_chat_window")
+  ).catch(packFailure);
+};
+export const hermesMarkRead = (sessionId?: string) =>
+  call<void>("hermes_mark_read", sessionId ? { sessionId } : {}).catch(packFailure);
+export const hermesProfileConfigure = (params: Record<string, unknown>) =>
+  call<unknown>("hermes_profile_configure", { params }).catch(packFailure);
+export const hermesSessionHistory = (sessionId: string, profile?: string) =>
+  call<ChatMessage[]>("hermes_session_history", { sessionId, profile }).catch(packFailure);
+export const hermesSessionCloseEphemeral = (sessionId: string) =>
+  call<void>("hermes_session_close_ephemeral", { sessionId }).catch(packFailure);
 export const hideSpotlight = () => call<void>("hide_spotlight").catch(packFailure);
 export const spotlightHeight = (height: number, dpr?: number) => {
   const rounded = Math.ceil(height);
@@ -508,3 +558,174 @@ export const spotlightHeight = (height: number, dpr?: number) => {
       : { height: rounded };
   return call<void>("spotlight_height", args).catch(packFailure);
 };
+
+const PREVIEW_HERMES_STATUS: HermesStatus = {
+  enabled: false,
+  installed: false,
+  version: null,
+  gateway_state: "unknown",
+  connection_state: "disconnected",
+  active_profile: null,
+  error: null,
+  mcp_bridge_running: false,
+};
+
+const PREVIEW_HERMES_VOICE: HermesVoiceState = {
+  available: false,
+  recording: false,
+  speaking: false,
+  level: 0,
+  partial: "",
+  remote: false,
+  provider_label: null,
+  fee_notice: null,
+  error: null,
+};
+
+function requireNative<T>(result: T | null): T {
+  if (result === null) throw Error("未连接桌面服务");
+  return result;
+}
+
+export function createHermesApi(target: "main" | "spotlight" | "chat" = "main"): HermesClientApi {
+  return {
+    async getStatus() {
+      return (await call<HermesStatus>("hermes_status").catch(packFailure)) ?? { ...PREVIEW_HERMES_STATUS };
+    },
+    async probe() {
+      return (await call<HermesStatus>("hermes_probe").catch(packFailure)) ?? { ...PREVIEW_HERMES_STATUS };
+    },
+    async getSettings() {
+      return (
+        (await call<HermesSettings>("hermes_settings_get").catch(packFailure)) ?? {
+          ...DEFAULT_HERMES_SETTINGS,
+          pet_profiles: {},
+        }
+      );
+    },
+    async saveSettings(settings) {
+      return (
+        (await call<HermesSettings>("hermes_settings_save", { settings }).catch(packFailure)) ?? settings
+      );
+    },
+    async connect(profile) {
+      return (
+        (await call<HermesStatus>("hermes_connect", profile ? { profile } : {}).catch(packFailure)) ?? {
+          ...PREVIEW_HERMES_STATUS,
+        }
+      );
+    },
+    async disconnect() {
+      return (
+        (await call<HermesStatus>("hermes_disconnect").catch(packFailure)) ?? { ...PREVIEW_HERMES_STATUS }
+      );
+    },
+    async listProfiles() {
+      return (await call<HermesProfile[]>("hermes_profiles_list").catch(packFailure)) ?? [];
+    },
+    async createProfile(input: CreateHermesProfileInput) {
+      return requireNative(await call<HermesProfile>("hermes_profile_create", { input }).catch(packFailure));
+    },
+    async getPersonaMemory(profile) {
+      return (
+        (await call<HermesPersonaMemory>("hermes_persona_get", { profile }).catch(packFailure)) ?? {
+          profile,
+          soul_markdown: "",
+          memory_markdown: "",
+          user_markdown: "",
+          memory_provider: null,
+        }
+      );
+    },
+    async saveSoulMarkdown(profile, soulMarkdown) {
+      return requireNative(
+        await call<HermesPersonaMemory>("hermes_soul_save", { profile, soulMarkdown }).catch(packFailure),
+      );
+    },
+    async resetProfileMemory(profile, targetStore: HermesMemoryResetTarget = "memory") {
+      return requireNative(
+        await call<HermesPersonaMemory>("hermes_memory_reset", {
+          profile,
+          target: targetStore,
+        }).catch(packFailure),
+      );
+    },
+    async listSessions(profile) {
+      return (
+        (await call<HermesSessionSummary[]>("hermes_sessions_list", profile ? { profile } : {}).catch(
+          packFailure,
+        )) ?? []
+      );
+    },
+    async createSession(options) {
+      return requireNative(
+        await call<HermesSessionSummary>("hermes_session_create", {
+          profile: options?.profile,
+          ephemeral: options?.ephemeral,
+        }).catch(packFailure),
+      );
+    },
+    async resumeSession(sessionId) {
+      return requireNative(
+        await call<{
+          session: HermesSessionSummary;
+          messages: ChatMessage[];
+          open_requests?: import("../windows/shared/hermesTypes").HermesApprovalRequest[];
+        }>("hermes_session_resume", { sessionId }).catch(packFailure),
+      );
+    },
+    async renameSession(sessionId, title) {
+      return requireNative(
+        await call<HermesSessionSummary>("hermes_session_rename", { sessionId, title }).catch(packFailure),
+      );
+    },
+    async deleteSession(sessionId) {
+      await call<void>("hermes_session_delete", { sessionId }).catch(packFailure);
+    },
+    async submitPrompt(input) {
+      await call<unknown>("hermes_prompt_submit", {
+        sessionId: input.sessionId,
+        text: input.text,
+        profile: input.profile,
+        regenerateFromRowId: input.regenerateFromRowId,
+      }).catch(packFailure);
+    },
+    async stopGeneration(sessionId) {
+      await call<unknown>("hermes_session_interrupt", { sessionId }).catch(packFailure);
+    },
+    async respondApproval(requestId, decision, extraValue) {
+      await call<void>("hermes_approval_respond", {
+        requestId,
+        decision,
+        extraValue,
+      }).catch(packFailure);
+    },
+    async getVoiceState() {
+      return (
+        (await call<HermesVoiceState>("hermes_voice_disclosure").catch(packFailure)) ?? {
+          ...PREVIEW_HERMES_VOICE,
+        }
+      );
+    },
+    async startVoiceRecord(sessionId) {
+      await call<unknown>("hermes_voice_record_start", sessionId ? { sessionId } : {}).catch(packFailure);
+    },
+    async stopVoiceRecord(sessionId, cancel) {
+      await call<unknown>("hermes_voice_record_stop", {
+        sessionId,
+        cancel: Boolean(cancel),
+      }).catch(packFailure);
+    },
+    async speakText(_messageId, text, profile) {
+      await call<unknown>("hermes_voice_tts", { text, stop: false, profile }).catch(packFailure);
+    },
+    async stopSpeaking() {
+      await call<unknown>("hermes_voice_tts", { text: "", stop: true }).catch(packFailure);
+    },
+    subscribe(listener: (event: HermesEvent) => void) {
+      return onHost<HermesEvent>(target, "hermes-event", listener);
+    },
+  };
+}
+
+export const hermesApi: HermesClientApi = createHermesApi("main");

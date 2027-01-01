@@ -26,6 +26,7 @@ import {
 import {
   dragPet,
   openSpotlight,
+  hermesMarkRead,
   ignoreCursor,
   petPointer,
   report,
@@ -41,6 +42,7 @@ import {
   snoozeReminder,
   startRest,
   type ActiveReminder,
+  type StageHermesBubble,
   type StageUpdate,
   type Emotion,
 } from "../../ipc";
@@ -83,6 +85,9 @@ const faces: Record<Emotion, PetExpression> = {
 
 export function Stage() {
   const [bubble, setBubble] = useState<{ text: string; active: ActiveReminder | null } | null>(null);
+  const [hermesBubble, setHermesBubble] = useState<Exclude<StageHermesBubble, { kind: "clear" }> | null>(
+    null,
+  );
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const localUntil = useRef(0);
@@ -444,6 +449,7 @@ export function Stage() {
       window.clearTimeout(bubbleTimer);
       setSnoozeOpen(false);
       setBubble(null);
+      setHermesBubble(null);
       localUntil.current = 0;
       player.clearEffects();
       setAction("idle");
@@ -509,6 +515,19 @@ export function Stage() {
       onHost("pet-stage", "stage-shown", onShow),
       onHost("pet-stage", "emergency-clear", clear),
       onHost<StageUpdate>("pet-stage", "director-update", update),
+      onHost<StageHermesBubble>("pet-stage", "hermes-bubble", (payload) => {
+        if (!payload || payload.kind === "clear") {
+          setHermesBubble(null);
+          return;
+        }
+        setHermesBubble((prev) => {
+          // Strict priority: approval_needed always supersedes reply_ready.
+          if (prev?.kind === "approval_needed" && payload.kind === "reply_ready") {
+            return prev;
+          }
+          return payload;
+        });
+      }),
     ];
     window.addEventListener("resize", resize);
     document.addEventListener("visibilitychange", visibility);
@@ -566,14 +585,15 @@ export function Stage() {
         aria-label={(pack?.name ?? petLabels[pet]) + " · 左键摸头，右键菜单"}
         data-pet={pack ? "glb" : pet}
       />
-      {bubble && (() => {
+      {/* Priority: ActiveReminder > approval_needed > reply_ready > idle banter */}
+      {bubble?.active ? (() => {
         const act = bubble.active;
-        const items = act?.items ?? [];
+        const items = act.items ?? [];
         const isBatch = items.length >= 2;
-        const needsSnooze = !!act && act.verification_class !== "system_inferred";
+        const needsSnooze = act.verification_class !== "system_inferred";
         return (
           <div ref={bubbleRef} className={"stage-bubble" + (isBatch ? " stage-batch" : "")} role="status">
-            {isBatch && act ? (
+            {isBatch ? (
               <>
                 <strong className="stage-batch-title">☀️ 休息一下吧！</strong>
                 <ul className="stage-batch-list">
@@ -647,10 +667,8 @@ export function Stage() {
               </>
             ) : (
               <>
-                <div className="stage-bubble-text">
-                  {act ? singleBubbleCopy(act, bubble.text) : bubble.text}
-                </div>
-                {act && !through && (
+                <div className="stage-bubble-text">{singleBubbleCopy(act, bubble.text)}</div>
+                {!through && (
                   <div className="stage-bubble-actions">
                     <button
                       className="stage-primary"
@@ -680,7 +698,7 @@ export function Stage() {
                     </button>
                   </div>
                 )}
-                {act && !through && needsSnooze && snoozeOpen && (
+                {!through && needsSnooze && snoozeOpen && (
                   <div className="stage-snooze-menu" role="menu" aria-label="延期时长">
                     {SNOOZE_OPTIONS.map(([mins, label]) => (
                       <button
@@ -700,7 +718,53 @@ export function Stage() {
             )}
           </div>
         );
-      })()}
+      })() : hermesBubble ? (
+        <div
+          ref={bubbleRef}
+          className={
+            "stage-bubble stage-hermes-bubble" +
+            (hermesBubble.kind === "approval_needed" ? " stage-hermes-approval" : "")
+          }
+          role="status"
+        >
+          <div className="stage-bubble-text">
+            {hermesBubble.kind === "approval_needed"
+              ? `需要你的确认：${hermesBubble.summary}`
+              : hermesBubble.preview || "Hermes 已回复，点击查看"}
+          </div>
+          {!through && (
+            <div className="stage-bubble-actions">
+              <button
+                className="stage-primary"
+                onClick={() => {
+                  const target = hermesBubble;
+                  setHermesBubble(null);
+                  void hermesMarkRead(target.session_id).catch(() => {});
+                  void openSpotlight(
+                    target.session_id,
+                    target.kind === "approval_needed" ? target.request_id : undefined,
+                  ).catch(() => warn("chat"));
+                }}
+              >
+                {hermesBubble.kind === "approval_needed" ? "查看审批" : "查看回复"}
+              </button>
+              <button
+                onClick={() => {
+                  const sid = hermesBubble.session_id;
+                  setHermesBubble(null);
+                  void hermesMarkRead(sid).catch(() => {});
+                }}
+              >
+                忽略
+              </button>
+            </div>
+          )}
+        </div>
+      ) : bubble ? (
+        <div ref={bubbleRef} className="stage-bubble" role="status">
+          <div className="stage-bubble-text">{bubble.text}</div>
+        </div>
+      ) : null}
       {menu && (
         <div
           ref={popup}
