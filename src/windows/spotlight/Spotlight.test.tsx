@@ -12,6 +12,7 @@ import {
   isDirectSlashCommand,
   MAX_ATTACHMENT_BYTES,
   MessageStreamView,
+  planRegenerate,
   validateAttachmentFile,
   VoiceComposerBar,
 } from "../shared/ChatPrimitives";
@@ -986,5 +987,74 @@ describe("measureSpotlightDesiredHeight", () => {
       borderBottomWidth: "1px",
     });
     expect(measureSpotlightDesiredHeight(emptyRoot as unknown as HTMLElement)).toBe(91);
+  });
+
+  it("plans regenerate using the preceding user message row_id instead of the assistant row_id", () => {
+    const plan = planRegenerate(
+      [
+        { id: "u-1", role: "user", content: "第一句", row_id: 41, created_at: 1 },
+        { id: "a-1", role: "assistant", content: "回复一", row_id: 42, created_at: 2 },
+        { id: "u-2", role: "user", content: "hi", row_id: 50, created_at: 3 },
+        { id: "a-2", role: "assistant", content: "搭档嗨呀", row_id: 51, created_at: 4 },
+      ],
+      "a-2",
+    );
+    expect(plan).not.toBeNull();
+    expect(plan?.promptText).toBe("hi");
+    expect(plan?.rowId).toBe(50);
+    expect(plan?.sliced.map((m) => m.id)).toEqual(["u-1", "a-1", "u-2"]);
+  });
+
+  it("shows synthesizing label while speaking is pending and surfaces fallback notice in text mode", () => {
+    const pendingHtml = renderToStaticMarkup(
+      <MessageStreamView
+        messages={[
+          { id: "u-1", role: "user", content: "你好", created_at: 1 },
+          { id: "a-1", role: "assistant", content: "你好呀", created_at: 2 },
+        ]}
+        speakingMessageId="a-1"
+        speakingPending
+        onSpeak={vi.fn()}
+        onStopSpeaking={vi.fn()}
+      />,
+    );
+    expect(pendingHtml).toContain("合成中…");
+
+    const playingHtml = renderToStaticMarkup(
+      <MessageStreamView
+        messages={[
+          { id: "u-1", role: "user", content: "你好", created_at: 1 },
+          { id: "a-1", role: "assistant", content: "你好呀", created_at: 2 },
+        ]}
+        speakingMessageId="a-1"
+        speakingPending={false}
+        onSpeak={vi.fn()}
+        onStopSpeaking={vi.fn()}
+      />,
+    );
+    expect(playingHtml).toContain("停止朗读");
+
+    const composerHtml = renderToStaticMarkup(
+      <VoiceComposerBar
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        voice={{
+          available: true,
+          recording: false,
+          speaking: false,
+          level: 0,
+          elapsed_ms: 0,
+          partial: "",
+          remote: false,
+          provider_label: null,
+          fee_notice: null,
+          error: null,
+          voice_mode_enabled: false,
+          tts_fallback_notice: "Hermes 语音播报暂不可用，已用系统本地朗读",
+        }}
+      />,
+    );
+    expect(composerHtml).toContain("Hermes 语音播报暂不可用，已用系统本地朗读");
   });
 });

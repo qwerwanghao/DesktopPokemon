@@ -1208,31 +1208,87 @@ impl HermesClient {
         // `session.mutate` rewind followed by plain `prompt.submit`.
         if is_canonical {
             if let Some(row_id) = params.regenerate_from_row_id {
-                if let Some(f) = fences.as_ref().filter(|f| f.revision.is_some()) {
-                    let mut rewind = serde_json::Map::new();
-                    rewind.insert(
-                        "session_id".into(),
-                        Value::String(params.session_id.clone()),
-                    );
-                    rewind.insert(
-                        "request_id".into(),
-                        Value::String(Uuid::new_v4().to_string()),
-                    );
-                    rewind.insert("expected_revision".into(), json!(f.revision.unwrap_or(0)));
-                    if let Some(gen) = f.execution_generation {
-                        rewind.insert("expected_generation".into(), json!(gen));
-                    }
-                    rewind.insert("operation".into(), Value::String("rewind".into()));
-                    rewind.insert("payload".into(), json!({ "target_message_id": row_id }));
-                    let rewound: Value = self
-                        .call_rpc("session.mutate", Value::Object(rewind))
+                let mut cur_fences = fences.clone().unwrap_or_default();
+                if cur_fences.revision.is_none() {
+                    let _ = self
+                        .resume_session(&params.session_id, params.profile.as_deref())
                         .await?;
-                    if let Some(rev) = rewound.get("revision").and_then(Value::as_u64) {
-                        self.inner.state.lock().expect("state lock").update_fences(
-                            &params.session_id,
-                            Some(rev),
-                            None,
+                    cur_fences = self
+                        .inner
+                        .state
+                        .lock()
+                        .expect("state lock")
+                        .canonical_fences
+                        .get(&params.session_id)
+                        .cloned()
+                        .unwrap_or_default();
+                }
+                if cur_fences.revision.is_some() {
+                    let mut attempt = 0;
+                    loop {
+                        let mut rewind = serde_json::Map::new();
+                        rewind.insert(
+                            "session_id".into(),
+                            Value::String(params.session_id.clone()),
                         );
+                        rewind.insert(
+                            "request_id".into(),
+                            Value::String(Uuid::new_v4().to_string()),
+                        );
+                        rewind.insert(
+                            "expected_revision".into(),
+                            json!(cur_fences.revision.unwrap_or(0)),
+                        );
+                        if let Some(gen) = cur_fences.execution_generation {
+                            rewind.insert("expected_generation".into(), json!(gen));
+                        }
+                        rewind.insert("operation".into(), Value::String("rewind".into()));
+                        rewind.insert("payload".into(), json!({ "target_message_id": row_id }));
+                        match self
+                            .call_rpc::<Value>("session.mutate", Value::Object(rewind))
+                            .await
+                        {
+                            Ok(rewound) => {
+                                self.inner.state.lock().expect("state lock").update_fences(
+                                    &params.session_id,
+                                    rewound.get("revision").and_then(Value::as_u64),
+                                    rewound.get("execution_generation").and_then(Value::as_u64),
+                                );
+                                break;
+                            }
+                            Err(HermesError::Rpc(ref err)) if attempt == 0 => {
+                                let msg_lower = err.message.to_ascii_lowercase();
+                                let data_lower = err
+                                    .data
+                                    .as_ref()
+                                    .map(|v| v.to_string().to_ascii_lowercase())
+                                    .unwrap_or_default();
+                                let stale_fence = err.code == 4009
+                                    || msg_lower.contains("revision_conflict")
+                                    || msg_lower.contains("generation_conflict")
+                                    || msg_lower.contains("revision")
+                                    || msg_lower.contains("generation")
+                                    || data_lower.contains("revision_conflict")
+                                    || data_lower.contains("generation_conflict");
+                                if !stale_fence {
+                                    return Err(HermesError::Rpc(err.clone()));
+                                }
+                                attempt += 1;
+                                let _ = self
+                                    .resume_session(&params.session_id, params.profile.as_deref())
+                                    .await?;
+                                cur_fences = self
+                                    .inner
+                                    .state
+                                    .lock()
+                                    .expect("state lock")
+                                    .canonical_fences
+                                    .get(&params.session_id)
+                                    .cloned()
+                                    .unwrap_or_default();
+                            }
+                            Err(err) => return Err(err),
+                        }
                     }
                 }
             }

@@ -78,6 +78,7 @@ struct MockGatewayConfig {
     legacy_session_not_found_for_file: bool,
     require_voice_mode_on: bool,
     voice_available: Arc<Mutex<bool>>,
+    conflict_first_rewind: bool,
 }
 
 impl Default for MockGatewayConfig {
@@ -100,6 +101,7 @@ impl Default for MockGatewayConfig {
             legacy_session_not_found_for_file: false,
             require_voice_mode_on: false,
             voice_available: Arc::new(Mutex::new(true)),
+            conflict_first_rewind: false,
         }
     }
 }
@@ -558,6 +560,19 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                                         "data": { "reason": "invalid_params", "fields": ["profile"] }
                                                     }
                                                 })
+                                            } else if cfg.conflict_first_rewind
+                                                && params["operation"].as_str() == Some("rewind")
+                                                && params["expected_revision"].as_u64() != Some(5)
+                                            {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4009,
+                                                        "message": "revision_conflict",
+                                                        "data": { "reason": "revision_conflict" }
+                                                    }
+                                                })
                                             } else {
                                                 let rev = params["expected_revision"].as_u64().unwrap_or(0) + 1;
                                                 let op = params["operation"].as_str().unwrap_or("");
@@ -630,6 +645,7 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                                 }
                                             } else {
                                                 let sid = params["session_id"].as_str().unwrap_or("sess-1");
+                                                let rev = if cfg.conflict_first_rewind { 5 } else { 1 };
                                                 json!({
                                                     "jsonrpc": "2.0",
                                                     "id": id,
@@ -638,6 +654,8 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                                         "stored_session_id": sid,
                                                         "message_count": 1,
                                                         "messages": [{ "role": "user", "text": "hi", "row_id": 10 }],
+                                                        "revision": rev,
+                                                        "execution_generation": 2,
                                                         "running": false,
                                                         "info": { "model": "gpt-5", "title": "Bot Chat" }
                                                     }
@@ -2519,6 +2537,57 @@ async fn canonical_session_mutate_omits_profile_and_prune_skipped_returns_error(
             rpc.params
         );
     }
+
+    client.disconnect().await;
+    gw.shutdown();
+}
+
+#[tokio::test]
+async fn regenerate_rewind_retries_once_after_4009_revision_conflict() {
+    let gw = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        conflict_first_rewind: true,
+        ..Default::default()
+    })
+    .await;
+    let client = HermesClient::start_direct(
+        gw.ws_url(),
+        RedactedTicket::new("tok-rewind-retry").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    client.wait_connected(Duration::from_secs(3)).await.unwrap();
+
+    // Seed stale revision=1 via session.create (server requires revision=5 for rewind).
+    let created = client
+        .create_session(CreateSessionParams {
+            profile: Some("u76ae-u5361-u4e18".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let _submitted = client
+        .submit_prompt(SubmitPromptParams {
+            session_id: created.session_id.clone(),
+            text: "hi".into(),
+            profile: Some("u76ae-u5361-u4e18".into()),
+            regenerate_from_row_id: Some(10),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let rpcs = gw.rpcs();
+    let rewinds: Vec<_> = rpcs
+        .iter()
+        .filter(|r| r.method == "session.mutate" && r.params["operation"] == "rewind")
+        .collect();
+    assert_eq!(rewinds.len(), 2);
+    assert_eq!(rewinds[0].params["expected_revision"], 1);
+    assert_eq!(rewinds[1].params["expected_revision"], 5);
+    assert_eq!(rewinds[1].params["payload"]["target_message_id"], 10);
+    assert!(rpcs.iter().any(|r| r.method == "session.resume"));
 
     client.disconnect().await;
     gw.shutdown();

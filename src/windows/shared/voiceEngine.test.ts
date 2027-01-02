@@ -354,4 +354,78 @@ describe("VoiceSpeechPlayer", () => {
       }),
     ).rejects.toThrow("Hermes 语音播报失败");
   });
+
+  it("plays via Blob URL with revoke cleanup and falls back to WebAudio before speechSynthesis", async () => {
+    const createObjectURL = vi.fn(() => "blob:mock-audio-1");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+    const start = vi.fn();
+    const connect = vi.fn();
+    let createdSource: { onended?: (() => void) | null } | null = null;
+    const decodeAudioData = vi.fn(async () => ({ duration: 0.5 }));
+    vi.stubGlobal(
+      "AudioContext",
+      class MockAudioContext {
+        state = "running";
+        destination = {};
+        resume = vi.fn(async () => {});
+        decodeAudioData = decodeAudioData;
+        createBufferSource() {
+          const src = {
+            buffer: null,
+            connect,
+            disconnect: vi.fn(),
+            stop: vi.fn(),
+            start: () => {
+              start();
+              queueMicrotask(() => src.onended?.());
+            },
+            onended: null as (() => void) | null,
+          };
+          createdSource = src;
+          return src;
+        }
+      },
+    );
+    const speakSynth = vi.fn();
+    vi.stubGlobal("window", {
+      speechSynthesis: { getVoices: () => [], cancel: vi.fn(), speak: speakSynth },
+    });
+    vi.stubGlobal(
+      "Audio",
+      class RejectingAudio {
+        onended: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        src: string;
+        constructor(url: string) {
+          this.src = url;
+        }
+        play() {
+          return Promise.reject(new Error("NotAllowedError"));
+        }
+        pause() {}
+      },
+    );
+
+    const onPlaying = vi.fn();
+    const player = new VoiceSpeechPlayer();
+    const res = await player.speak("你好", {
+      speakAudio: async () => ({
+        data_url: "data:audio/wav;base64,UklGRg==",
+        mime_type: "audio/wav",
+        provider: "local_qwen3",
+      }),
+      onPlaying,
+    });
+
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-audio-1");
+    expect(onPlaying).toHaveBeenCalledOnce();
+    expect(decodeAudioData).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledOnce();
+    expect(createdSource).not.toBeNull();
+    expect(speakSynth).not.toHaveBeenCalled();
+    expect(res).toEqual({ source: "hermes", notice: null });
+  });
 });

@@ -24,6 +24,9 @@ pub(super) async fn workspace_admin(window: WebviewWindow, command: Admin) -> Re
             .state::<HermesHost>()
             .sync_settings(window.app_handle(), prev_enabled, &latest)
             .await;
+        if let Some(spotlight) = window.app_handle().get_webview_window(SPOTLIGHT) {
+            let _ = spotlight.emit("hermes-settings-changed", &latest);
+        }
     }
     Ok(result)
 }
@@ -64,6 +67,9 @@ pub(super) async fn hermes_settings_save(
         .state::<HermesHost>()
         .sync_settings(window.app_handle(), prev_enabled, &saved)
         .await;
+    if let Some(spotlight) = window.app_handle().get_webview_window(SPOTLIGHT) {
+        let _ = spotlight.emit("hermes-settings-changed", &saved);
+    }
     Ok(saved)
 }
 

@@ -39,7 +39,7 @@ pub const MAX_AUDIO_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
 const TICKET_DAEMON_IO_TIMEOUT: Duration = Duration::from_secs(10);
 const STT_LEASE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(45);
-const SPEAK_TIMEOUT: Duration = Duration::from_secs(30);
+const SPEAK_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_HTTP_RESPONSE_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

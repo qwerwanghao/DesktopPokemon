@@ -296,6 +296,7 @@ export type HermesEvent =
       session_id: string;
       message_id: string;
       row_id?: number;
+      user_row_id?: number | null;
       content?: string;
       error?: string | null;
       unread?: boolean;
@@ -368,6 +369,11 @@ export interface HermesSubmitPromptInput {
   attachments?: Array<{ path: string; mime: string }>;
 }
 
+export interface HermesSubmitPromptResult {
+  status?: string | null;
+  user_row_id?: number | null;
+}
+
 export interface HermesClientApi {
   getStatus(): Promise<HermesStatus>;
   probe(): Promise<HermesStatus>;
@@ -397,7 +403,7 @@ export interface HermesClientApi {
   }>;
   renameSession(sessionId: string, title: string): Promise<HermesSessionSummary>;
   deleteSession(sessionId: string): Promise<void>;
-  submitPrompt(input: HermesSubmitPromptInput): Promise<void>;
+  submitPrompt(input: HermesSubmitPromptInput): Promise<HermesSubmitPromptResult | void>;
   stopGeneration(sessionId: string): Promise<void>;
   respondApproval(requestId: string, decision: string, extraValue?: string): Promise<void>;
 

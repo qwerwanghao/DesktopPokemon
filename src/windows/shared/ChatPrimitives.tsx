@@ -335,20 +335,19 @@ export function planRegenerate(
 ): { promptText: string; sliced: ChatMessage[]; snapshot: ChatMessage[]; rowId?: number } | null {
   const idx = messages.findIndex((m) => m.id === assistantMessageId);
   if (idx <= 0) return null;
-  const target = messages[idx];
-  let promptText = "";
+  let userMsg: ChatMessage | undefined;
   for (let i = idx - 1; i >= 0; i--) {
     if (messages[i].role === "user") {
-      promptText = messages[i].content;
+      userMsg = messages[i];
       break;
     }
   }
-  if (!promptText) return null;
+  if (!userMsg?.content) return null;
   return {
-    promptText,
+    promptText: userMsg.content,
     sliced: messages.slice(0, idx),
     snapshot: [...messages],
-    rowId: target.row_id,
+    rowId: userMsg.row_id,
   };
 }
 
@@ -499,6 +498,7 @@ export interface MessageStreamViewProps {
   pet?: PetId;
   streaming?: boolean;
   speakingMessageId?: string | null;
+  speakingPending?: boolean;
   voiceAvailable?: boolean;
   pendingApproval?: HermesApprovalRequest | null;
   approvalBusy?: boolean;
@@ -517,6 +517,7 @@ export function MessageStreamView({
   pet = "pikachu",
   streaming = false,
   speakingMessageId = null,
+  speakingPending = false,
   voiceAvailable = true,
   pendingApproval = null,
   approvalBusy = false,
@@ -665,7 +666,7 @@ export function MessageStreamView({
                         else onSpeak(msg.id, msg.content);
                       }}
                     >
-                      {isSpeaking ? "停止朗读" : "朗读"}
+                      {isSpeaking ? (speakingPending ? "合成中…" : "停止朗读") : "朗读"}
                     </button>
                   )}
                   {onRegenerate && (
@@ -1193,6 +1194,12 @@ export function VoiceComposerBar({
       {fallbackNotice && (
         <p className="chat-voice-fallback" role="status">
           {fallbackNotice}
+        </p>
+      )}
+
+      {!voiceModeEnabled && voice?.tts_fallback_notice && (
+        <p className="chat-voice-fallback" role="status">
+          {voice.tts_fallback_notice}
         </p>
       )}
 

@@ -1060,7 +1060,10 @@ async fn run_event_pump(
                 let sanitized_error = error.map(|e| redact_error(&e)).or_else(|| {
                     (status == TurnStatus::Error).then(|| "回复生成失败，请重试。".into())
                 });
-                let row_id = persisted_turn.and_then(|t| t.final_assistant_row_id);
+                let (row_id, user_row_id) = match persisted_turn.as_ref() {
+                    Some(t) => (t.final_assistant_row_id, t.user_row_id),
+                    None => (None, None),
+                };
                 emit_hermes_event(
                     &app,
                     &json!({
@@ -1068,6 +1071,7 @@ async fn run_event_pump(
                         "session_id": session_id,
                         "message_id": msg_id,
                         "row_id": row_id,
+                        "user_row_id": user_row_id,
                         "content": text,
                         "error": sanitized_error,
                         "unread": backgrounded,

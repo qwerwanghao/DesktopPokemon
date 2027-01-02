@@ -33,6 +33,7 @@ export interface SpeechSpeakOptions {
     mime_type: string;
     provider?: string | null;
   }>;
+  onPlaying?: () => void;
   onFallback?: (notice: string) => void;
 }
 
@@ -744,10 +745,32 @@ export class VoiceChatMonitor {
   }
 }
 
+function decodeDataUrlToBytes(dataUrl: string): { bytes: Uint8Array; mime: string } | null {
+  const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  const mime = match[1].trim() || "audio/wav";
+  const b64 = match[2].replace(/\s+/g, "");
+  try {
+    if (typeof atob === "function") {
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return { bytes, mime };
+    }
+    const buf = Buffer.from(b64, "base64");
+    return { bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), mime };
+  } catch {
+    return null;
+  }
+}
+
 function playDataUrl(
   dataUrl: string,
   isCancelled: () => boolean,
   onAudioCreated: (audio: HTMLAudioElement) => void,
+  onObjectUrlCreated?: (url: string | null) => void,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (typeof Audio === "undefined") {
@@ -758,13 +781,48 @@ function playDataUrl(
       resolve();
       return;
     }
-    const audio = new Audio(dataUrl);
+    let src = dataUrl;
+    let objectUrl: string | null = null;
+    if (
+      typeof Blob !== "undefined" &&
+      typeof URL !== "undefined" &&
+      typeof URL.createObjectURL === "function"
+    ) {
+      const decoded = decodeDataUrlToBytes(dataUrl);
+      if (decoded) {
+        const blobBytes = new Uint8Array(decoded.bytes);
+        objectUrl = URL.createObjectURL(new Blob([blobBytes], { type: decoded.mime }));
+        src = objectUrl;
+      }
+    }
+    onObjectUrlCreated?.(objectUrl);
+    const cleanupUrl = () => {
+      if (objectUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Ignore revoke errors during teardown.
+        }
+        objectUrl = null;
+        onObjectUrlCreated?.(null);
+      }
+    };
+    const audio = new Audio(src);
     onAudioCreated(audio);
-    audio.onended = () => resolve();
-    audio.onerror = () => reject(new Error("语音音频解码或播放失败"));
+    audio.onended = () => {
+      cleanupUrl();
+      resolve();
+    };
+    audio.onerror = () => {
+      cleanupUrl();
+      reject(new Error("语音音频解码或播放失败"));
+    };
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.catch === "function") {
-      playPromise.catch((err) => reject(err instanceof Error ? err : new Error("语音播放被阻止")));
+      playPromise.catch((err) => {
+        cleanupUrl();
+        reject(err instanceof Error ? err : new Error("语音播放被阻止"));
+      });
     }
   });
 }
@@ -803,36 +861,151 @@ function speakWithSystemSynthesis(text: string, isCancelled: () => boolean): Pro
       return;
     }
     const synth = window.speechSynthesis;
-    synth.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    const chosen = pickLocalVoice(text);
-    if (chosen) {
-      utterance.voice = chosen;
-      utterance.lang = chosen.lang;
-    } else if (/[\u4e00-\u9fff]/.test(text)) {
-      utterance.lang = "zh-CN";
+    const hadPending = Boolean(synth.speaking || synth.pending);
+    if (hadPending) {
+      try {
+        synth.cancel();
+      } catch {
+        // Ignore cancel failures before speaking a replacement utterance.
+      }
     }
-    utterance.onend = () => resolve();
-    utterance.onerror = () => reject(new Error("系统本地语音朗读失败"));
-    synth.speak(utterance);
+    const startSpeak = () => {
+      if (isCancelled()) {
+        resolve();
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(text);
+      const chosen = pickLocalVoice(text);
+      if (chosen) {
+        utterance.voice = chosen;
+        utterance.lang = chosen.lang;
+      } else if (/[\u4e00-\u9fff]/.test(text)) {
+        utterance.lang = "zh-CN";
+      }
+      utterance.onend = () => resolve();
+      utterance.onerror = () => reject(new Error("系统本地语音朗读失败"));
+      synth.speak(utterance);
+    };
+    if (hadPending) {
+      setTimeout(startSpeak, 40);
+    } else {
+      startSpeak();
+    }
   });
 }
 
 export class VoiceSpeechPlayer {
   private currentAudio: HTMLAudioElement | null = null;
+  private currentObjectUrl: string | null = null;
+  private audioContext: AudioContext | null = null;
+  private currentBufferSource: AudioBufferSourceNode | null = null;
   private generation = 0;
   private speakingActive = false;
+
+  unlock(): void {
+    if (typeof AudioContext === "undefined") return;
+    try {
+      if (!this.audioContext || this.audioContext.state === "closed") {
+        this.audioContext = new AudioContext();
+      }
+      if (this.audioContext.state === "suspended") {
+        void this.audioContext.resume().catch(() => {});
+      }
+    } catch {
+      // Ignore environments where AudioContext cannot be constructed.
+    }
+  }
+
+  private playViaWebAudio(dataUrl: string, isCancelled: () => boolean): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (typeof AudioContext === "undefined") {
+        reject(new Error("WebAudio 不可用"));
+        return;
+      }
+      const decoded = decodeDataUrlToBytes(dataUrl);
+      if (!decoded) {
+        reject(new Error("音频数据格式无效"));
+        return;
+      }
+      try {
+        if (!this.audioContext || this.audioContext.state === "closed") {
+          this.audioContext = new AudioContext();
+        }
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error("WebAudio 初始化失败"));
+        return;
+      }
+      const ctx = this.audioContext;
+      const arrayBuf = decoded.bytes.buffer.slice(
+        decoded.bytes.byteOffset,
+        decoded.bytes.byteOffset + decoded.bytes.byteLength,
+      ) as ArrayBuffer;
+      ctx
+        .resume()
+        .catch(() => {})
+        .then(() => ctx.decodeAudioData(arrayBuf))
+        .then((buffer) => {
+          if (isCancelled()) {
+            resolve();
+            return;
+          }
+          const source = ctx.createBufferSource();
+          source.buffer = buffer;
+          source.connect(ctx.destination);
+          this.currentBufferSource = source;
+          source.onended = () => {
+            if (this.currentBufferSource === source) {
+              this.currentBufferSource = null;
+            }
+            resolve();
+          };
+          source.start(0);
+        })
+        .catch((err) => {
+          reject(err instanceof Error ? err : new Error("WebAudio 解码播放失败"));
+        });
+    });
+  }
 
   stop(): void {
     this.generation += 1;
     const hadActiveSpeech = this.speakingActive;
     this.speakingActive = false;
+    if (this.currentBufferSource) {
+      const src = this.currentBufferSource;
+      this.currentBufferSource = null;
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {
+        // Ignore already-stopped source errors.
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+    }
     if (this.currentAudio) {
       this.currentAudio.onended = null;
       this.currentAudio.onerror = null;
       this.currentAudio.pause();
       this.currentAudio.src = "";
       this.currentAudio = null;
+    }
+    if (
+      this.currentObjectUrl &&
+      typeof URL !== "undefined" &&
+      typeof URL.revokeObjectURL === "function"
+    ) {
+      try {
+        URL.revokeObjectURL(this.currentObjectUrl);
+      } catch {
+        // Ignore revoke errors during teardown.
+      }
+      this.currentObjectUrl = null;
+    } else {
+      this.currentObjectUrl = null;
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       const synth = window.speechSynthesis;
@@ -848,6 +1021,7 @@ export class VoiceSpeechPlayer {
 
   async speak(rawText: string, options: SpeechSpeakOptions = {}): Promise<SpeechPlaybackResult> {
     this.stop();
+    this.unlock();
     const gen = this.generation;
     const isCancelled = () => gen !== this.generation;
     const cleaned = stripMarkdownForSpeech(rawText);
@@ -863,10 +1037,28 @@ export class VoiceSpeechPlayer {
         if (!res?.data_url) {
           throw new Error("Hermes 未返回可播放音频");
         }
+        options.onPlaying?.();
         this.speakingActive = true;
-        await playDataUrl(res.data_url, isCancelled, (audio) => {
-          this.currentAudio = audio;
-        });
+        try {
+          await playDataUrl(
+            res.data_url,
+            isCancelled,
+            (audio) => {
+              this.currentAudio = audio;
+            },
+            (url) => {
+              this.currentObjectUrl = url;
+            },
+          );
+        } catch (audioErr) {
+          this.currentAudio = null;
+          if (isCancelled()) return { source: "hermes", notice: null };
+          if (typeof AudioContext !== "undefined") {
+            await this.playViaWebAudio(res.data_url, isCancelled);
+          } else {
+            throw audioErr;
+          }
+        }
         this.currentAudio = null;
         if (!isCancelled()) this.speakingActive = false;
         return { source: "hermes", notice: null };
@@ -880,6 +1072,7 @@ export class VoiceSpeechPlayer {
 
     const fallbackNotice = "Hermes 语音播报暂不可用，已用系统本地朗读";
     try {
+      options.onPlaying?.();
       options.onFallback?.(fallbackNotice);
       this.speakingActive = true;
       await speakWithSystemSynthesis(cleaned, isCancelled);

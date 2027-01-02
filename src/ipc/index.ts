@@ -696,14 +696,18 @@ export function createHermesApi(target: "main" | "spotlight" = "main"): HermesCl
       await call<void>("hermes_session_delete", { sessionId }).catch(packFailure);
     },
     async submitPrompt(input) {
-      await call<unknown>("hermes_prompt_submit", {
-        sessionId: input.sessionId,
-        text: input.text,
-        profile: input.profile,
-        regenerateFromRowId: input.regenerateFromRowId,
-        voiceTurn: input.voiceTurn,
-        attachments: input.attachments,
-      }).catch(packFailure);
+      const result = await call<import("../windows/shared/hermesTypes").HermesSubmitPromptResult>(
+        "hermes_prompt_submit",
+        {
+          sessionId: input.sessionId,
+          text: input.text,
+          profile: input.profile,
+          regenerateFromRowId: input.regenerateFromRowId,
+          voiceTurn: input.voiceTurn,
+          attachments: input.attachments,
+        },
+      ).catch(packFailure);
+      return result ?? undefined;
     },
     async completeSlash(text, sessionId, profile) {
       const result = await call<{ items?: HermesSlashCompletion[] }>("hermes_complete_slash", {

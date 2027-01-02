@@ -514,11 +514,14 @@ export function Spotlight({
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [voice, setVoice] = useState<HermesVoiceState>(initialVoice ?? DEFAULT_VOICE);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [speakingPending, setSpeakingPending] = useState(false);
   const [error, setError] = useState("");
 
   const bar = useRef<HTMLDivElement>(null);
   const petRef = useRef<PetId>(pet);
   petRef.current = pet;
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const settingsRef = useRef<HermesSettings | null>(settings);
@@ -734,6 +737,7 @@ export function Spotlight({
       voiceActiveRef.current = false;
       voicePhaseRef.current = "idle";
       setSpeakingMessageId(null);
+      setSpeakingPending(false);
       setVoice((prev) => ({
         ...prev,
         recording: false,
@@ -780,6 +784,7 @@ export function Spotlight({
     async (messageId: string, text: string, resumeAfter: boolean) => {
       speechPlayerRef.current?.stop();
       setSpeakingMessageId(messageId);
+      setSpeakingPending(true);
       voiceMonitorRef.current?.setPaused(true);
       if (voiceModeEnabledRef.current) {
         setVoicePhase("speaking", { tts_fallback_notice: null, level: 0 });
@@ -790,10 +795,14 @@ export function Spotlight({
         const result = await speechPlayerRef.current!.speak(text, {
           profile: boundProfileRef.current,
           speakAudio: client.speakAudio,
+          onPlaying: () => {
+            setSpeakingPending(false);
+          },
           onFallback: (notice) => {
             setVoice((prev) => ({ ...prev, tts_fallback_notice: notice }));
           },
         });
+        setSpeakingPending(false);
         setSpeakingMessageId((cur) => (cur === messageId ? null : cur));
         if (voiceModeEnabledRef.current) {
           if (result.notice) {
@@ -810,6 +819,7 @@ export function Spotlight({
           }));
         }
       } catch (e) {
+        setSpeakingPending(false);
         setSpeakingMessageId((cur) => (cur === messageId ? null : cur));
         if (voiceModeEnabledRef.current) {
           setVoice((prev) => ({
@@ -828,8 +838,10 @@ export function Spotlight({
     [client.speakAudio, fail, resumeVoiceChatListening, setVoicePhase],
   );
 
-  const closeOnly = useCallback(() => {
-    stopAllVoice(false);
+  const closeOnly = useCallback((stopSpeech = true) => {
+    if (stopSpeech) {
+      stopAllVoice(false);
+    }
     filePickerOpenRef.current = false;
     void syncBlurSuppressed();
     void ipc.hideSpotlight().catch(fail);
@@ -944,12 +956,12 @@ export function Spotlight({
     };
 
     // CRITICAL: Blur (when unpinned and not suppressed by file picker/voice) hides Spotlight ONLY —
-    // NEVER cancel an active Hermes turn!
+    // NEVER cancel an active Hermes turn or manual Read Aloud playback!
     const onBlur = () => {
       const suppressed =
         filePickerOpenRef.current || micPermissionPendingRef.current || voiceActiveRef.current;
       if (!shouldHideSpotlightOnBlur(pinnedRef.current, suppressed)) return;
-      closeOnly();
+      closeOnly(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return;
@@ -1007,6 +1019,16 @@ export function Spotlight({
       setStreaming(false);
       setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
     });
+
+    const stopSettings = ipc.onHost<HermesSettings>(
+      "spotlight",
+      "hermes-settings-changed",
+      (next) => {
+        if (!alive || !next) return;
+        settingsRef.current = next;
+        setSettings(next);
+      },
+    );
 
     const stopPet = ipc.onHost<string>("spotlight", "pet-changed", (nextPet) => {
       if (!nextPet) return;
@@ -1112,12 +1134,30 @@ export function Spotlight({
         case "message_complete":
           if (event.session_id === activeSessionRef.current) {
             setStreaming(false);
+            const existingMsg = messagesRef.current.find((m) => m.id === event.message_id);
+            const spokenText =
+              (event.content ?? "").trim() || (existingMsg?.content ?? "").trim();
             setMessages((prev) => {
-              const exists = prev.some((m) => m.id === event.message_id);
+              let next = prev;
+              if (typeof event.user_row_id === "number") {
+                const targetIdx = next.findIndex((m) => m.id === event.message_id);
+                const searchEnd = targetIdx >= 0 ? targetIdx : next.length;
+                for (let i = searchEnd - 1; i >= 0; i--) {
+                  if (next[i].role === "user") {
+                    if (next[i].row_id !== event.user_row_id) {
+                      next = next.map((m, idx) =>
+                        idx === i ? { ...m, row_id: event.user_row_id! } : m,
+                      );
+                    }
+                    break;
+                  }
+                }
+              }
+              const exists = next.some((m) => m.id === event.message_id);
               if (!exists) {
-                if (!event.content && !event.error) return prev;
+                if (!event.content && !event.error) return next;
                 return [
-                  ...prev,
+                  ...next,
                   {
                     id: event.message_id,
                     row_id: event.row_id,
@@ -1132,7 +1172,7 @@ export function Spotlight({
                   },
                 ];
               }
-              return prev.map((m) =>
+              return next.map((m) =>
                 m.id === event.message_id
                   ? {
                       ...m,
@@ -1146,11 +1186,11 @@ export function Spotlight({
               );
             });
             if (
-              event.content &&
+              spokenText &&
               !event.error &&
               (voiceModeEnabledRef.current || settingsRef.current?.voice_auto_tts)
             ) {
-              void speakAssistantReply(event.message_id, event.content, voiceModeEnabledRef.current);
+              void speakAssistantReply(event.message_id, spokenText, voiceModeEnabledRef.current);
             } else if (voiceModeEnabledRef.current) {
               resumeVoiceChatListening(false);
             }
@@ -1190,6 +1230,7 @@ export function Spotlight({
       stopShown();
       stopFocus();
       stopEmergency();
+      stopSettings();
       stopPet();
       stopHermes?.();
       window.removeEventListener("keydown", onKeyDown);
@@ -1336,6 +1377,7 @@ export function Spotlight({
     },
   ) {
     setError("");
+    speechPlayerRef.current?.unlock();
     const trimmed = text.trim();
     const readyAttachments = options?.isRegenerate
       ? []
@@ -1413,7 +1455,7 @@ export function Spotlight({
       const wireText = options?.isRegenerate
         ? trimmed
         : buildPromptTextWithAttachments(trimmed, readyAttachments);
-      await client.submitPrompt({
+      const submitted = await client.submitPrompt({
         sessionId: sid,
         text: wireText,
         profile: boundProfileRef.current,
@@ -1421,6 +1463,24 @@ export function Spotlight({
         voiceTurn: options?.voiceTurn,
         attachments: wireAttachments.length > 0 ? wireAttachments : undefined,
       });
+      if (submitted && typeof submitted.user_row_id === "number") {
+        const userRowId = submitted.user_row_id;
+        setMessages((prev) => {
+          if (optimisticUserId) {
+            return prev.map((m) =>
+              m.id === optimisticUserId ? { ...m, row_id: userRowId } : m,
+            );
+          }
+          if (options?.isRegenerate) {
+            for (let i = prev.length - 1; i >= 0; i--) {
+              if (prev[i].role === "user") {
+                return prev.map((m, idx) => (idx === i ? { ...m, row_id: userRowId } : m));
+              }
+            }
+          }
+          return prev;
+        });
+      }
     } catch (e) {
       setStreaming(false);
       if (voiceModeEnabledRef.current) {
@@ -1509,6 +1569,7 @@ export function Spotlight({
     }
     setError("");
     speechPlayerRef.current?.stop();
+    setSpeakingPending(false);
     setSpeakingMessageId(null);
     micPermissionPendingRef.current = true;
     void syncBlurSuppressed();
@@ -1673,6 +1734,7 @@ export function Spotlight({
     }
     dictationRef.current?.stop(true);
     speechPlayerRef.current?.stop();
+    setSpeakingPending(false);
     setSpeakingMessageId(null);
     voiceModeEnabledRef.current = true;
     voiceMutedRef.current = false;
@@ -1757,6 +1819,7 @@ export function Spotlight({
     if (voicePhaseRef.current === "speaking") {
       speechPlayerRef.current?.stop();
       setSpeakingMessageId(null);
+      setSpeakingPending(false);
       resumeVoiceChatListening(true);
       return;
     }
@@ -1772,6 +1835,7 @@ export function Spotlight({
 
   function handleStopSpeaking() {
     speechPlayerRef.current?.stop();
+    setSpeakingPending(false);
     setSpeakingMessageId(null);
     if (voiceModeEnabledRef.current) {
       resumeVoiceChatListening(true);
@@ -2032,6 +2096,7 @@ export function Spotlight({
             showTools={false}
             streaming={streaming}
             speakingMessageId={speakingMessageId}
+            speakingPending={speakingPending}
             voiceAvailable={voice.available}
             pendingApproval={pendingApproval}
             approvalBusy={approvalBusy}
