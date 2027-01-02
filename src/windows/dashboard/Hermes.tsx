@@ -401,7 +401,7 @@ export function Hermes({
       <section aria-labelledby="hermes-master-title">
         <div className="spread">
           <div className="actions">
-            <h2 id="hermes-master-title">Hermes 智能体接入</h2>
+            <h2 id="hermes-master-title">智能体引擎（Hermes）</h2>
             <Tag tone={!isEnabled ? "" : isConnected ? "good" : connMeta.tone}>
               {!isEnabled ? "未开启" : connMeta.label}
             </Tag>
@@ -447,8 +447,8 @@ export function Hermes({
 
         {!isEnabled && (
           <div className="banner" role="status">
-            <strong>默认关闭：不接入 Hermes 时仅使用轻量桌宠与提醒</strong>
-            <p>开启后将复用本机 Hermes 的多智能体对话、记忆、人格与语音能力，桌面宠物不再重复维护模型密钥。</p>
+            <strong>默认关闭：不开启智能体时仅使用轻量桌宠与提醒</strong>
+            <p>通过接入本机 Hermes 引擎，为宝可梦提供 AI 对话、长期记忆、人格与语音能力；客户端自身不保存模型密钥。</p>
           </div>
         )}
 
@@ -462,7 +462,7 @@ export function Hermes({
         {isEnabled && !isConnected && (
           <div role="alert" className="banner">
             <strong>
-              {status.error ? userMessage(status.error, "尚未连接到 Hermes 网关，请检查网关状态。") : "尚未连接到 Hermes 网关，请确认本机网关服务正在运行。"}
+              {status.error ? userMessage(status.error, "尚未连接到 Hermes 网关，请检查网关状态。") : "已开启智能体能力，请确认本机 Hermes 网关服务正在运行。"}
             </strong>
           </div>
         )}

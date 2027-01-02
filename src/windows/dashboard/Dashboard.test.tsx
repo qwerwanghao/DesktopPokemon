@@ -46,11 +46,11 @@ async function render(page: number, preview = false, visible = true) {
 }
 
 it.each([true, false])("renders streamlined 4-tab layout and isolates developer tools (preview=%s)", async (preview) => {
-  expect(pages.map(([label]) => label)).toEqual(["伙伴", "提醒", "Hermes", "设置"]);
+  expect(pages.map(([label]) => label)).toEqual(["伙伴", "提醒", "智能体", "设置"]);
   for (const [i, marker] of [
     "键鼠静默不等于已休息",
     "高级干预选项",
-    "默认关闭：不接入 Hermes 时仅使用轻量桌宠与提醒",
+    "默认关闭：不开启智能体时仅使用轻量桌宠与提醒",
     "备份与数据迁移",
   ].entries()) {
     const html = await render(i, preview);
@@ -73,7 +73,7 @@ it.each([true, false])("renders streamlined 4-tab layout and isolates developer 
       for (const max of [100, 1000]) expect(html).toContain('aria-valuemax="' + max + '"');
     }
     if (i === 2) {
-      expect(html).toContain("Hermes 智能体接入");
+      expect(html).toContain("智能体引擎（Hermes）");
       expect(html).toContain("检测本机 Hermes");
       expect(html).toContain("未开启");
     }

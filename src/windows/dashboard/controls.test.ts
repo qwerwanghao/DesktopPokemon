@@ -440,7 +440,7 @@ it.skipIf(!existsSync(chrome))(
       await click("dialog[open] .urgent");
       await until('operations.includes("director_set_lock_opt_in")');
       await go(3);
-      await until('document.body.innerText.includes("默认关闭：不接入 Hermes")');
+      await until('document.body.innerText.includes("默认关闭：不开启智能体")');
       await shot("hermes");
       // Probe & connect Hermes to verify v0.5.1 Dashboard Hermes tab UX.
       await click('section[aria-labelledby="hermes-master-title"] .actions button:first-child');
@@ -654,9 +654,9 @@ it.skipIf(!existsSync(chrome))(
         await evaluate('getComputedStyle(document.querySelector(".picker-open")).transitionDuration'),
       ).toBe("0s");
       await send("Emulation.setEmulatedMedia", { features: [] });
-      await resize(640, 560);
+      await resize(640, 160);
       await send("Page.navigate", { url: url + "?window=spotlight" });
-      await until('document.body.innerText.includes("尚未接入 Hermes")');
+      await until('document.body.innerText.includes("尚未开启智能体")');
       await shot("spotlight");
       expect(await evaluate("cls")).toBeLessThanOrEqual(0.01);
       await click(".spot-actions .primary");
@@ -670,6 +670,51 @@ it.skipIf(!existsSync(chrome))(
       // attachment chip, non-sticky mic error recovery, and pin vs blur-hide without interrupting turns.
       await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"connected",gateway_state:"running",active_profile:"u76ae-u5361-u4e18",active_profile_display_name:"皮卡丘",mcp_bridge_running:true})`);
       await until('!!document.querySelector(".spotlight-connected .spot-head")&&operations.includes("hermes_bot_chat_open")');
+      // Simulate real Tauri window resizing feedback loop starting from 640x160.
+      let simWidth = 640;
+      let simHeight = 160;
+      for (let step = 0; step < 5; step++) {
+        await delay(50);
+        const latest = (await evaluate("boundsLog.at(-1) ?? null")) as {
+          width?: number;
+          height: number;
+        } | null;
+        if (!latest) continue;
+        const nextW = latest.width ?? simWidth;
+        const nextH = latest.height;
+        if (nextW === simWidth && nextH === simHeight) break;
+        simWidth = nextW;
+        simHeight = nextH;
+        await resize(simWidth, simHeight);
+      }
+      const spotBoundsCheck = (await evaluate(`(() => {
+        const head = document.querySelector(".spot-head")?.getBoundingClientRect();
+        const ta = document.querySelector(".chat-textarea")?.getBoundingClientRect();
+        const sendBtn = document.querySelector(".chat-send-btn")?.getBoundingClientRect();
+        return {
+          innerW: window.innerWidth,
+          innerH: window.innerHeight,
+          headH: head?.height ?? 0,
+          taH: ta?.height ?? 0,
+          taBottom: ta?.bottom ?? 9999,
+          sendH: sendBtn?.height ?? 0,
+          sendBottom: sendBtn?.bottom ?? 9999,
+        };
+      })()`)) as {
+        innerW: number;
+        innerH: number;
+        headH: number;
+        taH: number;
+        taBottom: number;
+        sendH: number;
+        sendBottom: number;
+      };
+      expect(spotBoundsCheck.innerH).toBeGreaterThanOrEqual(108);
+      expect(spotBoundsCheck.headH).toBeGreaterThan(0);
+      expect(spotBoundsCheck.taH).toBeGreaterThan(0);
+      expect(spotBoundsCheck.sendH).toBeGreaterThan(0);
+      expect(spotBoundsCheck.taBottom).toBeLessThanOrEqual(spotBoundsCheck.innerH + 1);
+      expect(spotBoundsCheck.sendBottom).toBeLessThanOrEqual(spotBoundsCheck.innerH + 1);
       const spotHeader = (await evaluate(`(() => {
         const head = document.querySelector(".spot-head");
         const headRect = head.getBoundingClientRect();
@@ -704,11 +749,21 @@ it.skipIf(!existsSync(chrome))(
       });
       expect(spotHeader.headHeight).toBeLessThanOrEqual(56);
 
-      // Wide toggle requests 860px via spotlight_height and toggles back to 640px.
+      // Wide toggle requests 860px via spotlight_height and toggles back to 640px without clipping.
       await click('.spot-head-tools button[aria-label="加宽对话窗口"]');
       await until('boundsLog.some(b=>b.width===860)');
+      const wideReq = (await evaluate("boundsLog.at(-1)")) as { width?: number; height: number };
+      await resize(wideReq.width ?? 860, wideReq.height);
+      await delay(50);
+      expect(
+        await evaluate(
+          '(() => { const ta = document.querySelector(".chat-textarea")?.getBoundingClientRect(); return Boolean(ta && ta.height > 0 && ta.bottom <= window.innerHeight + 1); })()',
+        ),
+      ).toBe(true);
       await click('.spot-head-tools button[aria-label="切换为紧凑宽度"]');
       await until('boundsLog.at(-1)?.width===640');
+      const compactReq = (await evaluate("boundsLog.at(-1)")) as { width?: number; height: number };
+      await resize(compactReq.width ?? 640, compactReq.height);
 
       // Auto-resizing textarea: no scrollbar overflow on short text, grows on multi-line input.
       await evaluate('fillTextarea(".chat-textarea","你好皮卡丘")');
@@ -779,7 +834,7 @@ it.skipIf(!existsSync(chrome))(
       await shot("spotlight-connected");
       // Disconnecting Hermes in Dashboard immediately returns Spotlight to the guide card.
       await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"disconnected",gateway_state:"stopped",active_profile:null,mcp_bridge_running:false})`);
-      await until('document.body.innerText.includes("尚未接入 Hermes")');
+      await until('document.body.innerText.includes("尚未开启智能体")');
 
       await resize(320, 320);
       await send("Page.navigate", { url: url + "?window=pet-stage" });

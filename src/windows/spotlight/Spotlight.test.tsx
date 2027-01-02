@@ -62,8 +62,8 @@ const CONNECTED_SETTINGS = {
 describe("Spotlight disconnected state", () => {
   it("renders clean Hermes-not-connected guide card without legacy voice/approval controls", () => {
     const html = renderToStaticMarkup(<Spotlight />);
-    expect(html).toContain("尚未接入 Hermes");
-    expect(html).toContain("打开 Hermes 设置");
+    expect(html).toContain("尚未开启智能体");
+    expect(html).toContain("打开智能体设置");
     expect(html).toContain("关闭");
     expect(html).not.toMatch(/按住说话|AI 与语音|需要你的授权|展开到对话窗|新对话/);
   });

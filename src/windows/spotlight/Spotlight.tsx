@@ -1,9 +1,11 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent,
 } from "react";
 import { petLabels, type PetId } from "../../engine3d/types";
@@ -321,6 +323,14 @@ export function Spotlight({
     setError(userMessage(e, "操作未完成，请重试。"));
   }, []);
 
+  const maxSpotlightHeight = computeSpotlightMaxHeight(
+    typeof window !== "undefined" ? window.screen?.availHeight : undefined,
+  );
+  const rootStyle = useMemo(
+    () => ({ "--spot-max-h": `${maxSpotlightHeight}px` }) as CSSProperties,
+    [maxSpotlightHeight],
+  );
+
   const syncBounds = useCallback(
     (forceWidth?: number) => {
       if (!bar.current) return;
@@ -329,9 +339,11 @@ export function Spotlight({
       const maxH = computeSpotlightMaxHeight(
         typeof window !== "undefined" ? window.screen?.availHeight : undefined,
       );
+      const rectH = bar.current.getBoundingClientRect().height;
+      const scrollH = bar.current.scrollHeight;
       const goalHeight = Math.max(
         SPOTLIGHT_MIN_HEIGHT,
-        Math.min(maxH, Math.ceil(bar.current.getBoundingClientRect().height)),
+        Math.min(maxH, Math.ceil(Math.max(rectH, scrollH))),
       );
       const targetWidth = forceWidth ?? computeSpotlightTargetWidth(wideRef.current);
       const dpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1;
@@ -427,6 +439,19 @@ export function Spotlight({
   useEffect(() => {
     syncBounds(computeSpotlightTargetWidth(wide));
   }, [wide, syncBounds]);
+
+  useLayoutEffect(() => {
+    syncBounds();
+  }, [
+    connected,
+    messages.length,
+    attachments.length,
+    pendingApproval,
+    error,
+    voice.recording,
+    voice.voice_mode_enabled,
+    syncBounds,
+  ]);
 
   useEffect(() => {
     void client.setSpotlightPinned?.(pinned).catch(() => {});
@@ -1265,15 +1290,15 @@ export function Spotlight({
 
   if (!connected) {
     return (
-      <div className="spotlight" ref={bar}>
+      <div className="spotlight" style={rootStyle} ref={bar}>
         <section className="spot-bar spot-guide">
           <PetCrestIcon pet={pet} />
           <div className="spot-guide-copy">
-            <strong>{enabled ? "Hermes 网关未连接" : "尚未接入 Hermes"}</strong>
+            <strong>{enabled ? "智能体引擎未连接" : "尚未开启智能体"}</strong>
             <p className="notice">
               {enabled
-                ? "已开启 Hermes 设置，请前往控制面板检查本机 Hermes 网关连接状态。"
-                : "开启并连接本机 Hermes Agent 后即可对话；未接入时桌宠与智能提醒仍可独立运行。"}
+                ? "已开启智能体能力，请前往「智能体」页面检查本机 Hermes 网关连接状态。"
+                : "开启并接入本机 Hermes 引擎后即可与宝可梦对话；未开启时桌宠与智能提醒仍可独立运行。"}
             </p>
           </div>
           <div className="spot-actions">
@@ -1287,7 +1312,7 @@ export function Spotlight({
                   .catch(fail);
               }}
             >
-              打开 Hermes 设置
+              打开智能体设置
             </button>
             <button type="button" onClick={() => closeOnly()}>
               关闭
@@ -1313,6 +1338,7 @@ export function Spotlight({
   return (
     <div
       className="spotlight spotlight-connected"
+      style={rootStyle}
       data-pet={pet}
       data-wide={wide ? "true" : undefined}
       data-pinned={pinned ? "true" : undefined}

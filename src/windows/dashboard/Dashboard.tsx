@@ -38,7 +38,7 @@ function HermesPage() {
 export const pages = [
   ["伙伴", "ball", Overview],
   ["提醒", "bell", Reminders],
-  ["Hermes", "chat", HermesPage],
+  ["智能体", "chat", HermesPage],
   ["设置", "gear", Settings],
 ] as const;
 

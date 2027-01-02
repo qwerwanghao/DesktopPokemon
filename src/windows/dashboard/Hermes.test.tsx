@@ -73,7 +73,7 @@ describe("Hermes dashboard hub", () => {
     const html = renderToStaticMarkup(
       <Hermes api={mockApi()} initialStatus={status} initialSettings={DEFAULT_HERMES_SETTINGS} />,
     );
-    expect(html).toContain("默认关闭：不接入 Hermes 时仅使用轻量桌宠与提醒");
+    expect(html).toContain("默认关闭：不开启智能体时仅使用轻量桌宠与提醒");
     expect(html).toContain("检测本机 Hermes");
     expect(html).toContain("未在本机检测到 Hermes CLI");
     expect(html).toMatch(/<button[^>]*disabled[^>]*>开启并接入<\/button>/);

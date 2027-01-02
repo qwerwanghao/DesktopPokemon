@@ -10,7 +10,7 @@ body:has(.spotlight) {
   margin: auto;
   width: min(100%, 640px);
   min-height: 72px;
-  max-height: min(700px, 65vh);
+  max-height: var(--spot-max-h, 640px);
   padding: 10px 12px 12px;
   background: var(--surface);
   border: 1px solid rgba(28, 34, 45, 0.14);
@@ -199,7 +199,7 @@ body:has(.spotlight) {
 .spotlight .spot-stream-wrap {
   flex: 1 1 auto;
   min-height: 0;
-  max-height: min(500px, calc(65vh - 150px));
+  max-height: calc(var(--spot-max-h, 640px) - 148px);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -218,7 +218,6 @@ body:has(.spotlight) {
 
 @media (max-width: 480px) {
   .spotlight {
-    max-height: min(700px, 100dvh);
     padding: 8px 10px 10px;
   }
 
