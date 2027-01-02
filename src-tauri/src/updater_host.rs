@@ -256,4 +256,17 @@ mod tests {
         let network = update_failure(tauri_plugin_updater::Error::Network("private".into()));
         assert_eq!(network, failure("连接更新服务失败，请检查网络后重试"));
     }
+
+    #[test]
+    fn nsis_postinstall_migrates_legacy_shortcuts_without_wiping_legacy_data() {
+        let hooks = include_str!("../installer/nsis-hooks.nsh");
+        assert!(hooks.contains("!macro NSIS_HOOK_POSTINSTALL"));
+        assert!(hooks.contains("DesktopPokemonPet.lnk"));
+        assert!(hooks.contains("${PRODUCTNAME}.lnk"));
+        assert!(hooks.contains("DesktopPokemonPet.exe"));
+        assert!(hooks.contains("${WINDOWSUNINSTKEY}\\DesktopPokemonPet"));
+        assert!(hooks.contains("SetLnkAppUserModelId"));
+        assert!(!hooks.contains("RMDir /r \"$LOCALAPPDATA\\DesktopPokemonPet\""));
+        assert!(!hooks.contains("RMDir /r \"$R0\""));
+    }
 }
