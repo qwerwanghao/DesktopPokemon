@@ -17,19 +17,23 @@ use crate::discover::{
 use crate::error::{HermesError, RpcError, JSON_RPC_METHOD_NOT_FOUND};
 use crate::persona::{self, ProfileMemoryFiles};
 use crate::protocol::{
-    disclosure_from_config_show, disclosure_from_full_config, ApprovalRequestPayload,
-    CanonicalClientIdentity, ClarifyRequestPayload, ClientCapabilitiesParams,
-    ClientCapabilitiesResult, ClientHelloParams, ConfigGetResult, ConfigShowResult,
-    ConfigureProfileParams, ConfigureProfileResult, CreateProfileParams, CreateProfileResult,
-    CreateSessionParams, DeleteSessionResult, GatewayReadyPayload, InboundJsonRpcFrame,
-    InterruptSessionResult, JsonRpcRequestFrame, JsonRpcResponseFrame, ListSessionsParams,
-    McpServersAddResult, McpServersRemoveResult, McpServersTestResult, OpenRequestEntry,
-    PersistedTurn, ProfileDescription, ProfilesListResult, RawGatewayEvent, RenameSessionResult,
-    SecretRequestPayload, ServerRequestResponse, SessionEventsSinceResult, SessionHistory,
-    SessionListScope, SessionReplaySnapshot, SessionResumedResult, SessionSnapshot, SessionSummary,
-    SubmitPromptParams, SubmitPromptResult, SudoRequestPayload, TranscriptMessage, TurnStatus,
-    UsageSnapshot, VoicePrivacyDisclosure, VoiceRecordAction, VoiceRecordResult, VoiceToggleAction,
-    VoiceToggleResult, VoiceTtsResult, GATEWAY_WS_PROTOCOL,
+    decode_base64_bounded, disclosure_from_config_show, disclosure_from_full_config,
+    infer_image_mime_from_bytes_or_name, infer_media_ext_and_mime, is_valid_hermes_surface,
+    sanitize_attachment_filename, strip_base64_data_url_prefix, ApprovalRequestPayload,
+    AttachBytesResult, CanonicalClientIdentity, ClarifyRequestPayload, ClientCapabilitiesParams,
+    ClientCapabilitiesResult, ClientHelloParams, CompleteSlashResult, ConfigGetResult,
+    ConfigShowResult, ConfigureProfileParams, ConfigureProfileResult, CreateProfileParams,
+    CreateProfileResult, CreateSessionParams, DeleteSessionResult, GatewayReadyPayload,
+    InboundJsonRpcFrame, InterruptSessionResult, JsonRpcRequestFrame, JsonRpcResponseFrame,
+    ListSessionsParams, McpServersAddResult, McpServersRemoveResult, McpServersTestResult,
+    OpenRequestEntry, PdfPage, PersistedTurn, ProfileDescription, ProfilesListResult,
+    RawGatewayEvent, RenameSessionResult, SecretRequestPayload, ServerRequestResponse,
+    SessionEventsSinceResult, SessionHistory, SessionListScope, SessionReplaySnapshot,
+    SessionResumedResult, SessionSnapshot, SessionSummary, SlashExecResult, SubmitPromptParams,
+    SubmitPromptResult, SudoRequestPayload, TranscriptMessage, TurnStatus, UsageSnapshot,
+    VoicePrivacyDisclosure, VoiceRecordAction, VoiceRecordResult, VoiceToggleAction,
+    VoiceToggleResult, VoiceTtsResult, GATEWAY_WS_PROTOCOL, MAX_IMAGE_ATTACH_BYTES,
+    MAX_MEDIA_ATTACH_BYTES, MAX_PDF_ATTACH_BYTES, MAX_PROMPT_ATTACHMENTS,
 };
 use crate::secret::RedactedTicket;
 use crate::state::{
@@ -391,6 +395,15 @@ impl HermesClient {
             .connection_state
             .0
             .clone()
+    }
+
+    /// True when the connected gateway advertised canonical `session_authority`.
+    pub fn is_session_authority(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .expect("state lock")
+            .session_authority
     }
 
     /// Wait until the WebSocket connection and `gateway.ready` + `client.hello`/capabilities
@@ -766,6 +779,7 @@ impl HermesClient {
                 map.insert("hidden".into(), Value::Bool(true));
             }
         } else {
+            map.insert("source".into(), Value::String("gui".into()));
             if let Some(effort) = &params.reasoning_effort {
                 map.insert("reasoning_effort".into(), Value::String(effort.clone()));
             }
@@ -816,6 +830,107 @@ impl HermesClient {
         self.record_snapshot_state(&snapshot, profile);
         self.switch_active_session(Some(&snapshot.session_id)).await;
         Ok(snapshot)
+    }
+
+    /// Open (or create) the canonical `"Bot Chat"` forever-session for `profile`:
+    /// 1. Query `profiles.list(include_sessions=true)` for `canonical_session.resolved_id`
+    ///    and resume it if present.
+    /// 2. Otherwise try `session.resume` with `{ title: "Bot Chat", profile }` (falling back
+    ///    to `session.list(title="Bot Chat")` on legacy gateways that refuse `title` on resume).
+    /// 3. If still not found, create it with `session.create { title: "Bot Chat", source: "gui", profile }`.
+    pub async fn open_bot_chat(
+        &self,
+        profile: Option<&str>,
+    ) -> Result<SessionSnapshot, HermesError> {
+        const BOT_CHAT_TITLE: &str = "Bot Chat";
+        let target_profile = profile.map(str::trim).filter(|s| !s.is_empty());
+
+        // Step 1: check `profiles.list(true)` -> `canonical_session.resolved_id`.
+        if let Ok(list) = self.list_profiles(true).await {
+            let matched = list.profiles.iter().find(|row| match target_profile {
+                Some("default") | None => row.is_default || row.name == "default",
+                Some(name) => row.name == name,
+            });
+            if let Some(resolved_id) = matched
+                .and_then(|row| row.canonical_session.as_ref())
+                .map(|cs| {
+                    if !cs.resolved_id.trim().is_empty() {
+                        cs.resolved_id.as_str()
+                    } else {
+                        cs.id.as_str()
+                    }
+                })
+                .filter(|s| !s.trim().is_empty())
+            {
+                match self.resume_session(resolved_id, target_profile).await {
+                    Ok(snap) => return Ok(snap),
+                    Err(HermesError::Rpc(err))
+                        if err.reason() == Some("not_found")
+                            || err.code == crate::error::HERMES_NOT_FOUND_CODE => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+
+        // Step 2: try `session.resume` with `{ title: "Bot Chat", profile }`.
+        let mut resume_map = serde_json::Map::new();
+        resume_map.insert("title".into(), Value::String(BOT_CHAT_TITLE.into()));
+        if let Some(p) = target_profile {
+            resume_map.insert("profile".into(), Value::String(p.into()));
+        }
+        match self
+            .call_rpc::<SessionSnapshot>("session.resume", Value::Object(resume_map))
+            .await
+        {
+            Ok(snap) => {
+                self.record_snapshot_state(&snap, target_profile);
+                self.switch_active_session(Some(&snap.session_id)).await;
+                return Ok(snap);
+            }
+            Err(HermesError::Rpc(err))
+                if err.reason() == Some("not_found")
+                    || err.code == crate::error::HERMES_NOT_FOUND_CODE => {}
+            Err(HermesError::Rpc(err))
+                if err.reason() == Some("invalid_params")
+                    || err.code == 4000
+                    || err.code == 4001 =>
+            {
+                // Legacy standalone gateways require `session_id` on `session.resume` and reject
+                // `title` via `extra="forbid"`. Look up the existing titled session first.
+                if let Ok(rows) = self
+                    .list_sessions(ListSessionsParams {
+                        profile: target_profile.map(str::to_string),
+                        title: Some(BOT_CHAT_TITLE.into()),
+                        limit: Some(10),
+                        include_hidden: true,
+                        scope: None,
+                    })
+                    .await
+                {
+                    if let Some(existing) = rows.first() {
+                        let target_id = existing
+                            .resolved_id
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| existing.effective_id());
+                        if let Ok(snap) = self.resume_session(target_id, target_profile).await {
+                            return Ok(snap);
+                        }
+                    }
+                }
+            }
+            Err(err) => return Err(err),
+        }
+
+        // Step 3: create canonical `"Bot Chat"` with `source: "gui"`.
+        self.create_session(CreateSessionParams {
+            profile: target_profile.map(str::to_string),
+            title: Some(BOT_CHAT_TITLE.into()),
+            ephemeral: false,
+            hidden: false,
+            ..CreateSessionParams::default()
+        })
+        .await
     }
 
     pub async fn session_history(
@@ -1131,8 +1246,16 @@ impl HermesClient {
         if let Some(p) = params.profile {
             map.insert("profile".into(), Value::String(p));
         }
-        if let Some(surface) = params.surface {
-            map.insert("surface".into(), Value::String(surface));
+        // Only send `surface` when it is an explicitly supported Hermes surface
+        // (`desktop`/`cli`/`tui`/`hud`/`voice-live`). Arbitrary window labels such as
+        // `"spotlight"` are rejected by Hermes `gateway/session_surface.py:37` with 4001.
+        if let Some(surface) = params
+            .surface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_valid_hermes_surface(s))
+        {
+            map.insert("surface".into(), Value::String(surface.to_owned()));
         }
         if let Some(kind) = params.display_kind {
             map.insert("display_kind".into(), Value::String(kind));
@@ -1149,6 +1272,28 @@ impl HermesClient {
                 .submission_id
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
             map.insert("submission_id".into(), Value::String(sub_id));
+            if let Some(attachments) = params.attachments {
+                if !attachments.is_empty() {
+                    if attachments.len() > MAX_PROMPT_ATTACHMENTS
+                        || attachments
+                            .iter()
+                            .any(|a| a.path.trim().is_empty() || a.mime.trim().is_empty())
+                    {
+                        return Err(HermesError::Rpc(RpcError {
+                            code: 4001,
+                            message: "invalid_params".into(),
+                            data: Some(
+                                json!({ "reason": "invalid_params", "field": "attachments" }),
+                            ),
+                        }));
+                    }
+                    let wire: Vec<Value> = attachments
+                        .into_iter()
+                        .map(|a| json!({ "path": a.path, "mime": a.mime }))
+                        .collect();
+                    map.insert("attachments".into(), Value::Array(wire));
+                }
+            }
         } else if let Some(row_id) = params.regenerate_from_row_id {
             map.insert("truncate_before_row_id".into(), json!(row_id));
             map.insert("confirm_truncate".into(), Value::Bool(true));
@@ -1163,6 +1308,396 @@ impl HermesClient {
             );
         }
         Ok(result)
+    }
+
+    // ── Slash Commands (`complete.slash`, `slash.exec`, `command.dispatch`) ──
+
+    /// Fetch ranked slash-command and skill completions matching `text` (`complete.slash`).
+    pub async fn complete_slash(
+        &self,
+        text: &str,
+        session_id: Option<&str>,
+        profile: Option<&str>,
+    ) -> Result<CompleteSlashResult, HermesError> {
+        // Hermes `gateway/session_discovery.py:13` rejects non-string/null param values.
+        let mut map = serde_json::Map::new();
+        map.insert("text".into(), Value::String(text.to_owned()));
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            map.insert("session_id".into(), Value::String(sid.to_owned()));
+        }
+        if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+            map.insert("profile".into(), Value::String(p.to_owned()));
+        }
+        self.call_rpc("complete.slash", Value::Object(map)).await
+    }
+
+    /// Execute a slash command against `session_id` via `slash.exec` (falling back to
+    /// `command.dispatch` if the gateway responds `-32601`).
+    pub async fn exec_slash(
+        &self,
+        command: &str,
+        session_id: &str,
+        profile: Option<&str>,
+    ) -> Result<SlashExecResult, HermesError> {
+        let trimmed_cmd = command.trim();
+        let trimmed_sid = session_id.trim();
+        if trimmed_cmd.is_empty() || trimmed_sid.is_empty() {
+            return Err(HermesError::Rpc(RpcError {
+                code: 4001,
+                message: "invalid_params".into(),
+                data: Some(json!({ "reason": "invalid_params" })),
+            }));
+        }
+        let normalized = if trimmed_cmd.starts_with('/') {
+            trimmed_cmd.to_owned()
+        } else {
+            format!("/{trimmed_cmd}")
+        };
+        let mut map = serde_json::Map::new();
+        map.insert("session_id".into(), Value::String(trimmed_sid.to_owned()));
+        map.insert("command".into(), Value::String(normalized.clone()));
+        if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+            map.insert("profile".into(), Value::String(p.to_owned()));
+        }
+        match self
+            .call_rpc::<SlashExecResult>("slash.exec", Value::Object(map))
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(HermesError::Rpc(err)) if err.is_method_not_found() => {
+                let without_slash = normalized.trim_start_matches('/');
+                let mut parts = without_slash.splitn(2, char::is_whitespace);
+                let name = parts.next().unwrap_or_default().trim();
+                let arg = parts.next().map(str::trim).unwrap_or_default();
+                let mut dispatch_map = serde_json::Map::new();
+                dispatch_map.insert("session_id".into(), Value::String(trimmed_sid.to_owned()));
+                dispatch_map.insert("name".into(), Value::String(name.to_owned()));
+                if !arg.is_empty() {
+                    dispatch_map.insert("arg".into(), Value::String(arg.to_owned()));
+                }
+                if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+                    dispatch_map.insert("profile".into(), Value::String(p.to_owned()));
+                }
+                self.call_rpc("command.dispatch", Value::Object(dispatch_map))
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    // ── Attachments (`image.attach_bytes`, `media.attach_bytes`, `pdf.attach`, `file.attach`) ──
+
+    /// Upload base64 image bytes (`<= 16 MiB` decoded) to `image.attach_bytes`.
+    pub async fn attach_image_bytes(
+        &self,
+        session_id: &str,
+        filename: Option<&str>,
+        content_base64: &str,
+        profile: Option<&str>,
+    ) -> Result<AttachBytesResult, HermesError> {
+        let trimmed_sid = session_id.trim();
+        if trimmed_sid.is_empty() {
+            return Err(HermesError::Rpc(RpcError {
+                code: 4001,
+                message: "invalid_params".into(),
+                data: Some(json!({ "reason": "invalid_params", "field": "session_id" })),
+            }));
+        }
+        let decoded = decode_base64_bounded(content_base64, MAX_IMAGE_ATTACH_BYTES)?;
+        let clean_name = filename
+            .map(sanitize_attachment_filename)
+            .filter(|s| !s.is_empty());
+        let inferred = infer_image_mime_from_bytes_or_name(
+            &decoded,
+            clean_name.as_deref().unwrap_or_default(),
+        );
+        let Some((ext, inferred_mime)) = inferred else {
+            return Err(HermesError::Rpc(RpcError {
+                code: 4016,
+                message: "unsupported image format".into(),
+                data: Some(json!({ "reason": "invalid_params" })),
+            }));
+        };
+        let compact_b64: String = strip_base64_data_url_prefix(content_base64)
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        let mut map = serde_json::Map::new();
+        map.insert("session_id".into(), Value::String(trimmed_sid.to_owned()));
+        map.insert("content_base64".into(), Value::String(compact_b64));
+        if let Some(name) = clean_name.as_deref() {
+            map.insert("filename".into(), Value::String(name.to_owned()));
+        }
+        map.insert("ext".into(), Value::String(ext.to_owned()));
+        if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+            map.insert("profile".into(), Value::String(p.to_owned()));
+        }
+
+        let raw: Value = self
+            .call_rpc("image.attach_bytes", Value::Object(map))
+            .await?;
+        Ok(AttachBytesResult {
+            attached: raw.get("attached").and_then(Value::as_bool).unwrap_or(true),
+            path: raw.get("path").and_then(Value::as_str).map(str::to_string),
+            mime: raw
+                .get("mime")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| Some(inferred_mime.to_owned())),
+            name: raw
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or(clean_name),
+            bytes: raw
+                .get("bytes")
+                .and_then(Value::as_u64)
+                .map(|b| b as usize)
+                .or(Some(decoded.len())),
+            message: raw
+                .get("message")
+                .or_else(|| raw.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            kind: Some("image".into()),
+            ref_text: None,
+            text_preview: None,
+            pages: None,
+        })
+    }
+
+    /// Upload base64 audio/video bytes (`<= 64 MiB` decoded) to `media.attach_bytes`.
+    pub async fn attach_media_bytes(
+        &self,
+        session_id: &str,
+        filename: Option<&str>,
+        content_base64: &str,
+        profile: Option<&str>,
+    ) -> Result<AttachBytesResult, HermesError> {
+        let trimmed_sid = session_id.trim();
+        if trimmed_sid.is_empty() {
+            return Err(HermesError::Rpc(RpcError {
+                code: 4001,
+                message: "invalid_params".into(),
+                data: Some(json!({ "reason": "invalid_params", "field": "session_id" })),
+            }));
+        }
+        let decoded = decode_base64_bounded(content_base64, MAX_MEDIA_ATTACH_BYTES)?;
+        let clean_name = filename
+            .map(sanitize_attachment_filename)
+            .filter(|s| !s.is_empty());
+        let Some((ext, inferred_mime)) = clean_name.as_deref().and_then(infer_media_ext_and_mime)
+        else {
+            return Err(HermesError::Rpc(RpcError {
+                code: 4016,
+                message: "unsupported media extension".into(),
+                data: Some(json!({ "reason": "invalid_params" })),
+            }));
+        };
+        let compact_b64: String = strip_base64_data_url_prefix(content_base64)
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        let mut map = serde_json::Map::new();
+        map.insert("session_id".into(), Value::String(trimmed_sid.to_owned()));
+        map.insert("content_base64".into(), Value::String(compact_b64));
+        if let Some(name) = clean_name.as_deref() {
+            map.insert("filename".into(), Value::String(name.to_owned()));
+        }
+        map.insert("ext".into(), Value::String(ext.to_owned()));
+        if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+            map.insert("profile".into(), Value::String(p.to_owned()));
+        }
+
+        let raw: Value = self
+            .call_rpc("media.attach_bytes", Value::Object(map))
+            .await?;
+        Ok(AttachBytesResult {
+            attached: raw.get("attached").and_then(Value::as_bool).unwrap_or(true),
+            path: raw.get("path").and_then(Value::as_str).map(str::to_string),
+            mime: raw
+                .get("mime")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| Some(inferred_mime.to_owned())),
+            name: raw
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or(clean_name),
+            bytes: raw
+                .get("bytes")
+                .and_then(Value::as_u64)
+                .map(|b| b as usize)
+                .or(Some(decoded.len())),
+            message: raw
+                .get("message")
+                .or_else(|| raw.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            kind: raw
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| Some("media".into())),
+            ref_text: None,
+            text_preview: None,
+            pages: None,
+        })
+    }
+
+    /// Upload base64 PDF bytes (`<= 16 MiB` decoded) to `pdf.attach`, falling back to
+    /// `file.attach` when a canonical gateway answers `-32601` for `pdf.attach`.
+    pub async fn attach_pdf_bytes(
+        &self,
+        session_id: &str,
+        filename: Option<&str>,
+        content_base64: &str,
+        profile: Option<&str>,
+    ) -> Result<AttachBytesResult, HermesError> {
+        let trimmed_sid = session_id.trim();
+        if trimmed_sid.is_empty() {
+            return Err(HermesError::Rpc(RpcError {
+                code: 4001,
+                message: "invalid_params".into(),
+                data: Some(json!({ "reason": "invalid_params", "field": "session_id" })),
+            }));
+        }
+        let decoded = decode_base64_bounded(content_base64, MAX_PDF_ATTACH_BYTES)?;
+        let clean_name = filename
+            .map(sanitize_attachment_filename)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "document.pdf".into());
+        let compact_b64: String = strip_base64_data_url_prefix(content_base64)
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        let mut map = serde_json::Map::new();
+        map.insert("session_id".into(), Value::String(trimmed_sid.to_owned()));
+        map.insert("content_base64".into(), Value::String(compact_b64.clone()));
+        map.insert("filename".into(), Value::String(clean_name.clone()));
+        if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+            map.insert("profile".into(), Value::String(p.to_owned()));
+        }
+
+        match self
+            .call_rpc_with_timeout::<Value>(
+                "pdf.attach",
+                Value::Object(map),
+                Duration::from_secs(60),
+            )
+            .await
+        {
+            Ok(raw) => {
+                let pages: Vec<PdfPage> = raw
+                    .get("pages")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let first_path = pages.first().map(|p| p.path.clone());
+                let mime = if first_path.is_some() {
+                    Some("image/png".into())
+                } else {
+                    Some("application/pdf".into())
+                };
+                Ok(AttachBytesResult {
+                    attached: raw.get("attached").and_then(Value::as_bool).unwrap_or(true),
+                    path: first_path,
+                    mime,
+                    name: raw
+                        .get("filename")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(Some(clean_name)),
+                    bytes: Some(decoded.len()),
+                    message: raw
+                        .get("text")
+                        .or_else(|| raw.get("message"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    kind: Some("pdf".into()),
+                    ref_text: None,
+                    text_preview: None,
+                    pages: (!pages.is_empty()).then_some(pages),
+                })
+            }
+            Err(HermesError::Rpc(err)) if err.is_method_not_found() => {
+                let mut res = self
+                    .attach_file_bytes(
+                        trimmed_sid,
+                        &clean_name,
+                        "application/pdf",
+                        &compact_b64,
+                        decoded.len(),
+                        profile,
+                    )
+                    .await?;
+                res.kind = Some("pdf".into());
+                Ok(res)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Stage a non-image file via Hermes `file.attach` (`data_url` upload), returning its
+    /// `@file:` ref in `ref_text` and `message`.
+    pub async fn attach_file_bytes(
+        &self,
+        session_id: &str,
+        filename: &str,
+        mime: &str,
+        compact_base64: &str,
+        decoded_bytes: usize,
+        profile: Option<&str>,
+    ) -> Result<AttachBytesResult, HermesError> {
+        let trimmed_sid = session_id.trim();
+        if trimmed_sid.is_empty() {
+            return Err(HermesError::Rpc(RpcError {
+                code: 4001,
+                message: "invalid_params".into(),
+                data: Some(json!({ "reason": "invalid_params", "field": "session_id" })),
+            }));
+        }
+        let clean_name = sanitize_attachment_filename(filename);
+        let safe_mime = mime
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '.' | '-'))
+            .collect::<String>();
+        let safe_mime = if safe_mime.is_empty() {
+            "application/octet-stream".to_owned()
+        } else {
+            safe_mime
+        };
+        let data_url = format!("data:{safe_mime};base64,{compact_base64}");
+        let mut map = serde_json::Map::new();
+        map.insert("session_id".into(), Value::String(trimmed_sid.to_owned()));
+        map.insert("data_url".into(), Value::String(data_url));
+        map.insert("name".into(), Value::String(clean_name.clone()));
+        if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+            map.insert("profile".into(), Value::String(p.to_owned()));
+        }
+        let raw: Value = self.call_rpc("file.attach", Value::Object(map)).await?;
+        let ref_text = raw
+            .get("ref_text")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok(AttachBytesResult {
+            attached: raw.get("attached").and_then(Value::as_bool).unwrap_or(true),
+            path: raw.get("path").and_then(Value::as_str).map(str::to_string),
+            mime: Some(safe_mime),
+            name: raw
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or(Some(clean_name)),
+            bytes: Some(decoded_bytes),
+            message: ref_text.clone(),
+            kind: Some("file".into()),
+            ref_text,
+            text_preview: None,
+            pages: None,
+        })
     }
 
     pub async fn interrupt_session(

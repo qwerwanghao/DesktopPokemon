@@ -1,5 +1,5 @@
 //! [V1-Must] Tauri host orchestration for Hermes Agent gateway client,
-//! loopback reverse MCP bridge, dedicated `chat` window, and background
+//! loopback reverse MCP bridge, Spotlight Bot Chat sessions, and background
 //! pet-stage reply/approval bubbles.
 use super::*;
 use async_trait::async_trait;
@@ -7,14 +7,17 @@ use pet_agent::hermes_bridge::{AgentPetControlBridge, DirectorBridgeDriver, Dire
 use pet_agent::workspace::{HermesSettings, Workspace};
 use pet_agent::{PausePreset as AgentPausePreset, ReminderEdit};
 use pet_hermes::{
-    register_desktoppokemon_mcp, reset_profile_memory, unregister_desktoppokemon_mcp,
-    ApprovalChoice, BridgeError, ClarifyOutcome, ConfigureProfileParams, ConfigureProfileResult,
-    ConnectionState, CreateProfileParams, CreateSessionParams, GatewayServiceStatus, HermesClient,
-    HermesClientConfig, HermesEvent, HermesProbe, InterruptSessionResult, ListSessionsParams,
-    McpBridgeServer, MemoryResetTarget, PendingServerRequest, ProfileRow, RedactedSecret,
-    ServerRequestKind, ServerRequestResponse, SessionSummary, SubmitPromptParams,
-    SubmitPromptResult, TranscriptMessage, TurnStatus, VoiceProviderLocality, VoiceRecordAction,
-    VoiceRecordResult, VoiceToggleAction, VoiceTtsResult,
+    decode_base64_bounded, infer_media_ext_and_mime, register_desktoppokemon_mcp,
+    reset_profile_memory, resolve_profile_display_name, sanitize_attachment_filename,
+    strip_base64_data_url_prefix, unregister_desktoppokemon_mcp, ApprovalChoice, AttachBytesResult,
+    BridgeError, CanonicalAttachment, ClarifyOutcome, CompleteSlashResult, ConfigureProfileParams,
+    ConfigureProfileResult, ConnectionState, CreateProfileParams, CreateSessionParams,
+    GatewayServiceStatus, HermesClient, HermesClientConfig, HermesError, HermesEvent, HermesProbe,
+    InterruptSessionResult, ListSessionsParams, McpBridgeServer, MemoryResetTarget,
+    PendingServerRequest, ProfileRow, RedactedSecret, ServerRequestKind, ServerRequestResponse,
+    SessionSnapshot, SessionSummary, SubmitPromptParams, SubmitPromptResult, TranscriptMessage,
+    TurnStatus, VoiceProviderLocality, VoiceRecordAction, VoiceRecordResult, VoiceRecordStatus,
+    VoiceToggleAction, VoiceTtsResult, MAX_TEXT_ATTACH_BYTES,
 };
 use pet_memory::MemoryDb;
 use pet_security::Redactor;
@@ -27,8 +30,6 @@ use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
-pub(super) const CHAT: &str = "chat";
-
 // ── UI DTOs matching src/windows/shared/hermesTypes.ts ──────────────────────
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,6 +40,8 @@ pub(super) struct UiHermesStatus {
     pub gateway_state: String,
     pub connection_state: String,
     pub active_profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_profile_display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_pet: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,11 +163,25 @@ pub(super) struct UiSessionResumePayload {
     pub session: UiHermesSessionSummary,
     pub messages: Vec<UiChatMessage>,
     pub open_requests: Vec<UiApprovalRequest>,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct UiSlashExecResult {
+    pub output: String,
+    pub handled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directive_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct UiHermesVoiceState {
     pub available: bool,
+    pub voice_mode_enabled: bool,
     pub recording: bool,
     pub speaking: bool,
     pub level: f64,
@@ -172,6 +189,8 @@ pub(super) struct UiHermesVoiceState {
     pub remote: bool,
     pub provider_label: Option<String>,
     pub fee_notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
     pub error: Option<String>,
 }
 
@@ -179,6 +198,7 @@ impl Default for UiHermesVoiceState {
     fn default() -> Self {
         Self {
             available: true,
+            voice_mode_enabled: false,
             recording: false,
             speaking: false,
             level: 0.0,
@@ -186,6 +206,7 @@ impl Default for UiHermesVoiceState {
             remote: false,
             provider_label: None,
             fee_notice: None,
+            details: None,
             error: None,
         }
     }
@@ -294,12 +315,13 @@ struct InnerState {
     running_sessions: HashSet<String>,
     pending_profile_switch: Option<String>,
     active_bubble_request_id: Option<String>,
+    profile_display_names: HashMap<String, String>,
 }
 
 pub(super) struct HermesHost {
     state: AsyncMutex<InnerState>,
     spotlight_focused: AtomicBool,
-    chat_focused: AtomicBool,
+    spotlight_pinned: AtomicBool,
     voice_cancelled: AtomicBool,
 }
 
@@ -308,9 +330,27 @@ impl HermesHost {
         Self {
             state: AsyncMutex::new(InnerState::default()),
             spotlight_focused: AtomicBool::new(false),
-            chat_focused: AtomicBool::new(false),
+            spotlight_pinned: AtomicBool::new(false),
             voice_cancelled: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn is_spotlight_pinned(&self) -> bool {
+        self.spotlight_pinned.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_spotlight_pinned(&self, app: &AppHandle, pinned: bool) -> bool {
+        self.spotlight_pinned.store(pinned, Ordering::Release);
+        let any_focused = self.is_chat_ui_focused(app);
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let host = handle.state::<HermesHost>();
+            let inner = host.state.lock().await;
+            if let Some(conn) = inner.connection.as_ref() {
+                conn.client.set_ui_backgrounded(!any_focused);
+            }
+        });
+        pinned
     }
 
     /// Startup hook: strictly does NOTHING when `HermesSettings.enabled == false`.
@@ -330,19 +370,17 @@ impl HermesHost {
     }
 
     fn is_chat_ui_focused(&self, app: &AppHandle) -> bool {
-        let is_visible = |label: &str| {
-            app.get_webview_window(label)
-                .is_some_and(|w| w.is_visible().unwrap_or(false))
-        };
-        (self.spotlight_focused.load(Ordering::Acquire) && is_visible(SPOTLIGHT))
-            || (self.chat_focused.load(Ordering::Acquire) && is_visible(CHAT))
+        let spotlight_visible = app
+            .get_webview_window(SPOTLIGHT)
+            .is_some_and(|w| w.is_visible().unwrap_or(false));
+        spotlight_visible
+            && (self.spotlight_focused.load(Ordering::Acquire)
+                || self.spotlight_pinned.load(Ordering::Acquire))
     }
 
     pub(super) fn on_window_focus_changed(&self, app: &AppHandle, label: &str, focused: bool) {
         if label == SPOTLIGHT {
             self.spotlight_focused.store(focused, Ordering::Release);
-        } else if label == CHAT {
-            self.chat_focused.store(focused, Ordering::Release);
         }
         let any_focused = self.is_chat_ui_focused(app);
         if any_focused {
@@ -461,6 +499,12 @@ impl HermesHost {
         let wait_res = client.wait_connected(Duration::from_secs(15)).await;
         match wait_res {
             Ok(()) => {
+                // Best-effort cache profile display names so `active_profile_display_name`
+                // reflects `ui_meta["hermes-bots"]["title"]` immediately on connect.
+                if let Ok(list) = client.list_profiles(false).await {
+                    let mut inner = self.state.lock().await;
+                    cache_profile_display_names(&mut inner.profile_display_names, &list.profiles);
+                }
                 if settings.mcp_bridge_enabled {
                     if let Err(err) = self
                         .ensure_mcp_bridge_started(app, &client, &target_profile)
@@ -475,7 +519,7 @@ impl HermesHost {
             }
             Err(err) => {
                 let mut inner = self.state.lock().await;
-                inner.last_error = Some(redact_error(&err.to_string()));
+                inner.last_error = Some(format_hermes_error_zh(&err));
             }
         }
 
@@ -487,6 +531,7 @@ impl HermesHost {
                 "connection_state": status.connection_state,
                 "gateway_state": status.gateway_state,
                 "active_profile": status.active_profile,
+                "active_profile_display_name": status.active_profile_display_name,
                 "mcp_bridge_running": status.mcp_bridge_running,
                 "error": status.error,
             }),
@@ -504,6 +549,7 @@ impl HermesHost {
                 "connection_state": "disconnected",
                 "gateway_state": status.gateway_state,
                 "active_profile": Value::Null,
+                "active_profile_display_name": Value::Null,
                 "mcp_bridge_running": false,
                 "error": Value::Null,
             }),
@@ -651,6 +697,7 @@ impl HermesHost {
                     "connection_state": status.connection_state,
                     "gateway_state": status.gateway_state,
                     "active_profile": status.active_profile,
+                    "active_profile_display_name": status.active_profile_display_name,
                     "mcp_bridge_running": status.mcp_bridge_running,
                     "error": status.error,
                 }),
@@ -660,9 +707,7 @@ impl HermesHost {
 
     /// Switch Hermes profile cleanly when the active pet changes and bound profile differs.
     pub(super) async fn on_active_pet_changed(&self, app: &AppHandle, pet_id: &str) {
-        for label in [SPOTLIGHT, CHAT] {
-            let _ = app.emit_to(label, "pet-changed", pet_id);
-        }
+        let _ = app.emit_to(SPOTLIGHT, "pet-changed", pet_id);
         let settings = app.state::<Workspace>().hermes_settings();
         if !settings.enabled {
             return;
@@ -803,14 +848,15 @@ async fn run_event_pump(
                         }
                     }
                 }
-                let mcp_running = {
+                let (mcp_running, display_name) = {
                     let mut inner = host.state.lock().await;
                     if let Some(ref e) = err_opt {
                         inner.last_error = Some(e.clone());
                     } else if matches!(state, ConnectionState::Connected { .. }) {
                         inner.last_error = None;
                     }
-                    inner.mcp_bridge.is_some()
+                    let dn = resolve_cached_display_name(&inner.profile_display_names, &profile);
+                    (inner.mcp_bridge.is_some(), dn)
                 };
                 emit_hermes_event(
                     &app,
@@ -819,6 +865,7 @@ async fn run_event_pump(
                         "connection_state": conn_str,
                         "gateway_state": gw_str,
                         "active_profile": profile,
+                        "active_profile_display_name": display_name,
                         "mcp_bridge_running": mcp_running,
                         "error": err_opt,
                     }),
@@ -1141,25 +1188,39 @@ async fn run_event_pump(
                 session_id,
                 text,
                 stop_phrase,
+                no_speech_limit,
                 ..
             } => {
                 let cancelled = app
                     .state::<HermesHost>()
                     .voice_cancelled
                     .swap(false, Ordering::AcqRel);
-                {
+                let voice_snapshot = {
                     let host = app.state::<HermesHost>();
                     let mut inner = host.state.lock().await;
                     inner.voice_state.recording = false;
                     inner.voice_state.partial.clear();
                     inner.voice_state.level = 0.0;
+                    if stop_phrase || no_speech_limit {
+                        inner.voice_state.voice_mode_enabled = false;
+                    }
+                    inner.voice_state.clone()
+                };
+                if stop_phrase || no_speech_limit {
+                    emit_hermes_event(
+                        &app,
+                        &json!({
+                            "type": "voice_state",
+                            "voice": voice_snapshot,
+                        }),
+                    );
                 }
-                if cancelled || stop_phrase {
+                if cancelled || stop_phrase || no_speech_limit {
                     emit_hermes_event(
                         &app,
                         &json!({
                             "type": "voice_interrupted",
-                            "reason": Value::Null,
+                            "reason": if no_speech_limit { Value::String("no_speech_limit".into()) } else { Value::Null },
                         }),
                     );
                     continue;
@@ -1227,7 +1288,172 @@ async fn run_event_pump(
 // ── Mapping & helper functions ──────────────────────────────────────────────
 
 fn redact_error(raw: &str) -> String {
-    Redactor::default().redact(raw)
+    sanitize_user_text(raw)
+}
+
+/// Redact secrets, gateway tickets, and OS file paths from any user-visible string.
+fn sanitize_user_text(raw: &str) -> String {
+    let redacted = Redactor::default().redact(raw);
+    let mut tokens = Vec::new();
+    for token in redacted.split_whitespace() {
+        let stripped = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '`' | ',' | ';' | ':'
+            )
+        });
+        let lower = stripped.to_ascii_lowercase();
+        let is_ticket = lower.contains("hermes-gateway-ticket.");
+        let is_unix_path = stripped.contains("/home/")
+            || lower.contains("/users/")
+            || stripped.contains("/tmp/")
+            || stripped.contains("/var/")
+            || stripped.contains("/etc/")
+            || stripped.contains("/opt/")
+            || stripped.starts_with("~/.");
+        let is_windows_path = stripped.contains("\\\\?\\")
+            || stripped.as_bytes().windows(3).any(|w| {
+                w[0].is_ascii_alphabetic() && w[1] == b':' && matches!(w[2], b'\\' | b'/')
+            });
+        if is_ticket {
+            tokens.push("[REDACTED]");
+        } else if is_unix_path || is_windows_path {
+            tokens.push("[path]");
+        } else {
+            tokens.push(token);
+        }
+    }
+    tokens.join(" ")
+}
+
+/// Map `HermesError` into a clear, sanitized Chinese user-facing message without leaking
+/// filesystem paths, tickets, or internal tokens.
+fn format_hermes_error_zh(err: &HermesError) -> String {
+    match err {
+        HermesError::NotConnected | HermesError::Disconnected(_) => {
+            "Hermes 网关未连接或已断开，请检查连接后重试。".into()
+        }
+        HermesError::RpcTimeout { .. } | HermesError::CommandTimeout { .. } => {
+            "Hermes 响应超时，请稍后重试。".into()
+        }
+        HermesError::ContentTooLarge { max, .. } => {
+            let max_mb = (*max / (1024 * 1024)).max(1);
+            format!("附件体积超过上限（最大 {max_mb} MB），请压缩后再试。")
+        }
+        HermesError::PathTraversal(_) => "文件路径无效，已拒绝访问。".into(),
+        HermesError::InvalidProfileName(_) | HermesError::InvalidProfilePath(_) => {
+            "智能体配置名称或路径无效。".into()
+        }
+        HermesError::BinaryNotFound(_) => "未检测到本机 Hermes CLI，请先安装并启动 Hermes。".into(),
+        HermesError::AttachRefused { .. } => {
+            "无法连接本机 Hermes 网关，请确认 Hermes 后台服务已启动。".into()
+        }
+        HermesError::ProtocolMismatch { .. } | HermesError::Transport(_) => {
+            "Hermes 网关连接异常，请稍后重试。".into()
+        }
+        HermesError::InvalidSecret(_) | HermesError::InvalidUrl(_) => {
+            "Hermes 连接凭据或地址无效。".into()
+        }
+        HermesError::Rpc(rpc) => {
+            let reason = rpc.reason().unwrap_or("");
+            let msg_lower = rpc.message.to_ascii_lowercase();
+            if rpc.code == 4015 || msg_lower.contains("voice mode is off") {
+                return "语音模式尚未开启，正在尝试启用，请再试一次。".into();
+            }
+            if rpc.code == 4016 && msg_lower.contains("busy") {
+                return "麦克风正被其他会话占用，请稍后重试。".into();
+            }
+            if rpc.code == 4016 {
+                return "不支持该文件格式，请选择常见图片、PDF 或音视频文件。".into();
+            }
+            if rpc.code == 4017 {
+                return "附件内容无效或为空，请重新选择文件。".into();
+            }
+            if rpc.code == 4018 {
+                return "附件体积超过 Hermes 限制，请压缩后再试。".into();
+            }
+            if matches!(rpc.code, 5025 | 5026) {
+                return "本机 Hermes 语音模块不可用或缺少音频依赖。".into();
+            }
+            if rpc.code == 5028 {
+                return "PDF 解析失败，本机 Hermes 可能缺少 pdftoppm 组件。".into();
+            }
+            if rpc.is_method_not_found() {
+                return "当前版本的 Hermes 网关暂不支持此功能。".into();
+            }
+            match reason {
+                "invalid_params" => "请求参数无效，请检查输入内容后重试。".into(),
+                "not_found" => "目标会话或智能体不存在，请刷新后重试。".into(),
+                "session_busy" => "智能体正在回复上一条消息，请稍候或先停止当前回复。".into(),
+                "profile_mismatch" => "当前智能体配置已切换，请重新连接后再试。".into(),
+                "permission_denied" => "当前会话未就绪或权限不足，请重新打开对话后重试。".into(),
+                "runtime_draining" | "runtime_retired" => {
+                    "Hermes 服务正在重启，请稍后重试。".into()
+                }
+                "storage_unavailable" => "Hermes 本地存储暂不可用，请检查磁盘空间后重试。".into(),
+                "unsupported_command" => {
+                    let detail = rpc
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("detail"))
+                        .and_then(Value::as_str)
+                        .map(sanitize_user_text)
+                        .filter(|s| !s.trim().is_empty());
+                    match detail {
+                        Some(d) => format!("当前快捷对话不支持该命令：{d}"),
+                        None => "当前快捷对话不支持该斜杠命令。".into(),
+                    }
+                }
+                _ if rpc.code == 4000
+                    || (rpc.code == 4001 && msg_lower.contains("invalid_params")) =>
+                {
+                    "请求参数无效，请检查输入内容后重试。".into()
+                }
+                _ if rpc.code == pet_hermes::HERMES_NOT_FOUND_CODE => {
+                    "目标会话或智能体不存在，请刷新后重试。".into()
+                }
+                _ if rpc.code == 5001 => "Hermes 本地存储暂不可用，请检查磁盘空间后重试。".into(),
+                _ => {
+                    let safe = sanitize_user_text(&rpc.message);
+                    if safe.trim().is_empty() {
+                        "Hermes 请求未完成，请稍后重试。".into()
+                    } else {
+                        format!("Hermes 操作失败：{safe}")
+                    }
+                }
+            }
+        }
+        HermesError::CommandFailed { .. }
+        | HermesError::Serialization(_)
+        | HermesError::McpBridge(_)
+        | HermesError::Io(_) => {
+            let safe = sanitize_user_text(&err.to_string());
+            if safe.trim().is_empty() {
+                "Hermes 操作失败，请稍后重试。".into()
+            } else {
+                format!("Hermes 操作失败：{safe}")
+            }
+        }
+    }
+}
+
+fn map_hermes_error(err: &HermesError) -> PlatformError {
+    PlatformError::OsFailure(format_hermes_error_zh(err))
+}
+
+fn cache_profile_display_names(cache: &mut HashMap<String, String>, rows: &[ProfileRow]) {
+    for row in rows {
+        let resolved =
+            resolve_profile_display_name(&row.name, &row.display_name, row.ui_meta.as_ref());
+        cache.insert(row.name.clone(), resolved);
+    }
+}
+
+fn resolve_cached_display_name(cache: &HashMap<String, String>, profile: &str) -> String {
+    cache
+        .get(profile)
+        .cloned()
+        .unwrap_or_else(|| resolve_profile_display_name(profile, "", None))
 }
 
 fn profile_opt(profile: &str) -> Option<&str> {
@@ -1253,7 +1479,7 @@ fn resolve_active_pet_profile(app: &AppHandle, settings: &HermesSettings) -> Str
 }
 
 fn emit_hermes_event(app: &AppHandle, payload: &Value) {
-    for label in ["main", SPOTLIGHT, CHAT] {
+    for label in ["main", SPOTLIGHT] {
         let _ = app.emit_to(label, "hermes-event", payload);
     }
 }
@@ -1333,6 +1559,9 @@ fn build_status(app: &AppHandle, inner: &InnerState) -> UiHermesStatus {
                 .enabled
                 .then(|| resolve_active_pet_profile(app, &settings))
         });
+    let active_profile_display_name = active_profile
+        .as_deref()
+        .map(|p| resolve_cached_display_name(&inner.profile_display_names, p));
     let active_session_id = inner
         .connection
         .as_ref()
@@ -1352,6 +1581,7 @@ fn build_status(app: &AppHandle, inner: &InnerState) -> UiHermesStatus {
         gateway_state,
         connection_state: conn_str.into(),
         active_profile,
+        active_profile_display_name,
         active_pet,
         active_session_id,
         error,
@@ -1365,11 +1595,8 @@ fn map_profile_row(row: ProfileRow) -> UiHermesProfile {
         .ok()
         .flatten()
         .is_some_and(|s| !s.trim().is_empty());
-    let display_name = if row.display_name.trim().is_empty() {
-        row.name.clone()
-    } else {
-        row.display_name
-    };
+    let display_name =
+        resolve_profile_display_name(&row.name, &row.display_name, row.ui_meta.as_ref());
     UiHermesProfile {
         name: row.name,
         display_name,
@@ -1682,52 +1909,8 @@ fn summarize_request(req: &PendingServerRequest) -> String {
 }
 
 fn require_hermes_caller(window: &WebviewWindow) -> Result<()> {
-    if !matches!(window.label(), "main" | SPOTLIGHT | CHAT) {
+    if !matches!(window.label(), "main" | SPOTLIGHT) {
         return Err(PlatformError::Unsupported("wrong calling window"));
-    }
-    Ok(())
-}
-
-// ── Dedicated `chat` window helpers ─────────────────────────────────────────
-
-pub(super) fn open_chat_window_internal(
-    app: &AppHandle,
-    session_id: Option<String>,
-    request_id: Option<String>,
-) -> tauri::Result<()> {
-    emit_stage_bubble(app, &StageHermesBubble::Clear);
-    if let Some(w) = app.get_webview_window(CHAT) {
-        let _ = w.unminimize();
-        w.show()?;
-        w.set_focus()?;
-        w.emit(
-            "chat-focus-session",
-            FocusSessionPayload {
-                session_id,
-                request_id,
-            },
-        )?;
-    } else {
-        let mut route = String::from("index.html?window=chat");
-        if let Some(sid) = session_id.as_deref().filter(|s| !s.is_empty()) {
-            route.push_str("&session=");
-            route.push_str(&encode_query_component(sid));
-        }
-        if let Some(rid) = request_id.as_deref().filter(|s| !s.is_empty()) {
-            route.push_str("&request=");
-            route.push_str(&encode_query_component(rid));
-        }
-        WebviewWindowBuilder::new(app, CHAT, WebviewUrl::App(route.into()))
-            .title("DesktopPokemon 对话")
-            .inner_size(960., 680.)
-            .min_inner_size(420., 460.)
-            .resizable(true)
-            .center()
-            .focused(true)
-            .build()?;
-    }
-    if let Some(host) = app.try_state::<HermesHost>() {
-        host.on_window_focus_changed(app, CHAT, true);
     }
     Ok(())
 }
@@ -1744,7 +1927,7 @@ pub(super) fn encode_query_component(raw: &str) -> String {
     out
 }
 
-// ── Tauri IPC Commands (26 commands) ────────────────────────────────────────
+// ── Tauri IPC Commands ──────────────────────────────────────────────────────
 
 #[tauri::command]
 pub(super) async fn hermes_probe(window: WebviewWindow) -> Result<UiHermesStatus> {
@@ -1790,8 +1973,16 @@ pub(super) async fn hermes_disconnect(window: WebviewWindow) -> Result<UiHermesS
 #[tauri::command]
 pub(super) async fn hermes_profiles_list(window: WebviewWindow) -> Result<Vec<UiHermesProfile>> {
     require_hermes_caller(&window)?;
-    let (client, _) = window.state::<HermesHost>().require_client().await?;
-    let list = client.list_profiles(true).await.map_err(failure)?;
+    let host = window.state::<HermesHost>();
+    let (client, _) = host.require_client().await?;
+    let list = client
+        .list_profiles(true)
+        .await
+        .map_err(|e| map_hermes_error(&e))?;
+    {
+        let mut inner = host.state.lock().await;
+        cache_profile_display_names(&mut inner.profile_display_names, &list.profiles);
+    }
     Ok(list.profiles.into_iter().map(map_profile_row).collect())
 }
 
@@ -1801,8 +1992,9 @@ pub(super) async fn hermes_profile_create(
     input: CreateHermesProfileInput,
 ) -> Result<UiHermesProfile> {
     require(&window, "main")?;
-    pet_hermes::validate_profile_name(&input.name).map_err(failure)?;
-    let (client, _) = window.state::<HermesHost>().require_client().await?;
+    pet_hermes::validate_profile_name(&input.name).map_err(|e| map_hermes_error(&e))?;
+    let host = window.state::<HermesHost>();
+    let (client, _) = host.require_client().await?;
     let created = client
         .create_profile(CreateProfileParams {
             name: input.name.clone(),
@@ -1812,11 +2004,20 @@ pub(super) async fn hermes_profile_create(
             ..CreateProfileParams::default()
         })
         .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
 
-    if let Some(display_name) = input.display_name.filter(|s| !s.trim().is_empty()) {
+    if let Some(display_name) = input
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let mut ui_meta = BTreeMap::new();
-        ui_meta.insert("display_name".into(), Value::String(display_name));
+        ui_meta.insert(
+            "display_name".into(),
+            Value::String(display_name.to_owned()),
+        );
+        ui_meta.insert("hermes-bots".into(), json!({ "title": display_name }));
         let _ = client
             .configure_profile(ConfigureProfileParams {
                 name: Some(created.name.clone()),
@@ -1826,13 +2027,25 @@ pub(super) async fn hermes_profile_create(
             .await;
     }
 
-    let list = client.list_profiles(true).await.map_err(failure)?;
+    let list = client
+        .list_profiles(true)
+        .await
+        .map_err(|e| map_hermes_error(&e))?;
+    {
+        let mut inner = host.state.lock().await;
+        cache_profile_display_names(&mut inner.profile_display_names, &list.profiles);
+    }
     if let Some(row) = list.profiles.into_iter().find(|r| r.name == created.name) {
         return Ok(map_profile_row(row));
     }
+    let resolved_display = resolve_profile_display_name(
+        &created.name,
+        input.display_name.as_deref().unwrap_or(""),
+        None,
+    );
     Ok(UiHermesProfile {
-        name: created.name.clone(),
-        display_name: created.name,
+        name: created.name,
+        display_name: resolved_display,
         model: input.model,
         provider: input.provider,
         description: input.description.unwrap_or_default(),
@@ -1850,14 +2063,17 @@ pub(super) async fn hermes_profile_configure(
 ) -> Result<ConfigureProfileResult> {
     require(&window, "main")?;
     let (client, _) = window.state::<HermesHost>().require_client().await?;
-    client.configure_profile(params).await.map_err(failure)
+    client
+        .configure_profile(params)
+        .await
+        .map_err(|e| map_hermes_error(&e))
 }
 
 async fn load_persona_memory(
     client: &HermesClient,
     profile: &str,
 ) -> Result<UiHermesPersonaMemory> {
-    pet_hermes::validate_profile_name(profile).map_err(failure)?;
+    pet_hermes::validate_profile_name(profile).map_err(|e| map_hermes_error(&e))?;
     let soul_from_file = client.read_profile_soul(profile).await.ok().flatten();
     let mem_files = client.read_profile_memory(profile).await.ok();
     let described = client
@@ -1910,12 +2126,12 @@ pub(super) async fn hermes_soul_save(
     soul_markdown: String,
 ) -> Result<UiHermesPersonaMemory> {
     require(&window, "main")?;
-    pet_hermes::validate_profile_name(&profile).map_err(failure)?;
+    pet_hermes::validate_profile_name(&profile).map_err(|e| map_hermes_error(&e))?;
     let (client, _) = window.state::<HermesHost>().require_client().await?;
     client
         .write_profile_soul(&profile, &soul_markdown)
         .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
     load_persona_memory(&client, &profile).await
 }
 
@@ -1926,11 +2142,11 @@ pub(super) async fn hermes_memory_reset(
     target: Option<MemoryResetTarget>,
 ) -> Result<UiHermesPersonaMemory> {
     require(&window, "main")?;
-    pet_hermes::validate_profile_name(&profile).map_err(failure)?;
+    pet_hermes::validate_profile_name(&profile).map_err(|e| map_hermes_error(&e))?;
     let (client, _) = window.state::<HermesHost>().require_client().await?;
     reset_profile_memory(Some(&profile), target.unwrap_or(MemoryResetTarget::Memory))
         .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
     load_persona_memory(&client, &profile).await
 }
 
@@ -1952,7 +2168,7 @@ pub(super) async fn hermes_sessions_list(
             ..ListSessionsParams::default()
         })
         .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
     let ephemeral_ids: HashSet<String> = client.tracked_ephemeral_sessions().into_iter().collect();
     let unread_ids: HashSet<String> = client
         .unread_completions()
@@ -1988,7 +2204,7 @@ pub(super) async fn hermes_session_create(
             ..CreateSessionParams::default()
         })
         .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
     let ts = (now() as f64) / 1000.0;
     Ok(UiHermesSessionSummary {
         id: snap.session_id,
@@ -2003,24 +2219,22 @@ pub(super) async fn hermes_session_create(
     })
 }
 
-#[tauri::command]
-pub(super) async fn hermes_session_resume(
-    window: WebviewWindow,
-    session_id: String,
-    profile: Option<String>,
-) -> Result<UiSessionResumePayload> {
-    require_hermes_caller(&window)?;
-    let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
-    let target = profile
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&conn_profile);
-    let snap = client
-        .resume_session(&session_id, profile_opt(target))
-        .await
-        .map_err(failure)?;
+async fn build_resume_payload(
+    app: &AppHandle,
+    client: &HermesClient,
+    snap: SessionSnapshot,
+    target: &str,
+    requested_session_id: Option<&str>,
+) -> UiSessionResumePayload {
     client.mark_session_read(&snap.session_id);
-    emit_stage_bubble(window.app_handle(), &StageHermesBubble::Clear);
+    emit_stage_bubble(app, &StageHermesBubble::Clear);
+
+    let running = snap.running.unwrap_or(false);
+    if running {
+        let host = app.state::<HermesHost>();
+        let mut inner = host.state.lock().await;
+        inner.running_sessions.insert(snap.session_id.clone());
+    }
 
     let raw_messages = if snap.messages.is_empty() {
         client
@@ -2038,7 +2252,7 @@ pub(super) async fn hermes_session_resume(
         .get("title")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("对话")
+        .unwrap_or("Bot Chat")
         .to_owned();
     let preview = messages
         .last()
@@ -2048,11 +2262,14 @@ pub(super) async fn hermes_session_resume(
     let open_requests = client
         .open_server_requests()
         .iter()
-        .filter(|r| r.session_id == snap.session_id || r.session_id == session_id)
+        .filter(|r| {
+            r.session_id == snap.session_id
+                || requested_session_id.is_some_and(|req_sid| r.session_id == req_sid)
+        })
         .map(map_pending_request)
         .collect();
 
-    Ok(UiSessionResumePayload {
+    UiSessionResumePayload {
         session: UiHermesSessionSummary {
             ephemeral: ephemeral_ids.contains(&snap.session_id),
             id: snap.session_id,
@@ -2066,7 +2283,52 @@ pub(super) async fn hermes_session_resume(
         },
         messages,
         open_requests,
-    })
+        running,
+    }
+}
+
+#[tauri::command]
+pub(super) async fn hermes_session_resume(
+    window: WebviewWindow,
+    session_id: String,
+    profile: Option<String>,
+) -> Result<UiSessionResumePayload> {
+    require_hermes_caller(&window)?;
+    let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let snap = client
+        .resume_session(&session_id, profile_opt(target))
+        .await
+        .map_err(|e| map_hermes_error(&e))?;
+    Ok(build_resume_payload(
+        window.app_handle(),
+        &client,
+        snap,
+        target,
+        Some(&session_id),
+    )
+    .await)
+}
+
+#[tauri::command]
+pub(super) async fn hermes_bot_chat_open(
+    window: WebviewWindow,
+    profile: Option<String>,
+) -> Result<UiSessionResumePayload> {
+    require_hermes_caller(&window)?;
+    let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let snap = client
+        .open_bot_chat(profile_opt(target))
+        .await
+        .map_err(|e| map_hermes_error(&e))?;
+    Ok(build_resume_payload(window.app_handle(), &client, snap, target, None).await)
 }
 
 #[tauri::command]
@@ -2084,7 +2346,7 @@ pub(super) async fn hermes_session_history(
     let history = client
         .session_history(&session_id, profile_opt(target))
         .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
     Ok(map_transcript_messages(history.messages, Some(target)))
 }
 
@@ -2104,7 +2366,7 @@ pub(super) async fn hermes_session_rename(
     let renamed = client
         .rename_session(&session_id, &title, profile_opt(target))
         .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
     let ts = (now() as f64) / 1000.0;
     Ok(UiHermesSessionSummary {
         id: session_id,
@@ -2134,21 +2396,7 @@ pub(super) async fn hermes_session_delete(
     client
         .delete_session(&session_id, profile_opt(target))
         .await
-        .map_err(failure)?;
-    Ok(())
-}
-
-#[tauri::command]
-pub(super) async fn hermes_session_close_ephemeral(
-    window: WebviewWindow,
-    session_id: String,
-) -> Result<()> {
-    require_hermes_caller(&window)?;
-    let (client, _) = window.state::<HermesHost>().require_client().await?;
-    client
-        .close_ephemeral_session(&session_id)
-        .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
     Ok(())
 }
 
@@ -2159,6 +2407,7 @@ pub(super) async fn hermes_prompt_submit(
     text: String,
     profile: Option<String>,
     regenerate_from_row_id: Option<i64>,
+    attachments: Option<Vec<CanonicalAttachment>>,
 ) -> Result<SubmitPromptResult> {
     require_hermes_caller(&window)?;
     let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
@@ -2172,11 +2421,301 @@ pub(super) async fn hermes_prompt_submit(
             text,
             profile: profile_opt(target).map(str::to_string),
             regenerate_from_row_id,
-            surface: Some(window.label().to_owned()),
+            surface: None,
+            attachments,
             ..SubmitPromptParams::default()
         })
         .await
-        .map_err(failure)
+        .map_err(|e| map_hermes_error(&e))
+}
+
+#[tauri::command]
+pub(super) async fn hermes_complete_slash(
+    window: WebviewWindow,
+    text: String,
+    session_id: Option<String>,
+    profile: Option<String>,
+) -> Result<CompleteSlashResult> {
+    require_hermes_caller(&window)?;
+    let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let effective_sid = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| client.active_session_id());
+    client
+        .complete_slash(&text, effective_sid.as_deref(), profile_opt(target))
+        .await
+        .map_err(|e| map_hermes_error(&e))
+}
+
+#[tauri::command]
+pub(super) async fn hermes_slash_exec(
+    window: WebviewWindow,
+    command: String,
+    session_id: String,
+    profile: Option<String>,
+) -> Result<UiSlashExecResult> {
+    require_hermes_caller(&window)?;
+    let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let prof = profile_opt(target);
+    let res = client
+        .exec_slash(&command, &session_id, prof)
+        .await
+        .map_err(|e| map_hermes_error(&e))?;
+
+    let directive = res.directive_type.as_deref();
+    if matches!(directive, Some("send" | "skill")) {
+        if let Some(prompt_text) = res.message.as_deref().filter(|s| !s.trim().is_empty()) {
+            client
+                .submit_prompt(SubmitPromptParams {
+                    session_id: session_id.clone(),
+                    text: prompt_text.to_owned(),
+                    profile: prof.map(str::to_string),
+                    surface: None,
+                    ..SubmitPromptParams::default()
+                })
+                .await
+                .map_err(|e| map_hermes_error(&e))?;
+        }
+        let mut parts = Vec::new();
+        if let Some(notice) = res.notice.as_deref().filter(|s| !s.trim().is_empty()) {
+            parts.push(sanitize_user_text(notice));
+        }
+        if let Some(warn) = res.warning.as_deref().filter(|s| !s.trim().is_empty()) {
+            parts.push(sanitize_user_text(warn));
+        }
+        return Ok(UiSlashExecResult {
+            output: parts.join("\n"),
+            handled: true,
+            error: None,
+            directive_type: res.directive_type,
+            display: res.display,
+        });
+    }
+
+    let mut parts = Vec::new();
+    if let Some(out) = res.output.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(sanitize_user_text(out));
+    }
+    if let Some(notice) = res.notice.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(sanitize_user_text(notice));
+    }
+    if let Some(warn) = res.warning.as_deref().filter(|s| !s.trim().is_empty()) {
+        parts.push(sanitize_user_text(warn));
+    }
+    Ok(UiSlashExecResult {
+        output: parts.join("\n"),
+        handled: true,
+        error: None,
+        directive_type: res.directive_type,
+        display: res.display,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachmentCategory {
+    Image,
+    Pdf,
+    Media,
+    Text,
+    Unsupported,
+}
+
+fn classify_attachment_kind(filename: &str, mime: &str) -> AttachmentCategory {
+    let lower_mime = mime.trim().to_ascii_lowercase();
+    let ext = filename
+        .rsplit_once('.')
+        .map(|(_, e)| e.trim().to_ascii_lowercase());
+    if lower_mime.starts_with("image/")
+        || matches!(
+            ext.as_deref(),
+            Some("png" | "jpg" | "jpeg" | "gif" | "webp")
+        )
+    {
+        return AttachmentCategory::Image;
+    }
+    if lower_mime == "application/pdf" || ext.as_deref() == Some("pdf") {
+        return AttachmentCategory::Pdf;
+    }
+    if lower_mime.starts_with("audio/")
+        || lower_mime.starts_with("video/")
+        || infer_media_ext_and_mime(filename).is_some()
+    {
+        return AttachmentCategory::Media;
+    }
+    if lower_mime.starts_with("text/")
+        || matches!(
+            lower_mime.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/typescript"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/toml"
+        )
+        || matches!(
+            ext.as_deref(),
+            Some(
+                "txt"
+                    | "md"
+                    | "markdown"
+                    | "rs"
+                    | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "mjs"
+                    | "cjs"
+                    | "py"
+                    | "json"
+                    | "toml"
+                    | "yaml"
+                    | "yml"
+                    | "css"
+                    | "scss"
+                    | "html"
+                    | "xml"
+                    | "sql"
+                    | "sh"
+                    | "ps1"
+                    | "csv"
+                    | "log"
+                    | "ini"
+                    | "cfg"
+                    | "go"
+                    | "java"
+                    | "c"
+                    | "cpp"
+                    | "h"
+                    | "hpp"
+            )
+        )
+    {
+        return AttachmentCategory::Text;
+    }
+    AttachmentCategory::Unsupported
+}
+
+fn build_text_preview(text: &str) -> String {
+    const MAX_PREVIEW_CHARS: usize = 4000;
+    let mut out: String = text.chars().take(MAX_PREVIEW_CHARS).collect();
+    if text.chars().count() > MAX_PREVIEW_CHARS {
+        out.push_str("\n…（内容已截断预览）");
+    }
+    out
+}
+
+#[tauri::command]
+pub(super) async fn hermes_attach_bytes(
+    window: WebviewWindow,
+    session_id: Option<String>,
+    filename: String,
+    mime: String,
+    content_base64: String,
+    profile: Option<String>,
+) -> Result<AttachBytesResult> {
+    require_hermes_caller(&window)?;
+    let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let prof = profile_opt(target);
+    let clean_name = sanitize_attachment_filename(&filename);
+    let effective_sid = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| client.active_session_id());
+
+    match classify_attachment_kind(&clean_name, &mime) {
+        AttachmentCategory::Image => {
+            let sid = effective_sid.ok_or_else(|| failure("请先打开对话会话后再添加图片附件。"))?;
+            client
+                .attach_image_bytes(&sid, Some(&clean_name), &content_base64, prof)
+                .await
+                .map_err(|e| map_hermes_error(&e))
+        }
+        AttachmentCategory::Pdf => {
+            let sid =
+                effective_sid.ok_or_else(|| failure("请先打开对话会话后再添加 PDF 附件。"))?;
+            client
+                .attach_pdf_bytes(&sid, Some(&clean_name), &content_base64, prof)
+                .await
+                .map_err(|e| map_hermes_error(&e))
+        }
+        AttachmentCategory::Media => {
+            let sid =
+                effective_sid.ok_or_else(|| failure("请先打开对话会话后再添加音视频附件。"))?;
+            client
+                .attach_media_bytes(&sid, Some(&clean_name), &content_base64, prof)
+                .await
+                .map_err(|e| map_hermes_error(&e))
+        }
+        AttachmentCategory::Text => {
+            let decoded = decode_base64_bounded(&content_base64, MAX_TEXT_ATTACH_BYTES)
+                .map_err(|e| map_hermes_error(&e))?;
+            let text = std::str::from_utf8(&decoded)
+                .map_err(|_| failure("该文本文件不是有效的 UTF-8 编码，无法读取。"))?;
+            let preview = build_text_preview(text);
+            let effective_mime = if mime.trim().is_empty() {
+                "text/plain"
+            } else {
+                mime.trim()
+            };
+            if let Some(sid) = effective_sid.as_deref() {
+                let compact_b64: String = strip_base64_data_url_prefix(&content_base64)
+                    .chars()
+                    .filter(|c| !c.is_ascii_whitespace())
+                    .collect();
+                match client
+                    .attach_file_bytes(
+                        sid,
+                        &clean_name,
+                        effective_mime,
+                        &compact_b64,
+                        decoded.len(),
+                        prof,
+                    )
+                    .await
+                {
+                    Ok(mut staged) => {
+                        staged.text_preview = Some(preview);
+                        return Ok(staged);
+                    }
+                    Err(HermesError::Rpc(ref rpc)) if rpc.is_method_not_found() => {}
+                    Err(err) => return Err(map_hermes_error(&err)),
+                }
+            }
+            Ok(AttachBytesResult {
+                attached: true,
+                path: None,
+                mime: Some(effective_mime.to_owned()),
+                name: Some(clean_name.clone()),
+                bytes: Some(decoded.len()),
+                message: Some(format!("已附加文本文件：{clean_name}")),
+                kind: Some("file".into()),
+                ref_text: None,
+                text_preview: Some(preview),
+                pages: None,
+            })
+        }
+        AttachmentCategory::Unsupported => Err(failure(
+            "暂不支持上传该类型的文件，支持图片、PDF、音视频及常见文本/代码文件。",
+        )),
+    }
 }
 
 #[tauri::command]
@@ -2194,7 +2733,7 @@ pub(super) async fn hermes_session_interrupt(
     client
         .interrupt_session(&session_id, profile_opt(target))
         .await
-        .map_err(failure)
+        .map_err(|e| map_hermes_error(&e))
 }
 
 #[tauri::command]
@@ -2282,7 +2821,7 @@ pub(super) async fn hermes_approval_respond(
     client
         .respond_server_request(&request_id, response)
         .await
-        .map_err(failure)?;
+        .map_err(|e| map_hermes_error(&e))?;
 
     let should_clear = {
         let mut inner = host.state.lock().await;
@@ -2299,6 +2838,29 @@ pub(super) async fn hermes_approval_respond(
     Ok(())
 }
 
+async fn enable_hermes_voice_mode(
+    client: &HermesClient,
+    session_id: Option<&str>,
+    profile: Option<&str>,
+) -> std::result::Result<bool, HermesError> {
+    let mut enabled = false;
+    match client.voice_toggle(VoiceToggleAction::On, profile).await {
+        Ok(res) => enabled = res.enabled,
+        Err(HermesError::Rpc(ref rpc)) if rpc.is_method_not_found() => {}
+        Err(err) => return Err(err),
+    }
+    // Canonical session-authority gateways gate `voice.record(start, session_id)` on the
+    // per-session `/voice` mode (`gateway/session_config.py:local_voice_enabled`).
+    if client.is_session_authority() {
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if client.exec_slash("/voice on", sid, profile).await.is_ok() {
+                enabled = true;
+            }
+        }
+    }
+    Ok(enabled)
+}
+
 #[tauri::command]
 pub(super) async fn hermes_voice_record_start(
     window: WebviewWindow,
@@ -2313,14 +2875,71 @@ pub(super) async fn hermes_voice_record_start(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&conn_profile);
-    client
-        .voice_record(
-            VoiceRecordAction::Start,
-            session_id.as_deref(),
-            profile_opt(target),
-        )
-        .await
-        .map_err(failure)
+    let prof = profile_opt(target);
+    let effective_sid = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| client.active_session_id());
+
+    let already_enabled = host.state.lock().await.voice_state.voice_mode_enabled;
+    if !already_enabled {
+        let _ = enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof).await;
+    }
+
+    let first_attempt = client
+        .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
+        .await;
+
+    let final_result = match first_attempt {
+        Err(HermesError::Rpc(ref rpc)) if rpc.code == 4015 => {
+            enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof)
+                .await
+                .map_err(|e| map_hermes_error(&e))?;
+            client
+                .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
+                .await
+        }
+        other => other,
+    };
+
+    match final_result {
+        Ok(res) => {
+            let voice = {
+                let mut inner = host.state.lock().await;
+                inner.voice_state.voice_mode_enabled = true;
+                if res.status == VoiceRecordStatus::Recording {
+                    inner.voice_state.recording = true;
+                    inner.voice_state.available = true;
+                    inner.voice_state.error = None;
+                } else if res.status == VoiceRecordStatus::Busy {
+                    inner.voice_state.recording = false;
+                    inner.voice_state.error = Some("麦克风正被其他功能占用，请稍后重试。".into());
+                }
+                inner.voice_state.clone()
+            };
+            emit_hermes_event(
+                window.app_handle(),
+                &json!({ "type": "voice_state", "voice": voice }),
+            );
+            Ok(res)
+        }
+        Err(err) => {
+            let msg = format_hermes_error_zh(&err);
+            let voice = {
+                let mut inner = host.state.lock().await;
+                inner.voice_state.recording = false;
+                inner.voice_state.error = Some(msg);
+                inner.voice_state.clone()
+            };
+            emit_hermes_event(
+                window.app_handle(),
+                &json!({ "type": "voice_state", "voice": voice }),
+            );
+            Err(map_hermes_error(&err))
+        }
+    }
 }
 
 #[tauri::command]
@@ -2340,14 +2959,152 @@ pub(super) async fn hermes_voice_record_stop(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&conn_profile);
-    client
+    let effective_sid = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| client.active_session_id());
+    let res = client
         .voice_record(
             VoiceRecordAction::Stop,
-            session_id.as_deref(),
+            effective_sid.as_deref(),
             profile_opt(target),
         )
         .await
-        .map_err(failure)
+        .map_err(|e| map_hermes_error(&e))?;
+    let voice = {
+        let mut inner = host.state.lock().await;
+        inner.voice_state.recording = false;
+        inner.voice_state.partial.clear();
+        inner.voice_state.level = 0.0;
+        inner.voice_state.clone()
+    };
+    emit_hermes_event(
+        window.app_handle(),
+        &json!({ "type": "voice_state", "voice": voice }),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+pub(super) async fn hermes_voice_mode_toggle(
+    window: WebviewWindow,
+    enabled: bool,
+    session_id: Option<String>,
+    profile: Option<String>,
+) -> Result<UiHermesVoiceState> {
+    require_hermes_caller(&window)?;
+    let host = window.state::<HermesHost>();
+    let (client, conn_profile) = host.require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let prof = profile_opt(target);
+    let effective_sid = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| client.active_session_id());
+
+    if enabled {
+        host.voice_cancelled.store(false, Ordering::Release);
+        let toggled = enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof)
+            .await
+            .map_err(|e| map_hermes_error(&e))?;
+        let probe = client
+            .voice_toggle(VoiceToggleAction::Status, prof)
+            .await
+            .ok();
+        let start_res = match client
+            .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
+            .await
+        {
+            Err(HermesError::Rpc(ref rpc)) if rpc.code == 4015 => {
+                if let Some(sid) = effective_sid.as_deref() {
+                    let _ = client.exec_slash("/voice on", sid, prof).await;
+                }
+                client
+                    .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
+                    .await
+            }
+            other => other,
+        };
+
+        let voice = {
+            let mut inner = host.state.lock().await;
+            inner.voice_state.voice_mode_enabled =
+                toggled || probe.as_ref().is_some_and(|p| p.enabled);
+            if let Some(ref p) = probe {
+                if let Some(avail) = p.available.or(p.audio_available) {
+                    inner.voice_state.available = avail;
+                }
+                inner.voice_state.details = p
+                    .details
+                    .as_deref()
+                    .map(sanitize_user_text)
+                    .filter(|s| !s.trim().is_empty());
+            }
+            match start_res {
+                Ok(r) if r.status == VoiceRecordStatus::Recording => {
+                    inner.voice_state.recording = true;
+                    inner.voice_state.available = true;
+                    inner.voice_state.error = None;
+                }
+                Ok(r) if r.status == VoiceRecordStatus::Busy => {
+                    inner.voice_state.recording = false;
+                    inner.voice_state.error = Some("麦克风正被其他功能占用，请稍后重试。".into());
+                }
+                Ok(_) => {
+                    inner.voice_state.recording = false;
+                    inner.voice_state.error = None;
+                }
+                Err(err) => {
+                    inner.voice_state.recording = false;
+                    inner.voice_state.error = Some(format_hermes_error_zh(&err));
+                }
+            }
+            inner.voice_state.clone()
+        };
+        emit_hermes_event(
+            window.app_handle(),
+            &json!({ "type": "voice_state", "voice": voice }),
+        );
+        Ok(voice)
+    } else {
+        host.voice_cancelled.store(true, Ordering::Release);
+        let _ = client
+            .voice_record(VoiceRecordAction::Stop, effective_sid.as_deref(), prof)
+            .await;
+        let _ = client.voice_tts("", true, prof).await;
+        if client.is_session_authority() {
+            if let Some(sid) = effective_sid.as_deref() {
+                let _ = client.exec_slash("/voice off", sid, prof).await;
+            }
+        }
+        match client.voice_toggle(VoiceToggleAction::Off, prof).await {
+            Ok(_) => {}
+            Err(HermesError::Rpc(ref rpc)) if rpc.is_method_not_found() => {}
+            Err(err) => return Err(map_hermes_error(&err)),
+        }
+        let voice = {
+            let mut inner = host.state.lock().await;
+            inner.voice_state.voice_mode_enabled = false;
+            inner.voice_state.recording = false;
+            inner.voice_state.speaking = false;
+            inner.voice_state.partial.clear();
+            inner.voice_state.level = 0.0;
+            inner.voice_state.error = None;
+            inner.voice_state.clone()
+        };
+        emit_hermes_event(
+            window.app_handle(),
+            &json!({ "type": "voice_state", "voice": voice }),
+        );
+        Ok(voice)
+    }
 }
 
 #[tauri::command]
@@ -2366,7 +3123,7 @@ pub(super) async fn hermes_voice_tts(
     client
         .voice_tts(&text, stop.unwrap_or(false), profile_opt(target))
         .await
-        .map_err(failure)
+        .map_err(|e| map_hermes_error(&e))
 }
 
 #[tauri::command]
@@ -2379,6 +3136,7 @@ pub(super) async fn hermes_voice_disclosure(
     let Ok((client, conn_profile)) = host.require_client().await else {
         return Ok(UiHermesVoiceState {
             available: false,
+            voice_mode_enabled: false,
             ..UiHermesVoiceState::default()
         });
     };
@@ -2386,19 +3144,42 @@ pub(super) async fn hermes_voice_disclosure(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&conn_profile);
-    let disclosure = client
-        .inspect_voice_disclosure(profile_opt(target))
-        .await
-        .ok();
+    let prof = profile_opt(target);
+
+    // ALWAYS perform a fresh `voice.toggle(Status)` probe so a previously unplugged mic
+    // recovers immediately without sticking on stale `available = false`.
     let toggle = client
-        .voice_toggle(VoiceToggleAction::Status, profile_opt(target))
+        .voice_toggle(VoiceToggleAction::Status, prof)
         .await
         .ok();
+    let disclosure = client.inspect_voice_disclosure(prof).await.ok();
+
+    let session_voice_on = if client.is_session_authority() {
+        if let Some(sid) = client.active_session_id() {
+            client
+                .config_get("voice", prof, Some(&sid))
+                .await
+                .ok()
+                .and_then(|c| c.value.and_then(|v| v.as_str().map(|s| s != "off")))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let available = toggle
         .as_ref()
         .and_then(|t| t.available.or(t.audio_available))
         .unwrap_or(true);
+    let voice_mode_enabled =
+        session_voice_on.unwrap_or_else(|| toggle.as_ref().is_some_and(|t| t.enabled));
+    let details = toggle
+        .as_ref()
+        .and_then(|t| t.details.as_deref())
+        .map(sanitize_user_text)
+        .filter(|s| !s.trim().is_empty());
+
     let remote = disclosure.as_ref().is_some_and(|d| {
         d.stt_locality == VoiceProviderLocality::Remote
             || d.tts_locality == VoiceProviderLocality::Remote
@@ -2416,29 +3197,15 @@ pub(super) async fn hermes_voice_disclosure(
 
     let mut inner = host.state.lock().await;
     inner.voice_state.available = available;
+    inner.voice_state.voice_mode_enabled = voice_mode_enabled;
     inner.voice_state.remote = remote;
     inner.voice_state.provider_label = provider_label;
     inner.voice_state.fee_notice = fee_notice;
+    inner.voice_state.details = details;
+    if available {
+        inner.voice_state.error = None;
+    }
     Ok(inner.voice_state.clone())
-}
-
-#[tauri::command]
-pub(super) async fn open_chat_window(
-    window: WebviewWindow,
-    session_id: Option<String>,
-    request_id: Option<String>,
-) -> Result<()> {
-    if window.label() != STAGE {
-        require_hermes_caller(&window)?;
-    }
-    if let Some(sid) = session_id.as_deref() {
-        let host = window.state::<HermesHost>();
-        let inner = host.state.lock().await;
-        if let Some(conn) = inner.connection.as_ref() {
-            conn.client.mark_session_read(sid);
-        }
-    }
-    open_chat_window_internal(window.app_handle(), session_id, request_id).map_err(failure)
 }
 
 #[tauri::command]
@@ -2644,5 +3411,139 @@ mod tests {
         assert_eq!(mapped.len(), 2);
         assert_eq!(mapped[0].id, "row-1");
         assert_eq!(mapped[1].content, "皮卡丘收到！");
+    }
+
+    #[test]
+    fn maps_hermes_rpc_errors_to_clear_sanitized_chinese() {
+        let invalid = HermesError::Rpc(pet_hermes::RpcError {
+            code: 4001,
+            message: "invalid_params".into(),
+            data: Some(json!({ "reason": "invalid_params" })),
+        });
+        assert!(format_hermes_error_zh(&invalid).contains("请求参数无效"));
+
+        let voice_off = HermesError::Rpc(pet_hermes::RpcError {
+            code: 4015,
+            message: "voice mode is off — enable with /voice on".into(),
+            data: None,
+        });
+        let voice_msg = format_hermes_error_zh(&voice_off);
+        assert!(voice_msg.contains("语音模式"));
+        assert!(!voice_msg.contains("麦克风不可用"));
+
+        let not_found = HermesError::Rpc(pet_hermes::RpcError {
+            code: 4001,
+            message: "not_found".into(),
+            data: Some(json!({ "reason": "not_found" })),
+        });
+        assert!(format_hermes_error_zh(&not_found).contains("不存在"));
+
+        let busy = HermesError::Rpc(pet_hermes::RpcError {
+            code: 4001,
+            message: "session_busy".into(),
+            data: Some(json!({ "reason": "session_busy" })),
+        });
+        assert!(format_hermes_error_zh(&busy).contains("正在回复"));
+
+        let mismatch = HermesError::Rpc(pet_hermes::RpcError {
+            code: 4001,
+            message: "profile_mismatch".into(),
+            data: Some(json!({ "reason": "profile_mismatch" })),
+        });
+        assert!(format_hermes_error_zh(&mismatch).contains("已切换"));
+
+        let timeout = HermesError::RpcTimeout {
+            method: "prompt.submit".into(),
+            timeout_ms: 30_000,
+        };
+        assert!(format_hermes_error_zh(&timeout).contains("超时"));
+
+        let disconnected = HermesError::Disconnected("ws dropped".into());
+        assert!(format_hermes_error_zh(&disconnected).contains("断开"));
+
+        let leaky = HermesError::Rpc(pet_hermes::RpcError {
+            code: 5099,
+            message:
+                "failed at (C:\\Users\\alice\\secret.txt) path=/home/alice/x \"hermes-gateway-ticket.abc123\""
+                    .into(),
+            data: None,
+        });
+        let safe = format_hermes_error_zh(&leaky);
+        assert!(!safe.contains("alice"));
+        assert!(!safe.contains("abc123"));
+        assert!(!safe.contains("hermes-gateway-ticket."));
+    }
+
+    #[test]
+    fn maps_profile_row_display_name_from_ui_meta_and_slug() {
+        let row_meta = ProfileRow {
+            name: "u76ae-u5361-u4e18".into(),
+            path: "/nonexistent/profile".into(),
+            is_default: false,
+            model: None,
+            provider: None,
+            description: String::new(),
+            display_name: "u76ae-u5361-u4e18".into(),
+            display_name_from_machine: false,
+            skill_count: 1,
+            previous_names: Vec::new(),
+            last_session: None,
+            canonical_session: None,
+            has_avatar: false,
+            ui_meta: Some(json!({ "hermes-bots": { "title": "十万伏特皮卡丘" } })),
+        };
+        assert_eq!(map_profile_row(row_meta).display_name, "十万伏特皮卡丘");
+
+        let row_slug = ProfileRow {
+            name: "u76ae-u5361-u4e18".into(),
+            path: "/nonexistent/profile".into(),
+            is_default: false,
+            model: None,
+            provider: None,
+            description: String::new(),
+            display_name: String::new(),
+            display_name_from_machine: false,
+            skill_count: 0,
+            previous_names: Vec::new(),
+            last_session: None,
+            canonical_session: None,
+            has_avatar: false,
+            ui_meta: None,
+        };
+        assert_eq!(map_profile_row(row_slug).display_name, "皮卡丘");
+    }
+
+    #[test]
+    fn classifies_attachments_cleanly() {
+        assert_eq!(
+            classify_attachment_kind("shot.png", "image/png"),
+            AttachmentCategory::Image
+        );
+        assert_eq!(
+            classify_attachment_kind("spec.pdf", "application/pdf"),
+            AttachmentCategory::Pdf
+        );
+        assert_eq!(
+            classify_attachment_kind("clip.mp3", "audio/mpeg"),
+            AttachmentCategory::Media
+        );
+        assert_eq!(
+            classify_attachment_kind("main.rs", "text/plain"),
+            AttachmentCategory::Text
+        );
+        assert_eq!(
+            classify_attachment_kind("payload.exe", "application/octet-stream"),
+            AttachmentCategory::Unsupported
+        );
+    }
+
+    #[test]
+    fn spotlight_pinned_defaults_false_and_toggles_cleanly() {
+        let host = HermesHost::new();
+        assert!(!host.is_spotlight_pinned());
+        host.spotlight_pinned.store(true, Ordering::Release);
+        assert!(host.is_spotlight_pinned());
+        host.spotlight_pinned.store(false, Ordering::Release);
+        assert!(!host.is_spotlight_pinned());
     }
 }

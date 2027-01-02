@@ -17,15 +17,16 @@ use http::HeaderValue;
 use pet_hermes::{
     register_desktoppokemon_mcp, resolve_profile_dir, test_desktoppokemon_mcp,
     unregister_desktoppokemon_mcp, validate_path_within_profile, write_profile_soul,
-    ApprovalChoice, AttachResult, BridgeError, ClarifyOutcome, ConfigureProfileParams,
-    ConnectionState, CreateProfileParams, CreateReminderInput, CreateSessionParams,
-    GatewayConnector, HermesClient, HermesClientConfig, HermesError, HermesEvent,
-    ListSessionsParams, McpBridgeServer, PausePreset, PauseRemindersResult, PetControlBridge,
-    PetKind, PetStatusSnapshot, ProfileRow, ReconnectPolicy, RedactedSecret, RedactedTicket,
-    ReminderCompletionSummary, ReminderListSnapshot, ReminderRuleSummary, ServerRequestKind,
-    ServerRequestResponse, SubmitPromptParams, SwitchPetResult, TurnStatus, VoiceProviderLocality,
-    VoiceRecordAction, VoiceToggleAction, WorkScheduleInput, DESKTOP_POKEMON_MCP_NAME,
-    GATEWAY_WS_PROTOCOL, GATEWAY_WS_TICKET_PREFIX,
+    ApprovalChoice, AttachResult, BridgeError, CanonicalAttachment, ClarifyOutcome,
+    ConfigureProfileParams, ConnectionState, CreateProfileParams, CreateReminderInput,
+    CreateSessionParams, GatewayConnector, HermesClient, HermesClientConfig, HermesError,
+    HermesEvent, ListSessionsParams, McpBridgeServer, PausePreset, PauseRemindersResult,
+    PetControlBridge, PetKind, PetStatusSnapshot, ProfileRow, ReconnectPolicy, RedactedSecret,
+    RedactedTicket, ReminderCompletionSummary, ReminderListSnapshot, ReminderRuleSummary,
+    ServerRequestKind, ServerRequestResponse, SubmitPromptParams, SwitchPetResult, TurnStatus,
+    VoiceProviderLocality, VoiceRecordAction, VoiceToggleAction, WorkScheduleInput,
+    DESKTOP_POKEMON_MCP_NAME, GATEWAY_WS_PROTOCOL, GATEWAY_WS_TICKET_PREFIX,
+    MAX_IMAGE_ATTACH_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -69,6 +70,12 @@ struct MockGatewayConfig {
     replay_events_on_reconnect: Arc<Mutex<BTreeMap<String, Vec<Value>>>>,
     replay_open_requests: Arc<Mutex<Vec<Value>>>,
     profile_dir_for_list: Option<String>,
+    canonical_bot_chat_id: Option<String>,
+    resume_by_title_id: Option<String>,
+    support_slash_exec: bool,
+    support_pdf_attach: bool,
+    require_voice_mode_on: bool,
+    voice_available: Arc<Mutex<bool>>,
 }
 
 impl Default for MockGatewayConfig {
@@ -83,6 +90,12 @@ impl Default for MockGatewayConfig {
             replay_events_on_reconnect: Arc::new(Mutex::new(BTreeMap::new())),
             replay_open_requests: Arc::new(Mutex::new(Vec::new())),
             profile_dir_for_list: None,
+            canonical_bot_chat_id: None,
+            resume_by_title_id: None,
+            support_slash_exec: true,
+            support_pdf_attach: true,
+            require_voice_mode_on: false,
+            voice_available: Arc::new(Mutex::new(true)),
         }
     }
 }
@@ -250,6 +263,7 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                         }
 
                         let mut registered_mcp_exists = false;
+                        let mut voice_mode_on = !cfg.require_voice_mode_on;
 
                         loop {
                             tokio::select! {
@@ -425,20 +439,43 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                                 .profile_dir_for_list
                                                 .clone()
                                                 .unwrap_or_else(|| "/tmp/default-profile".into());
+                                            let mut default_profile = json!({
+                                                "name": "default",
+                                                "path": p_path,
+                                                "is_default": true,
+                                                "display_name": "Default",
+                                                "model": "gpt-5",
+                                                "provider": "openai"
+                                            });
+                                            let mut profiles = Vec::new();
+                                            if let Some(ref cid) = cfg.canonical_bot_chat_id {
+                                                let cs = json!({
+                                                    "id": cid,
+                                                    "resolved_id": cid,
+                                                    "root_title": "Bot Chat",
+                                                    "title": "Bot Chat",
+                                                    "message_count": 3
+                                                });
+                                                default_profile["canonical_session"] = cs.clone();
+                                                profiles.push(default_profile);
+                                                profiles.push(json!({
+                                                    "name": "u76ae-u5361-u4e18",
+                                                    "path": p_path,
+                                                    "is_default": false,
+                                                    "display_name": "u76ae-u5361-u4e18",
+                                                    "ui_meta": { "hermes-bots": { "title": "皮卡丘" } },
+                                                    "canonical_session": cs,
+                                                    "model": "gpt-5",
+                                                    "provider": "openai"
+                                                }));
+                                            } else {
+                                                profiles.push(default_profile);
+                                            }
                                             json!({
                                                 "jsonrpc": "2.0",
                                                 "id": id,
                                                 "result": {
-                                                    "profiles": [
-                                                        {
-                                                            "name": "default",
-                                                            "path": p_path,
-                                                            "is_default": true,
-                                                            "display_name": "Default",
-                                                            "model": "gpt-5",
-                                                            "provider": "openai"
-                                                        }
-                                                    ],
+                                                    "profiles": profiles,
                                                     "bot_mode_protocol": true,
                                                     "install_id": "inst-mock"
                                                 }
@@ -562,18 +599,46 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                             }
                                         }
                                         "session.resume" => {
-                                            let sid = params["session_id"].as_str().unwrap_or("sess-1");
-                                            json!({
-                                                "jsonrpc": "2.0",
-                                                "id": id,
-                                                "result": {
-                                                    "session_id": sid,
-                                                    "stored_session_id": sid,
-                                                    "message_count": 1,
-                                                    "messages": [{ "role": "user", "text": "hi", "row_id": 10 }],
-                                                    "info": { "model": "gpt-5" }
+                                            if let Some(title) = params.get("title").and_then(Value::as_str) {
+                                                if let Some(ref found_id) = cfg.resume_by_title_id {
+                                                    json!({
+                                                        "jsonrpc": "2.0",
+                                                        "id": id,
+                                                        "result": {
+                                                            "session_id": found_id,
+                                                            "stored_session_id": found_id,
+                                                            "message_count": 1,
+                                                            "messages": [{ "role": "user", "text": "hello bot chat", "row_id": 1 }],
+                                                            "running": false,
+                                                            "info": { "title": title, "model": "gpt-5" }
+                                                        }
+                                                    })
+                                                } else {
+                                                    json!({
+                                                        "jsonrpc": "2.0",
+                                                        "id": id,
+                                                        "error": {
+                                                            "code": 4001,
+                                                            "message": "not_found",
+                                                            "data": { "reason": "not_found" }
+                                                        }
+                                                    })
                                                 }
-                                            })
+                                            } else {
+                                                let sid = params["session_id"].as_str().unwrap_or("sess-1");
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "session_id": sid,
+                                                        "stored_session_id": sid,
+                                                        "message_count": 1,
+                                                        "messages": [{ "role": "user", "text": "hi", "row_id": 10 }],
+                                                        "running": false,
+                                                        "info": { "model": "gpt-5", "title": "Bot Chat" }
+                                                    }
+                                                })
+                                            }
                                         }
                                         "session.history" => json!({
                                             "jsonrpc": "2.0",
@@ -614,33 +679,252 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                                 })
                                             }
                                         }
-                                        "prompt.submit" => json!({
+                                        "prompt.submit" => {
+                                            // Enforce real Hermes gateway/session_surface.py:37 surface validation!
+                                            let bad_surface = params
+                                                .get("surface")
+                                                .and_then(Value::as_str)
+                                                .is_some_and(|s| !pet_hermes::is_valid_hermes_surface(s));
+                                            let bad_attachments = params
+                                                .get("attachments")
+                                                .is_some_and(|v| {
+                                                    !cfg.session_authority
+                                                        || v.as_array().is_none_or(|a| a.is_empty())
+                                                });
+                                            if bad_surface || bad_attachments {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4001,
+                                                        "message": "invalid_params",
+                                                        "data": { "reason": "invalid_params" }
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": { "status": "streaming", "user_row_id": 42 }
+                                                })
+                                            }
+                                        }
+                                        "complete.slash" => {
+                                            let invalid = params
+                                                .as_object()
+                                                .is_none_or(|m| m.values().any(|v| !v.is_string()));
+                                            if invalid {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4001,
+                                                        "message": "invalid_params",
+                                                        "data": { "reason": "invalid_params" }
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "items": [
+                                                            { "text": "/status", "display": "/status", "meta": "Show session status", "kind": "command" },
+                                                            { "text": "/skills", "display": "/skills", "meta": "List skills", "kind": "command" }
+                                                        ],
+                                                        "replace_from": 0
+                                                    }
+                                                })
+                                            }
+                                        }
+                                        "slash.exec" => {
+                                            let invalid = params
+                                                .as_object()
+                                                .is_none_or(|m| m.values().any(|v| !v.is_string()));
+                                            if !cfg.support_slash_exec {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": -32601,
+                                                        "message": "unknown method: slash.exec",
+                                                        "data": { "reason": "unknown_method" }
+                                                    }
+                                                })
+                                            } else if invalid {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4001,
+                                                        "message": "invalid_params",
+                                                        "data": { "reason": "invalid_params" }
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "type": "exec",
+                                                        "output": format!("Executed {}", params["command"].as_str().unwrap_or(""))
+                                                    }
+                                                })
+                                            }
+                                        }
+                                        "command.dispatch" => json!({
                                             "jsonrpc": "2.0",
                                             "id": id,
-                                            "result": { "status": "streaming", "user_row_id": 42 }
+                                            "result": {
+                                                "type": "exec",
+                                                "output": format!("Dispatched {}", params["name"].as_str().unwrap_or(""))
+                                            }
+                                        }),
+                                        "image.attach_bytes" => {
+                                            let invalid = params
+                                                .as_object()
+                                                .is_none_or(|m| m.values().any(|v| !v.is_string()));
+                                            if invalid {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4001,
+                                                        "message": "invalid_params",
+                                                        "data": { "reason": "invalid_params" }
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "attached": true,
+                                                        "path": "/tmp/hermes/cache/images/upload_1.png",
+                                                        "mime": "image/png",
+                                                        "name": params.get("filename").and_then(Value::as_str).unwrap_or("upload_1.png"),
+                                                        "count": 1,
+                                                        "bytes": 12,
+                                                        "text": "[User attached image: upload_1.png]"
+                                                    }
+                                                })
+                                            }
+                                        }
+                                        "media.attach_bytes" => {
+                                            let invalid = params
+                                                .as_object()
+                                                .is_none_or(|m| m.values().any(|v| !v.is_string()));
+                                            if invalid {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4001,
+                                                        "message": "invalid_params",
+                                                        "data": { "reason": "invalid_params" }
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "attached": true,
+                                                        "kind": "audio",
+                                                        "path": "/tmp/hermes/cache/images/clip_1.mp3",
+                                                        "mime": "audio/mpeg",
+                                                        "name": params.get("filename").and_then(Value::as_str).unwrap_or("clip_1.mp3"),
+                                                        "count": 1,
+                                                        "bytes": 8,
+                                                        "text": "[User attached audio: clip_1.mp3]"
+                                                    }
+                                                })
+                                            }
+                                        }
+                                        "pdf.attach" => {
+                                            if !cfg.support_pdf_attach {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": -32601,
+                                                        "message": "unknown method: pdf.attach",
+                                                        "data": { "reason": "unknown_method" }
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "attached": true,
+                                                        "filename": params.get("filename").and_then(Value::as_str).unwrap_or("doc.pdf"),
+                                                        "pages_attached": 1,
+                                                        "pages": [{ "path": "/tmp/hermes/images/pdf_p1.png", "page": 1 }],
+                                                        "count": 1,
+                                                        "text": "[User attached PDF: doc.pdf (1 page)]"
+                                                    }
+                                                })
+                                            }
+                                        }
+                                        "file.attach" => json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "attached": true,
+                                                "name": params.get("name").and_then(Value::as_str).unwrap_or("doc.pdf"),
+                                                "path": "/tmp/hermes/attachments/doc.pdf",
+                                                "ref_path": ".hermes/attachments/doc.pdf",
+                                                "ref_text": "@file:.hermes/attachments/doc.pdf",
+                                                "uploaded": true
+                                            }
                                         }),
                                         "session.interrupt" => json!({
                                             "jsonrpc": "2.0",
                                             "id": id,
                                             "result": { "status": "interrupted", "interrupted": true }
                                         }),
-                                        "voice.toggle" => json!({
-                                            "jsonrpc": "2.0",
-                                            "id": id,
-                                            "result": {
-                                                "enabled": true,
-                                                "record_key": "ctrl+b",
-                                                "tts": true,
-                                                "available": true,
-                                                "audio_available": true,
-                                                "stt_available": true
+                                        "voice.toggle" => {
+                                            let action = params.get("action").and_then(Value::as_str).unwrap_or("status");
+                                            if action == "on" {
+                                                voice_mode_on = true;
+                                            } else if action == "off" {
+                                                voice_mode_on = false;
                                             }
-                                        }),
-                                        "voice.record" => json!({
-                                            "jsonrpc": "2.0",
-                                            "id": id,
-                                            "result": { "status": "recording" }
-                                        }),
+                                            let avail = *cfg.voice_available.lock().unwrap();
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "result": {
+                                                    "enabled": voice_mode_on,
+                                                    "record_key": "ctrl+b",
+                                                    "tts": voice_mode_on,
+                                                    "available": avail,
+                                                    "audio_available": avail,
+                                                    "stt_available": avail,
+                                                    "details": if avail { "ready" } else { "no audio input device" }
+                                                }
+                                            })
+                                        }
+                                        "voice.record" => {
+                                            let action = params.get("action").and_then(Value::as_str).unwrap_or("start");
+                                            if action == "start" && cfg.require_voice_mode_on && !voice_mode_on {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4015,
+                                                        "message": "voice mode is off — enable with /voice on"
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": { "status": if action == "stop" { "stopped" } else { "recording" } }
+                                                })
+                                            }
+                                        }
                                         "voice.tts" => json!({
                                             "jsonrpc": "2.0",
                                             "id": id,
@@ -1566,6 +1850,7 @@ fn persona_read_write_and_traversal_symlink_rejection() {
         skill_count: 0,
         previous_names: Vec::new(),
         last_session: None,
+        canonical_session: None,
         has_avatar: false,
         ui_meta: None,
     }];
@@ -2308,4 +2593,357 @@ async fn mcp_bridge_rejects_duplicate_origin_and_host_headers_over_tcp() {
     );
 
     server.shutdown().await;
+}
+
+// ── Test 15: prompt.submit strips invalid surfaces & supports canonical attachments ──
+
+#[tokio::test]
+async fn prompt_submit_strips_invalid_surface_and_sends_canonical_attachments() {
+    let gw = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        ..Default::default()
+    })
+    .await;
+    let client = HermesClient::start_direct(
+        gw.ws_url(),
+        RedactedTicket::new("ticket-surface").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    client.wait_connected(Duration::from_secs(5)).await.unwrap();
+
+    // Passing invalid surface "spotlight" is silently omitted so Hermes never returns 4001!
+    let res = client
+        .submit_prompt(SubmitPromptParams {
+            session_id: "sess-1".into(),
+            text: "你好皮卡丘".into(),
+            surface: Some("spotlight".into()),
+            attachments: Some(vec![CanonicalAttachment {
+                path: "/tmp/hermes/cache/images/upload_1.png".into(),
+                mime: "image/png".into(),
+            }]),
+            ..Default::default()
+        })
+        .await
+        .expect("submit_prompt must succeed when invalid surface is stripped");
+    assert_eq!(res.status.as_deref(), Some("streaming"));
+
+    // Valid surface "hud" is forwarded, and empty attachments vec is omitted (never triggers 4001).
+    client
+        .submit_prompt(SubmitPromptParams {
+            session_id: "sess-1".into(),
+            text: "hud check".into(),
+            surface: Some("hud".into()),
+            attachments: Some(Vec::new()),
+            ..Default::default()
+        })
+        .await
+        .expect("hud surface with empty attachments succeeds");
+
+    let submits: Vec<_> = gw
+        .rpcs()
+        .into_iter()
+        .filter(|r| r.method == "prompt.submit")
+        .collect();
+    assert_eq!(submits.len(), 2);
+    assert!(
+        submits[0].params.get("surface").is_none(),
+        "invalid surface 'spotlight' must be omitted from prompt.submit"
+    );
+    assert_eq!(
+        submits[0].params["attachments"],
+        json!([{ "path": "/tmp/hermes/cache/images/upload_1.png", "mime": "image/png" }])
+    );
+    assert_eq!(submits[1].params["surface"], json!("hud"));
+    assert!(submits[1].params.get("attachments").is_none());
+
+    client.disconnect().await;
+    gw.shutdown();
+}
+
+// ── Test 16: open_bot_chat canonical resolution ladder ──────────────────────
+
+#[tokio::test]
+async fn open_bot_chat_resolves_canonical_session_then_title_then_creates() {
+    // 1. Resolved directly via profiles.list(true) -> canonical_session.resolved_id.
+    let gw1 = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        canonical_bot_chat_id: Some("bot-chat-tip-9".into()),
+        ..Default::default()
+    })
+    .await;
+    let c1 = HermesClient::start_direct(
+        gw1.ws_url(),
+        RedactedTicket::new("ticket-bc1").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    c1.wait_connected(Duration::from_secs(5)).await.unwrap();
+    let snap1 = c1.open_bot_chat(Some("u76ae-u5361-u4e18")).await.unwrap();
+    assert_eq!(snap1.session_id, "bot-chat-tip-9");
+    c1.disconnect().await;
+    gw1.shutdown();
+
+    // 2. Fallback to session.resume { title: "Bot Chat", profile }.
+    let gw2 = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        canonical_bot_chat_id: None,
+        resume_by_title_id: Some("bot-chat-by-title".into()),
+        ..Default::default()
+    })
+    .await;
+    let c2 = HermesClient::start_direct(
+        gw2.ws_url(),
+        RedactedTicket::new("ticket-bc2").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    c2.wait_connected(Duration::from_secs(5)).await.unwrap();
+    let snap2 = c2.open_bot_chat(Some("u76ae-u5361-u4e18")).await.unwrap();
+    assert_eq!(snap2.session_id, "bot-chat-by-title");
+    assert!(gw2.rpcs().iter().any(|r| {
+        r.method == "session.resume"
+            && r.params["title"] == "Bot Chat"
+            && r.params["profile"] == "u76ae-u5361-u4e18"
+    }));
+    c2.disconnect().await;
+    gw2.shutdown();
+
+    // 3. Fallback to session.create { title: "Bot Chat", source: "gui", profile }.
+    let gw3 = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        canonical_bot_chat_id: None,
+        resume_by_title_id: None,
+        ..Default::default()
+    })
+    .await;
+    let c3 = HermesClient::start_direct(
+        gw3.ws_url(),
+        RedactedTicket::new("ticket-bc3").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    c3.wait_connected(Duration::from_secs(5)).await.unwrap();
+    let snap3 = c3.open_bot_chat(Some("u76ae-u5361-u4e18")).await.unwrap();
+    assert_eq!(snap3.session_id, "sess-1");
+    assert!(gw3.rpcs().iter().any(|r| {
+        r.method == "session.create"
+            && r.params["title"] == "Bot Chat"
+            && r.params["source"] == "gui"
+            && r.params["profile"] == "u76ae-u5361-u4e18"
+    }));
+    c3.disconnect().await;
+    gw3.shutdown();
+}
+
+// ── Test 17: complete.slash & slash.exec (+ command.dispatch fallback) ──────
+
+#[tokio::test]
+async fn slash_completion_and_exec_match_hermes_contracts() {
+    let gw = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        support_slash_exec: true,
+        ..Default::default()
+    })
+    .await;
+    let client = HermesClient::start_direct(
+        gw.ws_url(),
+        RedactedTicket::new("ticket-slash").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    client.wait_connected(Duration::from_secs(5)).await.unwrap();
+
+    let comp = client
+        .complete_slash("/st", Some("sess-1"), None)
+        .await
+        .expect("complete.slash must omit null profile");
+    assert_eq!(comp.items.len(), 2);
+    assert_eq!(comp.items[0].text, "/status");
+    assert_eq!(comp.replace_from, Some(0));
+
+    let exec = client
+        .exec_slash("status", "sess-1", None)
+        .await
+        .expect("slash.exec normalizes leading /");
+    assert_eq!(exec.output.as_deref(), Some("Executed /status"));
+    client.disconnect().await;
+    gw.shutdown();
+
+    // Verify `-32601` fallback to `command.dispatch`.
+    let gw2 = start_mock_gateway(MockGatewayConfig {
+        support_slash_exec: false,
+        ..Default::default()
+    })
+    .await;
+    let c2 = HermesClient::start_direct(
+        gw2.ws_url(),
+        RedactedTicket::new("ticket-slash2").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    c2.wait_connected(Duration::from_secs(5)).await.unwrap();
+    let fallback = c2
+        .exec_slash("/status verbose", "sess-1", None)
+        .await
+        .unwrap();
+    assert_eq!(fallback.output.as_deref(), Some("Dispatched status"));
+    c2.disconnect().await;
+    gw2.shutdown();
+}
+
+// ── Test 18: image / media / pdf attach_bytes + size cap + fallback ─────────
+
+#[tokio::test]
+async fn attach_bytes_rpcs_enforce_caps_and_wire_contracts() {
+    let gw = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        support_pdf_attach: true,
+        ..Default::default()
+    })
+    .await;
+    let client = HermesClient::start_direct(
+        gw.ws_url(),
+        RedactedTicket::new("ticket-att").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    client.wait_connected(Duration::from_secs(5)).await.unwrap();
+
+    // 1. Valid PNG upload (magic header `\x89PNG\r\n\x1a\n` + 4 bytes) with traversal filename sanitized.
+    // Base64 of b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00" = "iVBORw0KGgoAAAAA"
+    let img = client
+        .attach_image_bytes(
+            "sess-1",
+            Some("../../evil.png"),
+            "data:image/png;base64,iVBORw0KGgoAAAAA",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(img.attached);
+    assert_eq!(img.mime.as_deref(), Some("image/png"));
+    assert_eq!(img.name.as_deref(), Some("evil.png"));
+
+    // 2. Valid MP3 media upload.
+    let media = client
+        .attach_media_bytes("sess-1", Some("clip.mp3"), "SUQzAwAAAAAA", None)
+        .await
+        .unwrap();
+    assert!(media.attached);
+    assert_eq!(media.mime.as_deref(), Some("audio/mpeg"));
+
+    // 3. Valid PDF upload via pdf.attach.
+    let pdf = client
+        .attach_pdf_bytes("sess-1", Some("notes.pdf"), "JVBERi0xLjQK", None)
+        .await
+        .unwrap();
+    assert!(pdf.attached);
+    assert_eq!(pdf.mime.as_deref(), Some("image/png"));
+    assert_eq!(pdf.pages.as_ref().map(Vec::len), Some(1));
+
+    // 4. Reject > 16 MiB image payload before touching wire.
+    let huge_b64 = "A".repeat(((MAX_IMAGE_ATTACH_BYTES + 3) / 3) * 4 + 4);
+    let too_big = client
+        .attach_image_bytes("sess-1", Some("huge.png"), &huge_b64, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(too_big, HermesError::ContentTooLarge { .. }));
+
+    // 5. Reject empty payload.
+    assert!(client
+        .attach_image_bytes("sess-1", Some("empty.png"), "", None)
+        .await
+        .is_err());
+
+    client.disconnect().await;
+    gw.shutdown();
+
+    // 6. PDF upload on canonical gateway without pdf.attach falls back cleanly to file.attach!
+    let gw_canon = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        support_pdf_attach: false,
+        ..Default::default()
+    })
+    .await;
+    let c_canon = HermesClient::start_direct(
+        gw_canon.ws_url(),
+        RedactedTicket::new("ticket-pdf-fb").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    c_canon
+        .wait_connected(Duration::from_secs(5))
+        .await
+        .unwrap();
+    let pdf_fb = c_canon
+        .attach_pdf_bytes("sess-1", Some("spec.pdf"), "JVBERi0xLjQK", None)
+        .await
+        .unwrap();
+    assert!(pdf_fb.attached);
+    assert_eq!(
+        pdf_fb.ref_text.as_deref(),
+        Some("@file:.hermes/attachments/doc.pdf")
+    );
+    c_canon.disconnect().await;
+    gw_canon.shutdown();
+}
+
+// ── Test 19: voice 4015 recovery + fresh voice.toggle(status) probe ─────────
+
+#[tokio::test]
+async fn voice_toggle_unblocks_4015_and_status_probe_recovers_freshly() {
+    let avail_flag = Arc::new(Mutex::new(false));
+    let gw = start_mock_gateway(MockGatewayConfig {
+        require_voice_mode_on: true,
+        voice_available: Arc::clone(&avail_flag),
+        ..Default::default()
+    })
+    .await;
+    let client = HermesClient::start_direct(
+        gw.ws_url(),
+        RedactedTicket::new("ticket-voice4015").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    client.wait_connected(Duration::from_secs(5)).await.unwrap();
+
+    // Initially voice mode is off -> voice.record(Start) returns RPC 4015.
+    let err = client
+        .voice_record(VoiceRecordAction::Start, Some("sess-1"), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, HermesError::Rpc(ref rpc) if rpc.code == 4015));
+
+    // Initial status probe sees available=false.
+    let status1 = client
+        .voice_toggle(VoiceToggleAction::Status, None)
+        .await
+        .unwrap();
+    assert_eq!(status1.available, Some(false));
+    assert!(!status1.enabled);
+
+    // Enable voice mode via voice.toggle(On) -> voice.record(Start) succeeds!
+    let on = client
+        .voice_toggle(VoiceToggleAction::On, None)
+        .await
+        .unwrap();
+    assert!(on.enabled);
+    let rec = client
+        .voice_record(VoiceRecordAction::Start, Some("sess-1"), None)
+        .await
+        .unwrap();
+    assert_eq!(rec.status, pet_hermes::VoiceRecordStatus::Recording);
+
+    // Simulate mic hot-plug: fresh voice.toggle(Status) now reports available=true!
+    *avail_flag.lock().unwrap() = true;
+    let status2 = client
+        .voice_toggle(VoiceToggleAction::Status, None)
+        .await
+        .unwrap();
+    assert_eq!(status2.available, Some(true));
+    assert!(status2.enabled);
+
+    client.disconnect().await;
+    gw.shutdown();
 }
