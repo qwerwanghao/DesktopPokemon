@@ -64,7 +64,7 @@ export function decodeProfileSlug(slug: string): string {
     const match = UNICODE_SLUG_PART.exec(part);
     if (match) {
       const cp = Number.parseInt(match[1], 16);
-      if (Number.isFinite(cp) && cp >= 0x80 && cp <= 0x10ffff) {
+      if (Number.isFinite(cp) && cp >= 0x80 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
         try {
           out.push(String.fromCodePoint(cp));
           decodedAny = true;

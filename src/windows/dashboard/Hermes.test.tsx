@@ -223,6 +223,7 @@ describe("Hermes dashboard hub", () => {
     expect(decodeProfileSlug("u76ae-u5361-u4e18")).toBe("皮卡丘");
     expect(decodeProfileSlug("u803f-u9b3c")).toBe("耿鬼");
     expect(decodeProfileSlug("coding-helper")).toBe("coding-helper");
+    expect(decodeProfileSlug("ud800-udfff")).toBe("ud800-udfff");
 
     expect(friendlyProfileName({ name: "default", display_name: "" })).toBe("默认智能体");
     expect(friendlyProfileName({ name: "default", display_name: "default" })).toBe("默认智能体");

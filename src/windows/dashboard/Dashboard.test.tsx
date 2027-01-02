@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { visiblePets } from "../../engine3d/types";
 import * as ipc from "../../ipc";
 import { Dashboard, pages } from "./Dashboard";
-import { computeMaxRung } from "./Reminders";
+import { computeMaxRung, isLockScreenActive } from "./Reminders";
 import { formatHotkeyDisplay, hotkeyFromKeyboardEvent } from "./Settings";
 import { Session, subscribe, required, type useSession } from "./session";
 import { director, settings } from "./fixture.test-data";
@@ -306,6 +306,16 @@ it("keeps lock-screen opt-in explicit, removes jargon, and moves hotkeys to Sett
       volume_dim_percent: 0,
     }),
   ).toBe("R1");
+
+  expect(isLockScreenActive(false, "self_discipline", { allow_lock_screen: true, max_rung: "R4", allow_overlay: true })).toBe(false);
+  expect(isLockScreenActive(true, "gentle", { allow_lock_screen: true, max_rung: "R4", allow_overlay: true })).toBe(false);
+  expect(isLockScreenActive(true, "standard", { allow_lock_screen: true, max_rung: "R4", allow_overlay: true })).toBe(false);
+  expect(isLockScreenActive(true, "strict", { allow_lock_screen: true, max_rung: "R4", allow_overlay: true })).toBe(false);
+  expect(isLockScreenActive(true, "dnd", { allow_lock_screen: true, max_rung: "R4", allow_overlay: true })).toBe(false);
+  expect(isLockScreenActive(true, "self_discipline", { allow_lock_screen: false, max_rung: "R3", allow_overlay: true })).toBe(true);
+  expect(isLockScreenActive(true, "custom", { allow_lock_screen: true, max_rung: "R4", allow_overlay: true })).toBe(true);
+  expect(isLockScreenActive(true, "custom", { allow_lock_screen: true, max_rung: "R4", allow_overlay: false })).toBe(false);
+  expect(isLockScreenActive(true, "custom", { allow_lock_screen: false, max_rung: "R3", allow_overlay: true })).toBe(false);
 
   expect(() => required(null)).toThrow("未连接");
 });

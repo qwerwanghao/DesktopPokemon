@@ -399,21 +399,36 @@ export function computeMaxRung(input: {
   return "R1";
 }
 
+export function isLockScreenActive(
+  lockOptIn: boolean,
+  mode: ipc.Preset | undefined,
+  policy: Pick<ipc.Policy, "allow_lock_screen" | "max_rung" | "allow_overlay"> | undefined,
+): boolean {
+  if (!lockOptIn) return false;
+  if (mode === "self_discipline") return true;
+  return (
+    mode === "custom" &&
+    Boolean(policy?.allow_lock_screen) &&
+    policy?.max_rung === "R4" &&
+    Boolean(policy?.allow_overlay)
+  );
+}
+
 function Policy() {
   const { settings, director, announce } = useDashboard();
   const p = settings?.policy;
   const { run, disabled } = useAction();
   const lockDialog = useRef<HTMLDialogElement>(null);
   const lockOptIn = director?.lock_opt_in ?? settings?.lock_screen_opt_in ?? false;
+  const activeMode = director?.mode ?? p?.mode;
+  const effectiveLockActive = isLockScreenActive(lockOptIn, activeMode, p);
 
   const [graceInput, setGraceInput] = useState(String(p?.grace_seconds ?? 300));
   const [volumeDim, setVolumeDim] = useState(p?.volume_dim_percent ?? 50);
   const [allowMediaPause, setAllowMediaPause] = useState(p?.allow_media_pause ?? false);
   const [allowMinimize, setAllowMinimize] = useState(p?.allow_minimize ?? false);
   const [allowOverlay, setAllowOverlay] = useState(p?.allow_overlay ?? true);
-  const [allowLock, setAllowLock] = useState(
-    Boolean(lockOptIn && (p?.mode !== "custom" || p?.allow_lock_screen)),
-  );
+  const [allowLock, setAllowLock] = useState(effectiveLockActive);
 
   const policySignature = p
     ? [
@@ -427,8 +442,9 @@ function Policy() {
         p.allow_lock_screen,
       ].join("|")
     : "";
+  const lockSyncSignature = `${activeMode ?? ""}|${lockOptIn}|${effectiveLockActive}`;
   const prevPolicySig = useRef(policySignature);
-  const prevLockOptIn = useRef(lockOptIn);
+  const prevLockSyncSig = useRef(lockSyncSignature);
 
   useEffect(() => {
     if (!p || prevPolicySig.current === policySignature) return;
@@ -438,23 +454,24 @@ function Policy() {
     setAllowMediaPause(p.allow_media_pause);
     setAllowMinimize(p.allow_minimize);
     setAllowOverlay(p.allow_overlay);
-    setAllowLock(Boolean(lockOptIn && (p.mode !== "custom" || p.allow_lock_screen)));
-  }, [p, policySignature, lockOptIn]);
+    setAllowLock(effectiveLockActive);
+  }, [p, policySignature, effectiveLockActive]);
 
   useEffect(() => {
-    if (prevLockOptIn.current === lockOptIn) return;
-    prevLockOptIn.current = lockOptIn;
-    setAllowLock(lockOptIn);
-  }, [lockOptIn]);
+    if (prevLockSyncSig.current === lockSyncSignature) return;
+    prevLockSyncSig.current = lockSyncSignature;
+    setAllowLock(effectiveLockActive);
+  }, [lockSyncSignature, effectiveLockActive]);
 
-  function buildCustomPolicy(overrides?: { allowLock?: boolean }): ipc.Policy {
+  function buildCustomPolicy(overrides?: { allowLock?: boolean; allowOverlay?: boolean }): ipc.Policy {
     const nextLock = overrides?.allowLock ?? allowLock;
+    const nextOverlay = nextLock ? true : (overrides?.allowOverlay ?? allowOverlay);
     const graceSeconds = Math.max(1, Math.min(86400, Math.round(Number(graceInput) || p?.grace_seconds || 300)));
     return {
       mode: "custom",
       max_rung: computeMaxRung({
         allow_lock_screen: nextLock,
-        allow_overlay: allowOverlay,
+        allow_overlay: nextOverlay,
         allow_media_pause: allowMediaPause,
         allow_minimize: allowMinimize,
         volume_dim_percent: volumeDim,
@@ -463,7 +480,7 @@ function Policy() {
       grace_seconds: graceSeconds,
       allow_media_pause: allowMediaPause,
       allow_minimize: allowMinimize,
-      allow_overlay: allowOverlay,
+      allow_overlay: nextOverlay,
       allow_lock_screen: nextLock,
     };
   }
@@ -472,26 +489,25 @@ function Policy() {
     lockDialog.current?.close();
     void run(async () => {
       await ipc.setLockOptIn(true);
-      setAllowLock(true);
-      if (p?.mode === "custom") {
-        await ipc.savePolicy(buildCustomPolicy({ allowLock: true }));
+      if (activeMode !== "self_discipline" && p) {
+        await ipc.savePolicy(buildCustomPolicy({ allowLock: true, allowOverlay: true }));
+        setAllowOverlay(true);
       }
+      setAllowLock(true);
       announce({ text: "已授权并启用自动锁屏干预。" });
     }, true);
   }
 
   function handleDisableLock() {
     void run(async () => {
-      setAllowLock(false);
       await ipc.setLockOptIn(false);
-      if (p?.allow_lock_screen || p?.mode === "custom") {
+      if (activeMode === "custom" && p) {
         await ipc.savePolicy(buildCustomPolicy({ allowLock: false }));
       }
+      setAllowLock(false);
       announce({ text: "已关闭自动锁屏并撤回锁屏授权。" });
     }, true);
   }
-
-  const activeMode = director?.mode ?? p?.mode;
 
   return (
     <section>
@@ -599,14 +615,18 @@ function Policy() {
               <label className="switch-row">
                 <span className="switch-copy">
                   <strong>弹出休息遮罩</strong>
-                  <small>显示倒计时休息提示层，可随时点击跳过</small>
+                  <small>
+                    {allowLock
+                      ? "显示倒计时休息提示层（开启自动锁屏时需保持启用）"
+                      : "显示倒计时休息提示层，可随时点击跳过"}
+                  </small>
                 </span>
                 <input
                   type="checkbox"
                   role="switch"
                   name="allow_overlay"
-                  checked={allowOverlay}
-                  disabled={disabled || !p}
+                  checked={allowLock || allowOverlay}
+                  disabled={disabled || !p || allowLock}
                   onChange={(e) => setAllowOverlay(e.target.checked)}
                 />
               </label>
