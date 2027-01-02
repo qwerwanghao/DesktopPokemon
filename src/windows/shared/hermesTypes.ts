@@ -118,6 +118,8 @@ export interface HermesSlashExecResult {
   output: string;
   handled: boolean;
   error?: string | null;
+  directive_type?: string | null;
+  display?: string | null;
 }
 
 export interface HermesAttachment {
@@ -153,6 +155,9 @@ export interface HermesAttachBytesResult {
   name?: string;
   bytes?: number;
   message?: string;
+  kind?: string | null;
+  ref_text?: string | null;
+  text_preview?: string | null;
 }
 
 export interface HermesBotChatSession {
@@ -351,6 +356,7 @@ export interface HermesClientApi {
     session: HermesSessionSummary;
     messages: ChatMessage[];
     open_requests?: HermesApprovalRequest[];
+    running?: boolean;
   }>;
   renameSession(sessionId: string, title: string): Promise<HermesSessionSummary>;
   deleteSession(sessionId: string): Promise<void>;
@@ -536,6 +542,7 @@ export function decodeHermesProfileSlug(slug: string): string | null {
     if (
       !Number.isFinite(codePoint) ||
       codePoint < 0x20 ||
+      (codePoint >= 0x7f && codePoint <= 0x9f) ||
       codePoint > 0x10ffff ||
       (codePoint >= 0xd800 && codePoint <= 0xdfff)
     ) {

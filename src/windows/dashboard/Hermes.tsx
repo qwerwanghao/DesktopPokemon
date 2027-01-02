@@ -3,7 +3,9 @@ import { petLabels, visiblePets, type PetId } from "../../engine3d/types";
 import { userMessage } from "../shared/errors";
 import {
   connectionStateMeta,
+  decodeHermesProfileSlug,
   DEFAULT_HERMES_SETTINGS,
+  formatProfileLabel,
   type HermesHubApi,
   type HermesMemoryResetTarget,
   type HermesPersonaMemory,
@@ -45,7 +47,6 @@ const GATEWAY_LABELS: Record<HermesStatus["gateway_state"], string> = {
 };
 
 const PROFILE_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-const UNICODE_SLUG_PART = /^u([0-9a-fA-F]{4,6})$/;
 
 export function formatHermesVersion(version: string): string {
   const clean = version.trim().replace(/^v/i, "");
@@ -56,41 +57,13 @@ export function decodeProfileSlug(slug: string): string {
   const trimmed = slug.trim();
   if (!trimmed) return "";
   if (trimmed.toLowerCase() === "default") return "默认智能体";
-  const parts = trimmed.split("-");
-  let decodedAny = false;
-  const out: string[] = [];
-  let prevWasUnicode = false;
-  for (const part of parts) {
-    const match = UNICODE_SLUG_PART.exec(part);
-    if (match) {
-      const cp = Number.parseInt(match[1], 16);
-      if (Number.isFinite(cp) && cp >= 0x80 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
-        try {
-          out.push(String.fromCodePoint(cp));
-          decodedAny = true;
-          prevWasUnicode = true;
-          continue;
-        } catch {
-          // Fall through to literal part when code point is invalid.
-        }
-      }
-    }
-    if (out.length > 0) out.push(prevWasUnicode ? " " : "-");
-    out.push(part);
-    prevWasUnicode = false;
-  }
-  return decodedAny ? out.join("") : trimmed;
+  return decodeHermesProfileSlug(trimmed) ?? trimmed;
 }
 
 export function friendlyProfileName(
   profile: Pick<HermesProfile, "name" | "display_name">,
 ): string {
-  const display = profile.display_name.trim();
-  const name = profile.name.trim();
-  if (display && display !== name) {
-    return display;
-  }
-  return decodeProfileSlug(name) || display || name;
+  return formatProfileLabel(profile);
 }
 
 export function Hermes({

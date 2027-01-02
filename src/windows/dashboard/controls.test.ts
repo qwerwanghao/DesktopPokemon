@@ -145,9 +145,14 @@ it.skipIf(!existsSync(chrome))(
  data.pet_packs_list.available=Array.from({length:36},(_,i)=>({pack_id:"pet-"+i,display_name:"外观 "+i,pack_version:"1.0",render_mode:"glb"}));
  data.audit=[];
  data.hermes_settings_get=data.settings.hermes;
- data.hermes_status={enabled:false,installed:false,version:null,gateway_state:"unknown",connection_state:"disconnected",active_profile:null,error:null,mcp_bridge_running:false};
+ data.hermes_status={enabled:false,installed:false,version:null,gateway_state:"unknown",connection_state:"disconnected",active_profile:null,active_profile_display_name:null,error:null,mcp_bridge_running:false};
  data.hermes_sessions_list=[];
- data.hermes_voice_disclosure={available:false,recording:false,speaking:false,level:0,partial:"",remote:false,provider_label:null,fee_notice:null,error:null};
+ data.hermes_profiles_list=[
+  {name:"default",display_name:"默认",model:"claude-sonnet-4",provider:"anthropic",description:"通用助手",skill_count:4,is_default:true,has_soul:true,last_session_preview:null},
+  {name:"u76ae-u5361-u4e18",display_name:"皮卡丘",model:"gpt-5",provider:"openai",description:"元气伙伴",skill_count:6,is_default:false,has_soul:true,last_session_preview:"刚刚聊完 Rust"}
+ ];
+ data.hermes_voice_disclosure={available:true,voice_mode_enabled:false,recording:false,speaking:false,level:0,partial:"",remote:false,provider_label:null,fee_notice:null,details:null,error:null};
+ window.boundsLog=[];
  window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_,id)=>host.delete(id)};
    window.toggles=[];window.cursor=[0.5,0.5];window.stageValues=data.settings.stage;
    window.setStage=patch=>{
@@ -214,10 +219,58 @@ it.skipIf(!existsSync(chrome))(
         window.interruptInstall=()=>reject({code:"OsFailure",detail:"runtime error: private-install-path"});
       });
     }
-    if(op==="spotlight_height")heights.push(args.height);
+    if(op==="spotlight_height"){heights.push(args.height);boundsLog.push({height:args.height,width:args.width??null,dpr:args.dpr??null});return null}
+    if(op==="spotlight_set_pinned"){window.lastPinned=args.pinned;return args.pinned}
+    if(op==="hermes_probe"){
+      data.hermes_status={...data.hermes_status,installed:true,version:"1.1.2",gateway_state:"running"};
+      return {...data.hermes_status};
+    }
+    if(op==="hermes_settings_save"){
+      data.settings.hermes={...data.settings.hermes,...args.settings};
+      data.hermes_settings_get=data.settings.hermes;
+      data.hermes_status.enabled=!!data.settings.hermes.enabled;
+      return {...data.settings.hermes};
+    }
+    if(op==="hermes_connect"){
+      data.settings.hermes.enabled=true;
+      data.hermes_status={enabled:true,installed:true,version:"1.1.2",gateway_state:"running",connection_state:"connected",active_profile:args.profile||"u76ae-u5361-u4e18",active_profile_display_name:"皮卡丘",error:null,mcp_bridge_running:true};
+      return {...data.hermes_status};
+    }
+    if(op==="hermes_disconnect"){
+      data.settings.hermes.enabled=false;
+      data.hermes_status={...data.hermes_status,enabled:false,connection_state:"disconnected",mcp_bridge_running:false};
+      return {...data.hermes_status};
+    }
+    if(op==="hermes_persona_get"||op==="hermes_memory_reset"){
+      return {profile:args.profile||"u76ae-u5361-u4e18",soul_markdown:"# 皮卡丘\\n元气满满地回应。",memory_markdown:"- 偏好中文回复",user_markdown:"- Windows 开发者",memory_provider:"hermes-builtin"};
+    }
+    if(op==="hermes_bot_chat_open"){
+      return {session:{id:"sess-bot-1",title:"Bot Chat",preview:"",started_at:1,last_active:1,message_count:0,ephemeral:false},messages:[],open_requests:[],running:false};
+    }
+    if(op==="hermes_complete_slash"){
+      return {items:[{text:"/help",display:"/help",meta:"查看可用命令",kind:"command"},{text:"/model",display:"/model",meta:"切换当前模型",kind:"command"}],replace_from:0};
+    }
+    if(op==="hermes_slash_exec"){
+      return {output:"可用命令：/help /model",handled:true,error:null};
+    }
+    if(op==="hermes_attach_bytes"){
+      window.lastAttach=args;
+      return {attached:true,path:"/tmp/"+args.filename,mime:args.mime,name:args.filename,bytes:12};
+    }
+    if(op==="hermes_voice_record_start"){
+      if(window.micShouldFail)throw {detail:"未检测到可用麦克风"};
+      return {status:"recording"};
+    }
+    if(op==="hermes_voice_record_stop"){
+      return {status:"stopped"};
+    }
+    if(op==="hermes_voice_mode_toggle"){
+      data.hermes_voice_disclosure={...data.hermes_voice_disclosure,voice_mode_enabled:!!args.enabled};
+      return {...data.hermes_voice_disclosure};
+    }
+    if(op==="hermes_prompt_submit"){window.lastPrompt=args;return {queued:false}}
     if(op==="open_dashboard_tab"){window.lastTab=args.tab;return null}
     if(op==="open_spotlight"){window.lastOpenSpotlight=args;return null}
-    if(op==="open_chat_window"){window.lastOpenChat=args;return null}
     if(op==="hermes_mark_read"){window.lastMarkedRead=args;return null}
     if(op==="factory_wipe")window.wipeCommand=args.command;
     return op==="settings"?structuredClone(data.settings):data[op]??null;
@@ -228,6 +281,11 @@ it.skipIf(!existsSync(chrome))(
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,value);
     input.dispatchEvent(new Event("input",{bubbles:true}));
    };
+   window.fillTextarea=(selector,value)=>{
+    const el=document.querySelector(selector);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,value);
+    el.dispatchEvent(new Event("input",{bubbles:true}));
+   };
   `,
       });
       const url = process.env.M8_PREVIEW_URL || server.resolvedUrls!.local[0];
@@ -235,6 +293,26 @@ it.skipIf(!existsSync(chrome))(
 
       await until("!!window.view");
       await shot("home");
+      // Maximized (1920x1080) Overview must stretch seamlessly to the bottom edge.
+      await resize(1920, 1080);
+      await delay(120);
+      const maxLayout = (await evaluate(`(() => {
+        const nav = document.querySelector("nav").getBoundingClientRect();
+        const showcase = document.querySelector(".showcase").getBoundingClientRect();
+        const care = document.querySelector(".care").getBoundingClientRect();
+        return {
+          navBottom: Math.round(nav.bottom),
+          showcaseBottom: Math.round(showcase.bottom),
+          careBottom: Math.round(care.bottom),
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      })()`)) as { navBottom: number; showcaseBottom: number; careBottom: number; overflow: number };
+      expect(maxLayout.overflow).toBeLessThanOrEqual(0);
+      expect(Math.abs(maxLayout.navBottom - maxLayout.showcaseBottom)).toBeLessThanOrEqual(2);
+      expect(Math.abs(maxLayout.showcaseBottom - maxLayout.careBottom)).toBeLessThanOrEqual(2);
+      expect(maxLayout.showcaseBottom).toBeGreaterThanOrEqual(1040);
+      await resize(1160, 780);
+      await delay(100);
       expect(await evaluate("cls")).toBeLessThanOrEqual(0.01);
       expect(
         await evaluate(
@@ -337,12 +415,23 @@ it.skipIf(!existsSync(chrome))(
       await go(2);
       await until('losses>n&&!document.querySelector("canvas")');
       await shot("reminders");
+      // Plain-Chinese mode description + Advanced disclosure free of internal jargon.
+      expect(
+        await evaluate(
+          '!!document.querySelector(".mode-summary") && document.querySelector(".mode-summary").innerText.trim().length > 8',
+        ),
+      ).toBe(true);
       await send("Animation.enable", {});
       await send("Animation.setPlaybackRate", { playbackRate: 0.25 });
       await click(".disclosure button");
       await until('document.querySelector(".collapse").getBoundingClientRect().height > 0');
       await send("Animation.setPlaybackRate", { playbackRate: 1 });
       await until('document.querySelector(".collapse").getAnimations().length === 0');
+      expect(
+        await evaluate(
+          '!/L1-OptIn|\\bR[0-4]\\b|\\[V1-Optional\\]/.test(document.querySelector("main").innerText)',
+        ),
+      ).toBe(true);
       await click(".extra label.check input");
       await until(
         '!!document.querySelector("dialog[open]")&&!operations.includes("director_set_lock_opt_in")',
@@ -353,6 +442,66 @@ it.skipIf(!existsSync(chrome))(
       await go(3);
       await until('document.body.innerText.includes("默认关闭：不接入 Hermes")');
       await shot("hermes");
+      // Probe & connect Hermes to verify v0.5.1 Dashboard Hermes tab UX.
+      await click('section[aria-labelledby="hermes-master-title"] .actions button:first-child');
+      await until('document.body.innerText.includes("已检测到本机 Hermes")');
+      await click('section[aria-labelledby="hermes-master-title"] .actions button.primary');
+      await until('document.body.innerText.includes("宝可梦智能体")');
+      const hermesLayout = (await evaluate(`(() => {
+        const text = document.querySelector("main").innerText;
+        const disclosures = [...document.querySelectorAll('section[aria-labelledby="hermes-persona-title"] .disclosure > button')];
+        const segBtns = [...document.querySelectorAll('section[aria-labelledby="hermes-voice-title"] .segments button')];
+        const segWraps = segBtns.map((btn) => {
+          const range = document.createRange();
+          range.selectNodeContents(btn);
+          return range.getClientRects().length;
+        });
+        const feedback = document.querySelector(".feedback")?.getBoundingClientRect() ?? null;
+        const resetBtn = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("重置内置记忆"))?.getBoundingClientRect() ?? null;
+        const overlapsReset = !!(feedback && resetBtn &&
+          Math.min(feedback.right, resetBtn.right) - Math.max(feedback.left, resetBtn.left) > 0.5 &&
+          Math.min(feedback.bottom, resetBtn.bottom) - Math.max(feedback.top, resetBtn.top) > 0.5);
+        return {
+          hasTitle: text.includes("宝可梦智能体"),
+          hasFriendlyName: text.includes("皮卡丘"),
+          hasRawSlug: text.includes("u76ae-u5361-u4e18"),
+          hasMaple: text.includes("枫糖") || !!document.querySelector('[data-pet="maple"]'),
+          disclosureCount: disclosures.length,
+          allCollapsed: disclosures.every((b) => b.getAttribute("aria-expanded") === "false"),
+          segCount: segBtns.length,
+          segAllSingleLine: segWraps.length === 2 && segWraps.every((n) => n === 1),
+          hasFeedback: !!feedback,
+          hasResetBtn: !!resetBtn,
+          overlapsReset,
+        };
+      })()`)) as {
+        hasTitle: boolean;
+        hasFriendlyName: boolean;
+        hasRawSlug: boolean;
+        hasMaple: boolean;
+        disclosureCount: number;
+        allCollapsed: boolean;
+        segCount: number;
+        segAllSingleLine: boolean;
+        hasFeedback: boolean;
+        hasResetBtn: boolean;
+        overlapsReset: boolean;
+      };
+      expect(hermesLayout).toEqual({
+        hasTitle: true,
+        hasFriendlyName: true,
+        hasRawSlug: false,
+        hasMaple: false,
+        disclosureCount: 3,
+        allCollapsed: true,
+        segCount: 2,
+        segAllSingleLine: true,
+        hasFeedback: true,
+        hasResetBtn: true,
+        overlapsReset: false,
+      });
+      await shot("hermes-connected");
+      await click(".feedback button");
       await go(4);
       await shot("settings");
       expect(
@@ -505,7 +654,7 @@ it.skipIf(!existsSync(chrome))(
         await evaluate('getComputedStyle(document.querySelector(".picker-open")).transitionDuration'),
       ).toBe("0s");
       await send("Emulation.setEmulatedMedia", { features: [] });
-      await resize(600, 540);
+      await resize(640, 560);
       await send("Page.navigate", { url: url + "?window=spotlight" });
       await until('document.body.innerText.includes("尚未接入 Hermes")');
       await shot("spotlight");
@@ -517,18 +666,116 @@ it.skipIf(!existsSync(chrome))(
       await evaluate('window.dispatchEvent(new Event("blur"))');
       await until('operations.filter(op=>op==="hide_spotlight").length>=3');
 
-      // Connected Spotlight: streaming markdown + blur/Escape must NOT interrupt active Hermes turn + expand to chat window.
-      await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"connected",gateway_state:"running",active_profile:"u76ae-u5361-u4e18",mcp_bridge_running:true})`);
-      await until('document.body.innerText.includes("展开到对话窗")');
-      await evaluate(`emit("hermes-event",{type:"message_start",session_id:"sess-live-1",message_id:"m-1",profile:"u76ae-u5361-u4e18"})`);
-      await evaluate(`emit("hermes-event",{type:"message_delta",session_id:"sess-live-1",message_id:"m-1",delta:"你好！\`rust\`"})`);
+      // Connected Spotlight: v0.5.1 minimal single-row header, auto-resizing textarea, slash popover,
+      // attachment chip, non-sticky mic error recovery, and pin vs blur-hide without interrupting turns.
+      await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"connected",gateway_state:"running",active_profile:"u76ae-u5361-u4e18",active_profile_display_name:"皮卡丘",mcp_bridge_running:true})`);
+      await until('!!document.querySelector(".spotlight-connected .spot-head")&&operations.includes("hermes_bot_chat_open")');
+      const spotHeader = (await evaluate(`(() => {
+        const head = document.querySelector(".spot-head");
+        const headRect = head.getBoundingClientRect();
+        const text = head.innerText;
+        const buttons = [...head.querySelectorAll("button")];
+        const firstTop = buttons[0]?.getBoundingClientRect().top ?? 0;
+        const singleRow = buttons.length === 3 && buttons.every((b) => Math.abs(b.getBoundingClientRect().top - firstTop) <= 4);
+        return {
+          text,
+          singleRow,
+          headHeight: Math.round(headRect.height),
+          hasFriendlyName: text.includes("皮卡丘"),
+          hasRawSlug: text.includes("u76ae-u5361-u4e18"),
+          hasControls: text.includes("加宽") && text.includes("固定") && text.includes("收起"),
+          hasLegacy: /新对话|临时|展开到对话窗/.test(text),
+        };
+      })()`)) as {
+        text: string;
+        singleRow: boolean;
+        headHeight: number;
+        hasFriendlyName: boolean;
+        hasRawSlug: boolean;
+        hasControls: boolean;
+        hasLegacy: boolean;
+      };
+      expect(spotHeader).toMatchObject({
+        singleRow: true,
+        hasFriendlyName: true,
+        hasRawSlug: false,
+        hasControls: true,
+        hasLegacy: false,
+      });
+      expect(spotHeader.headHeight).toBeLessThanOrEqual(56);
+
+      // Wide toggle requests 860px via spotlight_height and toggles back to 640px.
+      await click('.spot-head-tools button[aria-label="加宽对话窗口"]');
+      await until('boundsLog.some(b=>b.width===860)');
+      await click('.spot-head-tools button[aria-label="切换为紧凑宽度"]');
+      await until('boundsLog.at(-1)?.width===640');
+
+      // Auto-resizing textarea: no scrollbar overflow on short text, grows on multi-line input.
+      await evaluate('fillTextarea(".chat-textarea","你好皮卡丘")');
+      await delay(60);
+      const shortTa = (await evaluate(`(() => {
+        const ta = document.querySelector(".chat-textarea");
+        return {
+          height: ta.getBoundingClientRect().height,
+          overflow: ta.scrollHeight - ta.clientHeight,
+          overflowY: getComputedStyle(ta).overflowY,
+        };
+      })()`)) as { height: number; overflow: number; overflowY: string };
+      expect(shortTa.overflow).toBeLessThanOrEqual(1);
+      expect(shortTa.overflowY).toBe("hidden");
+      await evaluate('fillTextarea(".chat-textarea","第一行\\n第二行\\n第三行\\n第四行")');
+      await until(`document.querySelector(".chat-textarea").getBoundingClientRect().height > ${shortTa.height + 20}`);
+
+      // Slash command completion popover appears on "/h" and hides when cleared.
+      await evaluate('fillTextarea(".chat-textarea","/h")');
+      await until('!!document.querySelector(".chat-slash-popover")&&document.querySelector(".chat-slash-popover").innerText.includes("/help")');
+      await evaluate('fillTextarea(".chat-textarea","")');
+      await until('!document.querySelector(".chat-slash-popover")');
+
+      // File attachment chip via file input uploads and renders cleanly, then removes cleanly.
+      await evaluate(`(() => {
+        const input = document.querySelector(".chat-file-input");
+        const dt = new DataTransfer();
+        dt.items.add(new File(["png-bytes"], "note.png", { type: "image/png" }));
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await until('operations.includes("hermes_attach_bytes")&&!!document.querySelector(".chat-att-chip")&&document.querySelector(".chat-att-chip").innerText.includes("note.png")');
+      await click(".chat-att-remove");
+      await until('!document.querySelector(".chat-att-chip")');
+
+      // Mic error shows fallback notice and NEVER permanently disables the mic button.
+      await evaluate("window.micShouldFail=true");
+      await click(".chat-mic-btn");
+      await until('!!document.querySelector(".chat-voice-fallback")');
+      expect(await evaluate('document.querySelector(".chat-mic-btn").disabled')).toBe(false);
+      await evaluate("window.micShouldFail=false");
+      const micPos = (await evaluate(
+        '(()=>{const b=document.querySelector(".chat-mic-btn").getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()',
+      )) as { x: number; y: number };
+      await send("Input.dispatchMouseEvent", { ...micPos, type: "mousePressed", button: "left", clickCount: 1 });
+      await until('operations.filter(op=>op==="hermes_voice_record_start").length>=2');
+      await send("Input.dispatchMouseEvent", { ...micPos, type: "mouseReleased", button: "left", clickCount: 1 });
+      await until('operations.includes("hermes_voice_record_stop")');
+
+      // Streaming turn + pin keeps Spotlight open on blur; unpinned hides without interrupting turn.
+      await evaluate(`emit("hermes-event",{type:"message_start",session_id:"sess-bot-1",message_id:"m-1",profile:"u76ae-u5361-u4e18"})`);
+      await evaluate(`emit("hermes-event",{type:"message_delta",session_id:"sess-bot-1",message_id:"m-1",delta:"你好！\`rust\`"})`);
       await until('document.body.innerText.includes("停止生成")&&document.body.innerText.includes("你好！")');
-      await evaluate('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
+      await click('.spot-head-tools button[aria-label="固定窗口"]');
+      await until('window.lastPinned===true');
+      const hidesBeforePinBlur = (await evaluate('operations.filter(op=>op==="hide_spotlight").length')) as number;
       await evaluate('window.dispatchEvent(new Event("blur"))');
       await delay(80);
+      expect(await evaluate('operations.filter(op=>op==="hide_spotlight").length')).toBe(hidesBeforePinBlur);
       expect(await evaluate('operations.includes("hermes_session_interrupt")')).toBe(false);
-      await click(".spot-head-tools .primary");
-      await until('window.lastOpenChat?.sessionId==="sess-live-1"');
+      await click('.spot-head-tools button[aria-label="取消固定窗口"]');
+      await until('window.lastPinned===false');
+      await evaluate('window.dispatchEvent(new Event("blur"))');
+      await until(`operations.filter(op=>op==="hide_spotlight").length===${hidesBeforePinBlur + 1}`);
+      await evaluate('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
+      await delay(80);
+      expect(await evaluate('operations.includes("hermes_session_interrupt")')).toBe(false);
       await shot("spotlight-connected");
       // Disconnecting Hermes in Dashboard immediately returns Spotlight to the guide card.
       await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"disconnected",gateway_state:"stopped",active_profile:null,mcp_bridge_running:false})`);
@@ -630,14 +877,6 @@ it.skipIf(!existsSync(chrome))(
       await until('document.body.innerText.includes("查看审批")');
       await click(".stage-hermes-bubble .stage-primary");
       await until('window.lastOpenSpotlight?.sessionId==="sess-bg-1"&&window.lastOpenSpotlight?.requestId==="srq-1"&&window.lastMarkedRead?.sessionId==="sess-bg-1"');
-
-      // Dedicated chat window renders cleanly at desktop and compact sizes with zero CLS/overflow.
-      await resize(960, 680);
-      await send("Page.navigate", { url: url + "?window=chat" });
-      await until('document.body.innerText.includes("新对话")&&document.body.innerText.includes("临时对话")');
-      await shot("chat-desktop");
-      await resize(420, 460);
-      await shot("chat-compact");
 
       await send("Page.addScriptToEvaluateOnNewDocument", {
         source:

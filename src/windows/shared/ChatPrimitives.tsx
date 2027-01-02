@@ -1116,7 +1116,11 @@ export function VoiceComposerBar({
             disabled={disabled || (streaming && !recording)}
             onPointerDown={(e) => {
               if (e.button === 0) {
-                e.currentTarget.setPointerCapture?.(e.pointerId);
+                try {
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                } catch {
+                  // Ignore synthetic or already-released pointer IDs.
+                }
                 startMic();
               }
             }}

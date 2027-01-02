@@ -1,6 +1,6 @@
 # 00. 总体架构与工程骨架
 
-> **v0.5.0 架构变更声明**：自 `v0.5.0` 起，DesktopPokemon 移除自建 AI Provider（`pet-providers`）、自建语音管线（`pet-voice`）、自建 Skills 系统（`pet-skills`）、自建外部 MCP Client（`pet-mcp`）、AI 记忆浏览器 / 只读 SQL 沙箱与本地 `soul.md` 热重载编辑器。所有 AI 对话、人格（`SOUL.md`）、长期记忆与语音能力统一委托给用户本机安装的 **Hermes Agent**，并通过默认关闭的 `hermes.enabled = false` 开关控制。现行 `v0.5.0` 领域层由 **8 个纯 Rust crate** 构成：`pet-core`、`pet-platform`、`pet-security`、`pet-memory`、`pet-presence`、`pet-behavior`、`pet-hermes`、`pet-agent`；桌面宿主新增独立 `chat` 对话窗口（`DesktopPokemon 对话`，960×680，与 Spotlight 共享实时会话与后台宠物气泡提醒）。
+> **v0.5.0 / v0.5.1 架构变更声明**：自 `v0.5.0` 起，DesktopPokemon 移除自建 AI Provider（`pet-providers`）、自建语音管线（`pet-voice`）、自建 Skills 系统（`pet-skills`）、自建外部 MCP Client（`pet-mcp`）、AI 记忆浏览器 / 只读 SQL 沙箱与本地 `soul.md` 热重载编辑器。所有 AI 对话、人格（`SOUL.md`）、长期记忆与语音能力统一委托给用户本机安装的 **Hermes Agent**，并通过默认关闭的 `hermes.enabled = false` 开关控制。现行领域层由 **8 个纯 Rust crate** 构成：`pet-core`、`pet-platform`、`pet-security`、`pet-memory`、`pet-presence`、`pet-behavior`、`pet-hermes`、`pet-agent`。自 `v0.5.1` 起，移除独立 `chat` 对话窗口，全部实时对话收敛至增强后的 `spotlight` 快捷对话窗（常驻 `"Bot Chat"` 持久化会话、`640px↔860px` 宽度切换、`固定` 置顶防失焦收起、`/` 斜杠命令补全与执行、图片/PDF/音视频/文本附件、PTT 与连续语音聊天，并与桌宠后台气泡无缝联动）。
 >
 > **权威范围**：产品定位、V1 范围分层与非目标、系统架构图、Rust Workspace Crate DAG、可选 Sidecar 扩展接口、异步与生命周期治理、跨平台开发/验收流、Windows 目录规范。  
 > **关联文档**：安全与隐私见 [06-security-privacy-and-permissions.md](./06-security-privacy-and-permissions.md)；路线图见 [05-codex-execution-roadmap.md](./05-codex-execution-roadmap.md)；性能预算与发布运维见 [07-testing-performance-and-release.md](./07-testing-performance-and-release.md)。

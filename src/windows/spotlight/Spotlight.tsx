@@ -161,7 +161,7 @@ export async function hydrateBotChatSession(
       session: resumed.session,
       messages: resumed.messages,
       open_requests: resumed.open_requests,
-      running: resumed.messages.some((m) => m.streaming),
+      running: Boolean(resumed.running) || resumed.messages.some((m) => m.streaming),
     };
   }
   return null;
@@ -396,7 +396,7 @@ export function Spotlight({
             session: resumed.session,
             messages: resumed.messages,
             open_requests: resumed.open_requests,
-            running: resumed.messages.some((m) => m.streaming),
+            running: Boolean(resumed.running) || resumed.messages.some((m) => m.streaming),
           },
           requestId,
         );

@@ -229,13 +229,18 @@ it("decodes diagnostic ZIP binary framing and dispatches release IPC commands", 
 
 it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () => {
   const ipc = await import("./index");
+  // Removed v0.5.0 chat window & ephemeral close IPCs must stay absent.
+  expect("openChatWindow" in ipc).toBe(false);
+  expect("hermesSessionCloseEphemeral" in ipc).toBe(false);
+
   // Safe preview fallbacks outside Tauri
   const previewStatus = await ipc.hermesApi.getStatus();
   expect(previewStatus.enabled).toBe(false);
   expect(previewStatus.connection_state).toBe("disconnected");
   expect(await ipc.hermesApi.listProfiles()).toEqual([]);
   expect(await ipc.hermesApi.listSessions()).toEqual([]);
-  expect(await ipc.openChatWindow()).toBeNull();
+  expect(await ipc.hermesApi.completeSlash?.("/he")).toEqual([]);
+  expect(await ipc.spotlightSetPinned(true)).toBeNull();
   expect(await ipc.hermesMarkRead("s1")).toBeNull();
 
   const invoke = vi.fn().mockImplementation(async (name: string) => {
@@ -244,13 +249,39 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
       return { profile: "default", soul_markdown: "", memory_markdown: "", user_markdown: "", memory_provider: null };
     if (name === "hermes_session_create" || name === "hermes_session_rename")
       return { id: "s1", title: "Hi", preview: "", started_at: 1, last_active: 1, message_count: 0, ephemeral: false };
-    if (name === "hermes_session_resume")
-      return { session: { id: "s1", title: "Hi", preview: "", started_at: 1, last_active: 1, message_count: 0, ephemeral: false }, messages: [] };
+    if (name === "hermes_session_resume" || name === "hermes_bot_chat_open")
+      return {
+        session: { id: "s1", title: "Bot Chat", preview: "", started_at: 1, last_active: 1, message_count: 0, ephemeral: false },
+        messages: [],
+        open_requests: [],
+        running: false,
+      };
+    if (name === "hermes_complete_slash")
+      return { items: [{ text: "/help", display: "/help", meta: "查看命令", kind: "command" }], replace_from: 0 };
+    if (name === "hermes_slash_exec")
+      return { output: "可用命令：/help", handled: true, error: null };
+    if (name === "hermes_attach_bytes")
+      return { attached: true, path: "/tmp/shot.png", mime: "image/png", name: "shot.png", bytes: 4 };
+    if (name === "hermes_voice_mode_toggle")
+      return {
+        available: true,
+        voice_mode_enabled: true,
+        recording: false,
+        speaking: false,
+        level: 0,
+        partial: "",
+        remote: false,
+        provider_label: null,
+        fee_notice: null,
+        error: null,
+      };
+    if (name === "spotlight_set_pinned") return true;
     return {};
   });
   vi.stubGlobal("isTauri", true);
   vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
 
+  const spotApi = ipc.createHermesApi("spotlight");
   await ipc.hermesApi.probe();
   await ipc.hermesApi.getStatus();
   await ipc.hermesApi.connect?.("u76ae-u5361-u4e18");
@@ -262,21 +293,44 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
   await ipc.hermesApi.saveSoulMarkdown("default", "# Soul");
   await ipc.hermesApi.resetProfileMemory("default", "all");
   await ipc.hermesApi.listSessions("default");
-  await ipc.hermesApi.createSession({ profile: "default", ephemeral: true });
+  await ipc.hermesApi.createSession({ profile: "default", ephemeral: false });
+  const botChat = await spotApi.openBotChat?.("u76ae-u5361-u4e18");
+  expect(botChat?.session.title).toBe("Bot Chat");
+  expect(botChat?.running).toBe(false);
   await ipc.hermesApi.resumeSession("s1");
   await ipc.hermesSessionHistory("s1", "default");
   await ipc.hermesApi.renameSession("s1", "Renamed");
   await ipc.hermesApi.deleteSession("s1");
-  await ipc.hermesSessionCloseEphemeral("s1");
-  await ipc.hermesApi.submitPrompt({ sessionId: "s1", text: "hi", profile: "default", regenerateFromRowId: 42 });
+  const slashItems = await spotApi.completeSlash?.("/he", "s1", "u76ae-u5361-u4e18");
+  expect(slashItems).toEqual([{ text: "/help", display: "/help", meta: "查看命令", kind: "command" }]);
+  const slashRes = await spotApi.execSlash?.("/help", "s1", "u76ae-u5361-u4e18");
+  expect(slashRes?.handled).toBe(true);
+  const attachRes = await spotApi.attachBytes?.({
+    sessionId: "s1",
+    filename: "shot.png",
+    mime: "image/png",
+    contentBase64: "AQIDBA==",
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(attachRes?.attached).toBe(true);
+  await spotApi.submitPrompt({
+    sessionId: "s1",
+    text: "看看截图",
+    profile: "u76ae-u5361-u4e18",
+    regenerateFromRowId: 42,
+    attachments: [{ path: "/tmp/shot.png", mime: "image/png" }],
+  });
   await ipc.hermesApi.stopGeneration("s1");
   await ipc.hermesApi.respondApproval("srq-1", "once", undefined);
   await ipc.hermesApi.startVoiceRecord?.("s1");
   await ipc.hermesApi.stopVoiceRecord?.("s1", true);
+  const voiceToggled = await spotApi.toggleVoiceMode?.(true, "s1", "u76ae-u5361-u4e18");
+  expect(voiceToggled?.voice_mode_enabled).toBe(true);
   await ipc.hermesApi.speakText?.("m1", "你好", "default");
   await ipc.hermesApi.stopSpeaking?.();
   await ipc.hermesApi.getVoiceState?.();
-  await ipc.openChatWindow("s1", "srq-1");
+  await spotApi.resizeSpotlight?.(860.4, 412.2, 1.5);
+  await spotApi.setSpotlightPinned?.(true);
   await ipc.hermesMarkRead("s1");
 
   expect(invoke.mock.calls.map((c) => c[0])).toEqual([
@@ -292,20 +346,60 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
     "hermes_memory_reset",
     "hermes_sessions_list",
     "hermes_session_create",
+    "hermes_bot_chat_open",
     "hermes_session_resume",
     "hermes_session_history",
     "hermes_session_rename",
     "hermes_session_delete",
-    "hermes_session_close_ephemeral",
+    "hermes_complete_slash",
+    "hermes_slash_exec",
+    "hermes_attach_bytes",
     "hermes_prompt_submit",
     "hermes_session_interrupt",
     "hermes_approval_respond",
     "hermes_voice_record_start",
     "hermes_voice_record_stop",
+    "hermes_voice_mode_toggle",
     "hermes_voice_tts",
     "hermes_voice_tts",
     "hermes_voice_disclosure",
-    "open_chat_window",
+    "spotlight_height",
+    "spotlight_set_pinned",
     "hermes_mark_read",
   ]);
+
+  // Verify exact camelCase Tauri arg names matching Rust snake_case params.
+  const byName = new Map(invoke.mock.calls.map((c) => [c[0] as string, c[1]]));
+  expect(byName.get("hermes_bot_chat_open")).toEqual({ profile: "u76ae-u5361-u4e18" });
+  expect(byName.get("hermes_complete_slash")).toEqual({
+    text: "/he",
+    sessionId: "s1",
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(byName.get("hermes_slash_exec")).toEqual({
+    command: "/help",
+    sessionId: "s1",
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(byName.get("hermes_attach_bytes")).toEqual({
+    sessionId: "s1",
+    filename: "shot.png",
+    mime: "image/png",
+    contentBase64: "AQIDBA==",
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(byName.get("hermes_prompt_submit")).toEqual({
+    sessionId: "s1",
+    text: "看看截图",
+    profile: "u76ae-u5361-u4e18",
+    regenerateFromRowId: 42,
+    attachments: [{ path: "/tmp/shot.png", mime: "image/png" }],
+  });
+  expect(byName.get("hermes_voice_mode_toggle")).toEqual({
+    enabled: true,
+    sessionId: "s1",
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(byName.get("spotlight_height")).toEqual({ height: 413, dpr: 1.5, width: 861 });
+  expect(byName.get("spotlight_set_pinned")).toEqual({ pinned: true });
 });
