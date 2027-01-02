@@ -167,7 +167,8 @@ describe("Spotlight minimal single-row header and friendly profile names", () =>
     expect(html).not.toContain("chat-tool-chips");
     expect(html).not.toContain("skill_view");
     expect(html).not.toContain("terminal");
-    expect(html).toContain("跟皮卡丘聊点什么…（/ 命令 · Ctrl+V 贴图）");
+    expect(html).toContain('placeholder="跟皮卡丘聊点什么…"');
+    expect(html).not.toContain("/ 命令 · Ctrl+V 贴图");
     expect(html).toContain('rows="1"');
     expect(html).toContain("复制代码");
     expect(html).toContain("查看工作区状态");

@@ -9,10 +9,10 @@ export const MAX_CHAT_UTTERANCE_MS = 45_000;
 export const MIN_CHAT_UTTERANCE_MS = 280;
 export const VOICE_SILENCE_ENDPOINT_MS = 1_400;
 export const VOICE_CALIBRATION_MS = 350;
-export const VOICE_PRE_ROLL_MS = 400;
+export const VOICE_PRE_ROLL_MS = 600;
 export const VOICE_ONSET_HOLD_MS = 160;
 export const VOICE_RESPEECH_HOLD_MS = 90;
-export const ECHO_GUARD_MS = 350;
+export const ECHO_GUARD_MS = 220;
 
 export interface EncodedWavAudio {
   base64: string;
@@ -406,8 +406,8 @@ export class VadStateMachine {
       if (this.calibrationElapsedMs >= this.calibrationMs) {
         if (this.calibrationRmsSamples.length > 0) {
           const sorted = [...this.calibrationRmsSamples].sort((a, b) => a - b);
-          const median = sorted[Math.floor(sorted.length / 2)];
-          this.noiseFloor = Math.max(0.005, Math.min(0.06, median));
+          const q25 = sorted[Math.floor(sorted.length * 0.25)];
+          this.noiseFloor = Math.max(0.005, Math.min(0.025, q25));
         } else {
           this.noiseFloor = 0.01;
         }
@@ -436,8 +436,11 @@ export class VadStateMachine {
           this.callbacks.onSpeechStateChange?.(true);
         }
       } else {
-        // Slowly track quiet room drift without letting speech inflate the floor.
-        this.noiseFloor = this.noiseFloor * 0.985 + Math.min(rms, this.noiseFloor * 1.5) * 0.015;
+        // Slowly track quiet room drift without letting speech or hum inflate the floor.
+        this.noiseFloor = Math.min(
+          0.035,
+          this.noiseFloor * 0.985 + Math.min(rms, this.noiseFloor * 1.5) * 0.015,
+        );
         this.onsetAccumMs = 0;
         this.onsetBuffer = [];
         this.pushPreRoll(copy, chunkMs);

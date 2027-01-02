@@ -240,6 +240,35 @@ describe("VadStateMachine", () => {
     expect(vad.isCapturing).toBe(false);
     expect(utterances).toHaveLength(2);
   });
+
+  it("caps noise floor during loud startup calibration and preserves 600ms pre-roll", () => {
+    const utterances: Float32Array[][] = [];
+    const vad = new VadStateMachine(
+      { sampleRate: 16_000 },
+      { onUtterance: (chunks) => utterances.push(chunks) },
+    );
+
+    const frameSamples = 1_600; // 100ms per frame
+    const quiet = makeFrame(frameSamples, 0.004);
+    const moderate = makeFrame(frameSamples, 0.08);
+    const loud = makeFrame(frameSamples, 0.15);
+
+    // Loud speech during 350ms calibration must NOT push threshold past 0.07 (0.025 * 2.8)
+    for (let i = 0; i < 4; i++) vad.pushFrame(loud);
+    expect(vad.threshold).toBeCloseTo(0.07, 4);
+
+    // Wait out quiet tail so pre-roll fills cleanly with 600ms of quiet audio
+    for (let i = 0; i < 8; i++) vad.pushFrame(quiet);
+    // Moderate speech (0.08 RMS >= 0.07 threshold) must trigger capture cleanly
+    vad.pushFrame(moderate);
+    vad.pushFrame(moderate);
+    expect(vad.isCapturing).toBe(true);
+    expect(vad.flushNow()).toBe(true);
+    expect(utterances).toHaveLength(1);
+    const totalSamples = utterances[0].reduce((acc, c) => acc + c.length, 0);
+    // Ring buffer retains >= 600ms pre-roll (7 x 100ms frames) + 200ms onset speech (2 frames)
+    expect(totalSamples).toBe(9 * frameSamples);
+  });
 });
 
 describe("VoiceSpeechPlayer", () => {

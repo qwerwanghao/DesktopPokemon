@@ -752,21 +752,29 @@ export function Spotlight({
     [clearEchoGuard, syncBlurSuppressed],
   );
 
-  const resumeVoiceChatListening = useCallback(() => {
-    clearEchoGuard();
-    if (!voiceModeEnabledRef.current || voiceMutedRef.current) {
-      if (voiceModeEnabledRef.current) {
-        setVoicePhase("listening", { level: 0 });
+  const resumeVoiceChatListening = useCallback(
+    (afterPlayback = false) => {
+      clearEchoGuard();
+      if (!voiceModeEnabledRef.current || voiceMutedRef.current) {
+        if (voiceModeEnabledRef.current) {
+          setVoicePhase("listening", { level: 0 });
+        }
+        return;
       }
-      return;
-    }
-    setVoicePhase("listening", { level: 0 });
-    echoGuardTimerRef.current = setTimeout(() => {
-      echoGuardTimerRef.current = null;
-      if (!voiceModeEnabledRef.current || voiceMutedRef.current) return;
-      voiceMonitorRef.current?.setPaused(false);
-    }, ECHO_GUARD_MS);
-  }, [clearEchoGuard, setVoicePhase]);
+      if (!afterPlayback) {
+        voiceMonitorRef.current?.setPaused(false);
+        setVoicePhase("listening", { level: 0 });
+        return;
+      }
+      echoGuardTimerRef.current = setTimeout(() => {
+        echoGuardTimerRef.current = null;
+        if (!voiceModeEnabledRef.current || voiceMutedRef.current) return;
+        voiceMonitorRef.current?.setPaused(false);
+        setVoicePhase("listening", { level: 0 });
+      }, ECHO_GUARD_MS);
+    },
+    [clearEchoGuard, setVoicePhase],
+  );
 
   const speakAssistantReply = useCallback(
     async (messageId: string, text: string, resumeAfter: boolean) => {
@@ -792,7 +800,7 @@ export function Spotlight({
             setVoice((prev) => ({ ...prev, tts_fallback_notice: result.notice }));
           }
           if (resumeAfter && voicePhaseRef.current === "speaking") {
-            resumeVoiceChatListening();
+            resumeVoiceChatListening(true);
           }
         } else {
           setVoice((prev) => ({
@@ -809,7 +817,7 @@ export function Spotlight({
             tts_fallback_notice: userMessage(e, "回复朗读失败，请检查语音设置。"),
           }));
           if (resumeAfter && voicePhaseRef.current === "speaking") {
-            resumeVoiceChatListening();
+            resumeVoiceChatListening(false);
           }
         } else {
           setVoice((prev) => ({ ...prev, speaking: false }));
@@ -1144,7 +1152,7 @@ export function Spotlight({
             ) {
               void speakAssistantReply(event.message_id, event.content, voiceModeEnabledRef.current);
             } else if (voiceModeEnabledRef.current) {
-              resumeVoiceChatListening();
+              resumeVoiceChatListening(false);
             }
           }
           break;
@@ -1416,7 +1424,7 @@ export function Spotlight({
     } catch (e) {
       setStreaming(false);
       if (voiceModeEnabledRef.current) {
-        resumeVoiceChatListening();
+        resumeVoiceChatListening(false);
       }
       if (options?.restoreMessagesOnError) {
         setMessages(options.restoreMessagesOnError);
@@ -1628,7 +1636,7 @@ export function Spotlight({
           ...prev,
           error: "未识别到清晰人声，请再说一次。",
         }));
-        resumeVoiceChatListening();
+        resumeVoiceChatListening(false);
         return;
       }
       if (isVoiceStopPhrase(transcript)) {
@@ -1643,7 +1651,7 @@ export function Spotlight({
         ...prev,
         error: userMessage(e, "语音识别失败，请稍后重试。"),
       }));
-      resumeVoiceChatListening();
+      resumeVoiceChatListening(false);
     }
   }
 
@@ -1749,12 +1757,12 @@ export function Spotlight({
     if (voicePhaseRef.current === "speaking") {
       speechPlayerRef.current?.stop();
       setSpeakingMessageId(null);
-      resumeVoiceChatListening();
+      resumeVoiceChatListening(true);
       return;
     }
     if (voicePhaseRef.current === "thinking" || streamingRef.current) {
       void handleStopGeneration();
-      resumeVoiceChatListening();
+      resumeVoiceChatListening(false);
     }
   }
 
@@ -1766,7 +1774,7 @@ export function Spotlight({
     speechPlayerRef.current?.stop();
     setSpeakingMessageId(null);
     if (voiceModeEnabledRef.current) {
-      resumeVoiceChatListening();
+      resumeVoiceChatListening(true);
     } else {
       setVoice((prev) => ({ ...prev, speaking: false }));
     }

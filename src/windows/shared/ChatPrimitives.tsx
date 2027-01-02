@@ -1402,7 +1402,7 @@ export function VoiceComposerBar({
             aria-label="发送消息"
             aria-expanded={showSlashPopover ? "true" : undefined}
             aria-controls={showSlashPopover ? listboxId : undefined}
-            placeholder={placeholder ?? `跟${petLabels[pet]}聊点什么…（/ 命令 · Ctrl+V 贴图）`}
+            placeholder={placeholder ?? `跟${petLabels[pet]}聊点什么…`}
             value={value}
             disabled={disabled}
             onChange={(e) => {
