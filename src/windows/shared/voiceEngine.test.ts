@@ -38,6 +38,52 @@ describe("resampleTo16kMono", () => {
     expect(down.pcm).toHaveLength(1_600);
     expect(down.pcm[50]).toBe(Math.round(0.5 * 32767));
   });
+
+  it("downsamples 192 kHz and 384 kHz inputs accurately without stretching duration or pitch", () => {
+    const durationSec = 0.5;
+    const freqHz = 440;
+    const makeSine = (rate: number) => {
+      const len = Math.round(rate * durationSec);
+      const buf = new Float32Array(len);
+      for (let i = 0; i < len; i++) {
+        buf[i] = 0.5 * Math.sin((2 * Math.PI * freqHz * i) / rate);
+      }
+      return buf;
+    };
+
+    const countZeroCrossings = (pcm: Int16Array) => {
+      let crossings = 0;
+      for (let i = 1; i < pcm.length; i++) {
+        if ((pcm[i - 1] < 0 && pcm[i] >= 0) || (pcm[i - 1] >= 0 && pcm[i] < 0)) {
+          crossings += 1;
+        }
+      }
+      return crossings;
+    };
+
+    const src192 = makeSine(192_000);
+    const down192 = resampleTo16kMono(src192, 192_000);
+    expect(down192.sampleRate).toBe(16_000);
+    expect(down192.pcm).toHaveLength(8_000);
+    const estFreq192 = countZeroCrossings(down192.pcm) / (2 * durationSec);
+    expect(Math.abs(estFreq192 - freqHz)).toBeLessThan(10);
+
+    const wav192 = encodeWavBase64([src192], 192_000);
+    expect(wav192.durationMs).toBe(500);
+    const bytes192 = Buffer.from(wav192.base64, "base64");
+    expect(bytes192.readUInt32LE(24)).toBe(16_000);
+    expect(bytes192.readUInt32LE(40)).toBe(8_000 * 2);
+
+    const src384 = makeSine(384_000);
+    const down384 = resampleTo16kMono(src384, 384_000);
+    expect(down384.sampleRate).toBe(16_000);
+    expect(down384.pcm).toHaveLength(8_000);
+    const estFreq384 = countZeroCrossings(down384.pcm) / (2 * durationSec);
+    expect(Math.abs(estFreq384 - freqHz)).toBeLessThan(10);
+
+    const wav384 = encodeWavBase64([src384], 384_000);
+    expect(wav384.durationMs).toBe(500);
+  });
 });
 
 describe("encodeWavBase64", () => {
@@ -152,6 +198,47 @@ describe("VadStateMachine", () => {
     expect(vad.flushNow()).toBe(true);
     expect(vad.isCapturing).toBe(false);
     expect(utterances).toHaveLength(1);
+  });
+
+  it("ignores isolated short spikes during trailing silence while honoring sustained respeech and all-zero startup", () => {
+    const utterances: Float32Array[][] = [];
+    const vad = new VadStateMachine(
+      { sampleRate: 16_000 },
+      { onUtterance: (chunks) => utterances.push(chunks) },
+    );
+
+    const frameSamples = 1_024; // 64ms per frame (matches 16 kHz capture buffer)
+    const zeros = new Float32Array(frameSamples);
+    const quiet = makeFrame(frameSamples, 0.004);
+    const loud = makeFrame(frameSamples, 0.15);
+
+    // All-zero BT HFP startup calibration keeps a sane floor (0.010 -> threshold 0.028)
+    for (let i = 0; i < 6; i++) vad.pushFrame(zeros);
+    expect(vad.threshold).toBeCloseTo(0.028, 3);
+
+    // Sustained speech (3 * 64ms = 192ms >= 160ms onset hold)
+    for (let i = 0; i < 3; i++) vad.pushFrame(loud);
+    expect(vad.isCapturing).toBe(true);
+
+    // Silence interrupted by single 64ms noise spikes (< 90ms respeech hold) must still endpoint at ~1.4s
+    for (let i = 0; i < 10; i++) vad.pushFrame(quiet);
+    vad.pushFrame(loud); // single 64ms pop
+    for (let i = 0; i < 12; i++) vad.pushFrame(quiet); // 22 quiet frames = 1408ms >= 1400ms
+    expect(vad.isCapturing).toBe(false);
+    expect(utterances).toHaveLength(1);
+
+    // Sustained respeech (2 * 64ms = 128ms >= 90ms respeech hold) MUST reset silence timer
+    for (let i = 0; i < 3; i++) vad.pushFrame(loud);
+    expect(vad.isCapturing).toBe(true);
+    for (let i = 0; i < 15; i++) vad.pushFrame(quiet); // 960ms silence
+    vad.pushFrame(loud);
+    vad.pushFrame(loud); // 128ms sustained respeech resets silence timer
+    for (let i = 0; i < 15; i++) vad.pushFrame(quiet); // another 960ms silence (< 1400ms)
+    expect(vad.isCapturing).toBe(true);
+    expect(utterances).toHaveLength(1);
+    for (let i = 0; i < 8; i++) vad.pushFrame(quiet); // push past 1400ms
+    expect(vad.isCapturing).toBe(false);
+    expect(utterances).toHaveLength(2);
   });
 });
 

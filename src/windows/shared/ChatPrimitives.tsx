@@ -195,11 +195,11 @@ export function formatVoiceFallbackNotice(
   const rawError = voice.error?.trim();
   if (!rawError && voice.available !== false) return null;
   if (!rawError) return DEFAULT_MIC_FALLBACK_NOTICE;
-  if (/microphone|NotAllowedError|NotFoundError|no\s+input|麦克风|音频输入/i.test(rawError)) {
+  if (isMicUnavailableError(rawError)) {
     return DEFAULT_MIC_FALLBACK_NOTICE;
   }
   const sanitized = userMessage(rawError, "语音暂时不可用，请稍后重试。");
-  if (/直接打字|文字输入/.test(sanitized)) {
+  if (/直接打字|文字输入/.test(sanitized) || voice.voice_mode_enabled) {
     return sanitized;
   }
   const clean = sanitized.replace(/[。.\s]+$/, "");
@@ -207,7 +207,7 @@ export function formatVoiceFallbackNotice(
 }
 
 function isMicUnavailableError(text: string): boolean {
-  return /microphone|NotAllowedError|NotFoundError|no\s+input|麦克风|音频输入|暂时不可用/i.test(
+  return /NotFoundError|DevicesNotFoundError|no\s+(?:audio\s+)?input|未检测到可用麦克风|麦克风(?:暂时)?不可用|没有可用麦克风|音频输入(?:设备)?不可用|microphone\s+(?:is\s+)?(?:unavailable|not\s+found)/i.test(
     text,
   );
 }

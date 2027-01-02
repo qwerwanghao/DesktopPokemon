@@ -1541,7 +1541,7 @@ export function Spotlight({
         level: 0,
         elapsed_ms: 0,
         partial: "",
-        error: "未检测到清晰人声，请靠近麦克风重试。",
+        error: "录音太短或声音过小，请说完后再点完成。",
       });
       return;
     }
@@ -1561,7 +1561,7 @@ export function Spotlight({
       if (!transcript) {
         setVoice((prev) => ({
           ...prev,
-          error: "未检测到清晰人声，请靠近麦克风重试。",
+          error: "未识别到清晰人声，请靠近些再试一次。",
         }));
         return;
       }
@@ -1597,6 +1597,10 @@ export function Spotlight({
       if (!voiceModeEnabledRef.current) return;
       const transcript = res.transcript.trim();
       if (!transcript) {
+        setVoice((prev) => ({
+          ...prev,
+          error: "未识别到清晰人声，请再说一次。",
+        }));
         resumeVoiceChatListening();
         return;
       }
@@ -1662,7 +1666,7 @@ export function Spotlight({
         onSpeechStateChange: (capturing) => {
           if (!voiceModeEnabledRef.current || voiceMutedRef.current) return;
           if (capturing && voicePhaseRef.current === "listening") {
-            setVoicePhase("capturing");
+            setVoicePhase("capturing", { error: null });
           } else if (!capturing && voicePhaseRef.current === "capturing") {
             setVoicePhase("listening");
           }

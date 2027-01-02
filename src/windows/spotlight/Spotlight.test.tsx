@@ -594,6 +594,55 @@ describe("Voice input, continuous voice chat mode, and Bluetooth hot-plug recove
     expect(formatVoiceFallbackNotice(disconnected)).toBe(DEFAULT_MIC_FALLBACK_NOTICE);
   });
 
+  it("preserves specific speech/permission errors instead of overwriting them as mic unavailable", () => {
+    const base: HermesVoiceState = {
+      available: true,
+      recording: false,
+      speaking: false,
+      level: 0,
+      elapsed_ms: 0,
+      partial: "",
+      remote: false,
+      provider_label: null,
+      fee_notice: null,
+      error: null,
+      voice_mode_enabled: false,
+    };
+
+    for (const msg of [
+      "未识别到清晰人声，请靠近些再试一次。",
+      "未检测到清晰人声，请靠近麦克风重试。",
+      "未获得麦克风权限，请在系统隐私设置中允许使用麦克风。",
+    ]) {
+      const notice = formatVoiceFallbackNotice({ ...base, error: msg });
+      expect(notice).not.toBe(DEFAULT_MIC_FALLBACK_NOTICE);
+      expect(notice).toContain(msg.replace(/。$/, ""));
+    }
+
+    // In continuous Voice Chat mode, transient empty-transcript feedback stays concise.
+    expect(
+      formatVoiceFallbackNotice({
+        ...base,
+        voice_mode_enabled: true,
+        error: "未识别到清晰人声，请再说一次。",
+      }),
+    ).toBe("未识别到清晰人声，请再说一次。");
+
+    // Genuine missing/unavailable device errors still show the standard fallback copy.
+    expect(
+      formatVoiceFallbackNotice({
+        ...base,
+        error: "NotFoundError: no audio input device",
+      }),
+    ).toBe(DEFAULT_MIC_FALLBACK_NOTICE);
+    expect(
+      formatVoiceFallbackNotice({
+        ...base,
+        error: "麦克风暂时不可用，请检查设备连接后重试。",
+      }),
+    ).toBe(DEFAULT_MIC_FALLBACK_NOTICE);
+  });
+
   it("probes audioinput devices (including pre-permission unlabeled entries) and watches devicechange", async () => {
     const listeners = new Set<() => void>();
     const enumerateDevices = vi

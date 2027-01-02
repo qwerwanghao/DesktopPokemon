@@ -11,6 +11,7 @@ export const VOICE_SILENCE_ENDPOINT_MS = 1_400;
 export const VOICE_CALIBRATION_MS = 350;
 export const VOICE_PRE_ROLL_MS = 400;
 export const VOICE_ONSET_HOLD_MS = 160;
+export const VOICE_RESPEECH_HOLD_MS = 90;
 export const ECHO_GUARD_MS = 350;
 
 export interface EncodedWavAudio {
@@ -73,15 +74,16 @@ export function computeRms(samples: Float32Array): number {
 }
 
 /**
- * Resample mono Float32 samples from any realistic device rate (8 kHz – 96 kHz,
- * including Windows Bluetooth HFP 8 kHz mics) to 16 kHz PCM16 mono.
+ * Resample mono Float32 samples from any realistic device rate (8 kHz – 384 kHz,
+ * including Windows Bluetooth HFP 8 kHz mics and 192/384 kHz USB/Realtek DACs)
+ * to 16 kHz PCM16 mono.
  */
 export function resampleTo16kMono(
   samples: Float32Array,
   inputSampleRate: number,
 ): { pcm: Int16Array; sampleRate: number } {
   const safeRate =
-    Number.isFinite(inputSampleRate) && inputSampleRate >= 8_000 && inputSampleRate <= 96_000
+    Number.isFinite(inputSampleRate) && inputSampleRate >= 8_000 && inputSampleRate <= 384_000
       ? inputSampleRate
       : TARGET_SAMPLE_RATE;
 
@@ -280,6 +282,7 @@ export class VadStateMachine {
   private onsetAccumMs = 0;
   private onsetBuffer: Float32Array[] = [];
   private silenceAccumMs = 0;
+  private respeechAccumMs = 0;
   private utteranceChunks: Float32Array[] = [];
   private utteranceMs = 0;
   private capturing = false;
@@ -306,7 +309,7 @@ export class VadStateMachine {
   }
 
   get threshold(): number {
-    return Math.max(0.018, Math.min(0.18, this.noiseFloor * 2.8));
+    return Math.max(0.02, Math.min(0.18, this.noiseFloor * 2.8));
   }
 
   setPaused(paused: boolean): void {
@@ -331,6 +334,7 @@ export class VadStateMachine {
     this.onsetAccumMs = 0;
     this.onsetBuffer = [];
     this.silenceAccumMs = 0;
+    this.respeechAccumMs = 0;
     this.utteranceChunks = [];
     this.utteranceMs = 0;
     this.preRoll = [];
@@ -356,6 +360,7 @@ export class VadStateMachine {
     this.onsetAccumMs = 0;
     this.onsetBuffer = [];
     this.silenceAccumMs = 0;
+    this.respeechAccumMs = 0;
     this.utteranceChunks = [];
     this.utteranceMs = 0;
     this.preRoll = [];
@@ -393,13 +398,19 @@ export class VadStateMachine {
     const chunkMs = (copy.length * 1000) / this.sampleRate;
 
     if (this.calibrationElapsedMs < this.calibrationMs) {
-      this.calibrationRmsSamples.push(rms);
+      if (rms > 1e-5) {
+        this.calibrationRmsSamples.push(rms);
+      }
       this.calibrationElapsedMs += chunkMs;
       this.pushPreRoll(copy, chunkMs);
-      if (this.calibrationElapsedMs >= this.calibrationMs && this.calibrationRmsSamples.length > 0) {
-        const sorted = [...this.calibrationRmsSamples].sort((a, b) => a - b);
-        const median = sorted[Math.floor(sorted.length / 2)];
-        this.noiseFloor = Math.max(0.005, Math.min(0.06, median));
+      if (this.calibrationElapsedMs >= this.calibrationMs) {
+        if (this.calibrationRmsSamples.length > 0) {
+          const sorted = [...this.calibrationRmsSamples].sort((a, b) => a - b);
+          const median = sorted[Math.floor(sorted.length / 2)];
+          this.noiseFloor = Math.max(0.005, Math.min(0.06, median));
+        } else {
+          this.noiseFloor = 0.01;
+        }
       }
       return visualLevel;
     }
@@ -439,8 +450,17 @@ export class VadStateMachine {
     this.utteranceMs += chunkMs;
 
     if (isSpeech) {
-      this.silenceAccumMs = 0;
+      if (this.silenceAccumMs === 0) {
+        this.respeechAccumMs = 0;
+      } else {
+        this.respeechAccumMs += chunkMs;
+        if (this.respeechAccumMs >= VOICE_RESPEECH_HOLD_MS) {
+          this.silenceAccumMs = 0;
+          this.respeechAccumMs = 0;
+        }
+      }
     } else {
+      this.respeechAccumMs = 0;
       this.silenceAccumMs += chunkMs;
     }
 
@@ -487,13 +507,23 @@ async function openMicStream(): Promise<MediaStream> {
   }
 }
 
+function createCaptureAudioContext(): AudioContext {
+  try {
+    return new AudioContext({ sampleRate: TARGET_SAMPLE_RATE });
+  } catch {
+    return new AudioContext();
+  }
+}
+
 function connectSilentProcessor(
   context: AudioContext,
   stream: MediaStream,
   onFrame: (samples: Float32Array) => void,
 ): { source: MediaStreamAudioSourceNode; processor: ScriptProcessorNode; muteGain: GainNode } {
   const source = context.createMediaStreamSource(stream);
-  const processor = context.createScriptProcessor(2048, 1, 1);
+  const bufferSize =
+    context.sampleRate <= 24_000 ? 1024 : context.sampleRate <= 64_000 ? 2048 : 4096;
+  const processor = context.createScriptProcessor(bufferSize, 1, 1);
   // Route through a zero-gain GainNode so ScriptProcessor fires without audible mic feedback.
   const muteGain = context.createGain();
   muteGain.gain.value = 0;
@@ -543,7 +573,7 @@ export class VoiceDictationRecorder {
       return;
     }
     this.stream = stream;
-    const context = new AudioContext();
+    const context = createCaptureAudioContext();
     this.context = context;
     this.sampleRate = context.sampleRate || TARGET_SAMPLE_RATE;
     const nodes = connectSilentProcessor(context, stream, (frame) => {
@@ -642,7 +672,7 @@ export class VoiceChatMonitor {
       return;
     }
     this.stream = stream;
-    const context = new AudioContext();
+    const context = createCaptureAudioContext();
     this.context = context;
     const sampleRate = context.sampleRate || TARGET_SAMPLE_RATE;
     const vad = new VadStateMachine(

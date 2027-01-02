@@ -703,7 +703,7 @@ impl HermesAudioHttpClient {
             let (mut sender, conn) = http1::handshake(io)
                 .await
                 .map_err(|e| HermesError::Transport(format!("audio HTTP handshake failed: {e}")))?;
-            let conn_task = tokio::spawn(async move {
+            let mut conn_task = tokio::spawn(async move {
                 let _ = conn.await;
             });
 
@@ -715,6 +715,7 @@ impl HermesAudioHttpClient {
                 .header("host", host_header)
                 .header("content-type", "application/json")
                 .header("accept", "application/json")
+                .header("connection", "close")
                 .header(NATIVE_HTTP_TICKET_HEADER, minted.ticket.expose())
                 .body(Full::new(Bytes::from(body_bytes)))
                 .map_err(|e| HermesError::Transport(format!("audio HTTP build failed: {e}")))?;
@@ -730,7 +731,13 @@ impl HermesAudioHttpClient {
                 .await
                 .map_err(|e| HermesError::Transport(format!("audio HTTP body read failed: {e}")))?
                 .to_bytes();
-            conn_task.abort();
+            drop(sender);
+            if tokio::time::timeout(Duration::from_millis(150), &mut conn_task)
+                .await
+                .is_err()
+            {
+                conn_task.abort();
+            }
 
             if collected.len() > MAX_HTTP_RESPONSE_BYTES {
                 return Err(HermesError::ContentTooLarge {
@@ -775,6 +782,7 @@ mod tests {
     struct CapturedReq {
         uri: String,
         ticket: Option<String>,
+        connection: Option<String>,
         has_origin: bool,
         body: Value,
     }
@@ -815,6 +823,11 @@ mod tests {
                                 .get(NATIVE_HTTP_TICKET_HEADER)
                                 .and_then(|v| v.to_str().ok())
                                 .map(str::to_owned);
+                            let connection = req
+                                .headers()
+                                .get("connection")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
                             let has_origin = req.headers().contains_key("origin");
                             let bytes = req
                                 .into_body()
@@ -827,6 +840,7 @@ mod tests {
                             let cap = CapturedReq {
                                 uri,
                                 ticket,
+                                connection,
                                 has_origin,
                                 body,
                             };
@@ -972,6 +986,7 @@ mod tests {
         assert_eq!(reqs[2].body["text"], "Hello Pikachu");
         for (i, r) in reqs.iter().enumerate() {
             assert!(!r.has_origin, "Origin header MUST NOT be sent");
+            assert_eq!(r.connection.as_deref(), Some("close"));
             assert_eq!(r.ticket.as_deref(), Some(format!("ticket-{i}").as_str()));
         }
         server.abort();
