@@ -268,6 +268,20 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
       return { transcript: "你好皮卡丘", provider: "local" };
     if (name === "hermes_voice_speak")
       return { data_url: "data:audio/mpeg;base64,SUQz", mime_type: "audio/mpeg", provider: "edge" };
+    if (name === "hermes_voice_set_language")
+      return {
+        available: true,
+        voice_mode_enabled: false,
+        recording: false,
+        speaking: false,
+        level: 0,
+        partial: "",
+        remote: false,
+        provider_label: "local",
+        fee_notice: null,
+        stt_language: "zh",
+        error: null,
+      };
     if (name === "spotlight_set_pinned" || name === "spotlight_set_blur_suppressed") return true;
     return {};
   });
@@ -323,6 +337,7 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
   const spoken = await spotApi.speakAudio?.("你好", "u76ae-u5361-u4e18");
   expect(spoken?.mime_type).toBe("audio/mpeg");
   await ipc.hermesApi.getVoiceState?.();
+  await ipc.hermesApi.setVoiceLanguage?.("zh", "u76ae-u5361-u4e18");
   await spotApi.resizeSpotlight?.(860.4, 412.2, 1.5);
   await spotApi.setSpotlightPinned?.(true);
   await spotApi.setSpotlightBlurSuppressed?.(true);
@@ -356,6 +371,7 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
     "hermes_voice_transcribe",
     "hermes_voice_speak",
     "hermes_voice_disclosure",
+    "hermes_voice_set_language",
     "spotlight_height",
     "spotlight_set_pinned",
     "spotlight_set_blur_suppressed",
@@ -400,6 +416,10 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
   });
   expect(byName.get("hermes_voice_speak")).toEqual({
     text: "你好",
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(byName.get("hermes_voice_set_language")).toEqual({
+    language: "zh",
     profile: "u76ae-u5361-u4e18",
   });
   expect(byName.get("spotlight_height")).toEqual({ height: 413, dpr: 1.5, width: 861 });

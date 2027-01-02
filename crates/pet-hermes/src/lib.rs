@@ -25,10 +25,10 @@ pub use client::{
     HermesClientConfig, ReconnectPolicy,
 };
 pub use discover::{
-    attach_gateway, attach_gateway_with_options, parse_attach_json, parse_hermes_version,
-    parse_service_status_json, probe_hermes, resolve_hermes_binary, validate_gateway_ws_url,
-    validate_profile_name, AttachOptions, AttachResult, GatewayEndpointInfo, GatewayServiceStatus,
-    HermesProbe,
+    attach_gateway, attach_gateway_with_options, normalize_hermes_stt_language, parse_attach_json,
+    parse_hermes_version, parse_service_status_json, probe_hermes, resolve_hermes_binary,
+    set_hermes_stt_language_cli, validate_gateway_ws_url, validate_profile_name, AttachOptions,
+    AttachResult, GatewayEndpointInfo, GatewayServiceStatus, HermesProbe,
 };
 pub use error::{
     HermesError, RpcError, HERMES_ALREADY_EXISTS_CODE, HERMES_NOT_FOUND_CODE,

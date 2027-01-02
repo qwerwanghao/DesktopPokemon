@@ -151,7 +151,7 @@ it.skipIf(!existsSync(chrome))(
   {name:"default",display_name:"默认",model:"claude-sonnet-4",provider:"anthropic",description:"通用助手",skill_count:4,is_default:true,has_soul:true,last_session_preview:null},
   {name:"u76ae-u5361-u4e18",display_name:"皮卡丘",model:"gpt-5",provider:"openai",description:"元气伙伴",skill_count:6,is_default:false,has_soul:true,last_session_preview:"刚刚聊完 Rust"}
  ];
- data.hermes_voice_disclosure={available:true,voice_mode_enabled:false,recording:false,speaking:false,level:0,partial:"",remote:false,provider_label:null,fee_notice:null,details:null,error:null};
+ data.hermes_voice_disclosure={available:true,voice_mode_enabled:false,recording:false,speaking:false,level:0,partial:"",remote:false,provider_label:null,fee_notice:null,stt_language:"zh",details:null,error:null};
  window.boundsLog=[];
  window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_,id)=>host.delete(id)};
    window.toggles=[];window.cursor=[0.5,0.5];window.stageValues=data.settings.stage;
@@ -268,6 +268,10 @@ it.skipIf(!existsSync(chrome))(
     if(op==="hermes_voice_speak"){
       return {data_url:"data:audio/mpeg;base64,SUQz",mime_type:"audio/mpeg",provider:"edge"};
     }
+    if(op==="hermes_voice_set_language"){
+      data.hermes_voice_disclosure={...data.hermes_voice_disclosure,stt_language:args.language==="auto"?"":args.language};
+      return data.hermes_voice_disclosure;
+    }
     if(op==="hermes_prompt_submit"){window.lastPrompt=args;return {queued:false}}
     if(op==="open_dashboard_tab"){window.lastTab=args.tab;return null}
     if(op==="open_spotlight"){window.lastOpenSpotlight=args;return null}
@@ -292,6 +296,7 @@ it.skipIf(!existsSync(chrome))(
     addEventListener:()=>{},
     removeEventListener:()=>{},
     getUserMedia:async()=>{
+      if(window.micDelayMs){await new Promise(r=>setTimeout(r,window.micDelayMs));}
       if(window.micShouldFail){const e=new Error("denied");e.name="NotFoundError";throw e;}
       return {getTracks:()=>[{stop:()=>{window.mockMediaTracksStopped++}}]};
     },
@@ -487,7 +492,7 @@ it.skipIf(!existsSync(chrome))(
           disclosureCount: disclosures.length,
           allCollapsed: disclosures.every((b) => b.getAttribute("aria-expanded") === "false"),
           segCount: segBtns.length,
-          segAllSingleLine: segWraps.length === 2 && segWraps.every((n) => n === 1),
+          segAllSingleLine: segWraps.length === 5 && segWraps.every((n) => n === 1),
           hasFeedback: !!feedback,
           hasResetBtn: !!resetBtn,
           overlapsReset,
@@ -512,7 +517,7 @@ it.skipIf(!existsSync(chrome))(
         hasMaple: false,
         disclosureCount: 3,
         allCollapsed: true,
-        segCount: 2,
+        segCount: 5,
         segAllSingleLine: true,
         hasFeedback: true,
         hasResetBtn: true,
@@ -887,6 +892,25 @@ it.skipIf(!existsSync(chrome))(
       await evaluate('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
       await until('!document.querySelector(".chat-voice-dock")');
       expect(await evaluate('operations.filter(op=>op==="hide_spotlight").length')).toBe(hidesBeforeVoiceChat);
+
+      // Entering dictation immediately after Voice Chat with slow Bluetooth mic reopen (700ms)
+      // and releasing pointer after 450ms MUST NOT abort with "录音太短".
+      await evaluate("window.micDelayMs=700");
+      await evaluate(`(() => {
+        const btn = document.querySelector(".chat-mic-btn");
+        btn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }));
+      })()`);
+      await until('document.body.innerText.includes("正在开启麦克风")');
+      await delay(450);
+      await evaluate(`(() => {
+        const btn = document.querySelector(".chat-mic-btn");
+        btn.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1 }));
+      })()`);
+      await until('!!document.querySelector(".chat-dictation-strip[data-phase=\\"recording\\"]")');
+      expect(await evaluate('document.body.innerText.includes("录音太短")')).toBe(false);
+      await click('.chat-dictation-strip button:not(.primary)');
+      await until('!document.querySelector(".chat-dictation-strip")');
+      await evaluate("window.micDelayMs=0");
 
       // Streaming turn + tool events (tool chips MUST stay hidden) + pin vs blur-hide.
       await evaluate(`emit("hermes-event",{type:"message_start",session_id:"sess-bot-1",message_id:"m-1",profile:"u76ae-u5361-u4e18"})`);

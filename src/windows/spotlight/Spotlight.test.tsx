@@ -643,6 +643,93 @@ describe("Voice input, continuous voice chat mode, and Bluetooth hot-plug recove
     ).toBe(DEFAULT_MIC_FALLBACK_NOTICE);
   });
 
+  it("preserves live recording/voice-chat phase when devicechange returns read-only backend disclosure", () => {
+    const activeRecording: HermesVoiceState = {
+      available: true,
+      recording: true,
+      speaking: false,
+      phase: "recording",
+      voice_mode_enabled: false,
+      level: 0.42,
+      elapsed_ms: 1800,
+      partial: "",
+      remote: false,
+      provider_label: "local",
+      fee_notice: null,
+      stt_language: "en",
+      error: null,
+    };
+    const backendDisclosure: HermesVoiceState = {
+      available: true,
+      recording: false,
+      speaking: false,
+      phase: "idle",
+      voice_mode_enabled: false,
+      level: 0,
+      elapsed_ms: 0,
+      partial: "",
+      remote: true,
+      provider_label: "local / edge:zh-CN-XiaoxiaoNeural",
+      fee_notice: "远程计费提示",
+      stt_language: "zh",
+      error: null,
+    };
+    const merged = applyVoiceHotPlugState(activeRecording, true, backendDisclosure, true);
+    expect(merged.recording).toBe(true);
+    expect(merged.phase).toBe("recording");
+    expect(merged.level).toBe(0.42);
+    expect(merged.elapsed_ms).toBe(1800);
+    expect(merged.remote).toBe(true);
+    expect(merged.stt_language).toBe("zh");
+    expect(merged.provider_label).toBe("local / edge:zh-CN-XiaoxiaoNeural");
+  });
+
+  it("renders starting dictation state with disabled 完成 button and hides ghost empty assistant bubbles", () => {
+    const startingHtml = renderToStaticMarkup(
+      <VoiceComposerBar
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        voice={{
+          available: true,
+          recording: false,
+          speaking: false,
+          phase: "starting",
+          voice_mode_enabled: false,
+          level: 0,
+          elapsed_ms: 0,
+          partial: "",
+          remote: false,
+          provider_label: "local",
+          fee_notice: null,
+          error: null,
+        }}
+        onDictationStart={vi.fn()}
+        onDictationFinish={vi.fn()}
+        onDictationCancel={vi.fn()}
+      />,
+    );
+    expect(startingHtml).toContain("正在开启麦克风…");
+    expect(startingHtml).toMatch(/<button[^>]*disabled[^>]*>准备中…<\/button>/);
+    expect(startingHtml).toMatch(/<button type="button">取消<\/button>/);
+
+    const streamHtml = renderToStaticMarkup(
+      <Spotlight
+        pet="pikachu"
+        initialStatus={CONNECTED_STATUS}
+        initialSettings={CONNECTED_SETTINGS}
+        initialMessages={[
+          { id: "m-empty-done", role: "assistant", content: "", created_at: 1, streaming: false },
+          { id: "m-empty-stream", role: "assistant", content: "", created_at: 2, streaming: true },
+          { id: "m-ok", role: "assistant", content: "皮卡你好", created_at: 3, streaming: false },
+        ]}
+      />,
+    );
+    expect(streamHtml).not.toContain("（空回复）");
+    expect(streamHtml).toContain("正在思考…");
+    expect(streamHtml).toContain("皮卡你好");
+  });
+
   it("probes audioinput devices (including pre-permission unlabeled entries) and watches devicechange", async () => {
     const listeners = new Set<() => void>();
     const enumerateDevices = vi

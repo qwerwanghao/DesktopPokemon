@@ -61,7 +61,7 @@ const ATTACHMENT_KIND_BADGE: Record<HermesAttachment["kind"], string> = {
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 export const TEXTAREA_MIN_HEIGHT_PX = 28;
 export const TEXTAREA_MAX_HEIGHT_PX = 148;
-export const MIC_HOLD_THRESHOLD_MS = 350;
+export const MIC_HOLD_THRESHOLD_MS = 600;
 export const DEFAULT_MIC_FALLBACK_NOTICE =
   "麦克风暂时不可用，接上耳机或麦克风后会自动恢复，也可以直接打字。";
 
@@ -218,6 +218,25 @@ export function applyVoiceHotPlugState(
   probed?: HermesVoiceState | null,
   fromDeviceChange = false,
 ): HermesVoiceState {
+  if (
+    micDetected &&
+    (prev.voice_mode_enabled || prev.recording || (prev.phase && prev.phase !== "idle"))
+  ) {
+    const patch: Partial<HermesVoiceState> = {};
+    if (probed) {
+      patch.remote = probed.remote;
+      patch.provider_label = probed.provider_label;
+      patch.fee_notice = probed.fee_notice;
+      if (probed.details !== undefined) patch.details = probed.details;
+      if (probed.stt_language !== undefined) patch.stt_language = probed.stt_language;
+    }
+    return {
+      ...prev,
+      ...patch,
+      available: true,
+      error: prev.error && isMicUnavailableError(prev.error) ? null : prev.error,
+    };
+  }
   const base: HermesVoiceState = probed ? { ...prev, ...probed } : { ...prev };
   if (micDetected) {
     const probedHasNonMicError = Boolean(probed?.error && !isMicUnavailableError(probed.error));
@@ -603,6 +622,14 @@ export function MessageStreamView({
 
         const msgPet = sanitizePetId(msg.pet_id ?? pet);
         const isSpeaking = speakingMessageId === msg.id;
+        if (
+          !msg.streaming &&
+          !msg.content.trim() &&
+          !msg.error &&
+          (!showTools || !msg.tools || msg.tools.length === 0)
+        ) {
+          return null;
+        }
 
         return (
           <div key={msg.id} className="chat-row chat-row-assistant" data-pet={msgPet}>
@@ -749,11 +776,12 @@ export function VoiceComposerBar({
   const [dragging, setDragging] = useState(false);
 
   const phase = voice?.phase ?? (voice?.recording ? "recording" : voice?.speaking ? "speaking" : "idle");
+  const starting = phase === "starting";
   const recording = phase === "recording" || phase === "capturing";
   const transcribing = phase === "transcribing";
   const voiceModeEnabled = Boolean(voice?.voice_mode_enabled);
   const muted = Boolean(voice?.muted);
-  const dictationActive = !voiceModeEnabled && (phase === "recording" || phase === "transcribing");
+  const dictationActive = !voiceModeEnabled && (starting || phase === "recording" || phase === "transcribing");
   const level = Math.max(0, Math.min(1, voice?.level ?? 0));
   const fallbackNotice = formatVoiceFallbackNotice(voice);
   const elapsedLabel = formatElapsedTime(voice?.elapsed_ms ?? 0);
@@ -822,6 +850,13 @@ export function VoiceComposerBar({
       releaseFilePickerGuard.current();
     };
   }, []);
+
+  useEffect(() => {
+    if (voiceModeEnabled || phase === "idle") {
+      micPressStartedAtRef.current = null;
+      micStopOnReleaseRef.current = false;
+    }
+  }, [voiceModeEnabled, phase]);
 
   // Auto-resize textarea smoothly (1 line min, 148px max, zero scrollbar arrows below max height).
   useLayoutEffect(() => {
@@ -995,9 +1030,11 @@ export function VoiceComposerBar({
   const micHint =
     voice?.available === false
       ? "点击重试麦克风（接上耳机或麦克风后会自动恢复）"
-      : phase === "recording"
-        ? "点击完成听写，或按 Enter 结束"
-        : phase === "transcribing"
+      : starting
+        ? "正在开启麦克风…"
+        : phase === "recording"
+          ? "点击完成听写，或按 Enter 结束"
+          : phase === "transcribing"
           ? "正在识别语音…"
           : voice?.remote
             ? "点击开始听写，或按住说话（将上传至远程识别服务，可能计费）"
@@ -1113,12 +1150,12 @@ export function VoiceComposerBar({
           </span>
           <span className="chat-voice-elapsed">{elapsedLabel}</span>
           <span className="chat-voice-partial">
-            {transcribing
-              ? "正在识别语音…"
-              : voice?.partial
-                ? voice.partial
-                : micPressStartedAtRef.current !== null
-                  ? "按住说话中… 松开结束转写"
+            {starting
+              ? "正在开启麦克风…"
+              : transcribing
+                ? "正在识别语音…"
+                : voice?.partial
+                  ? voice.partial
                   : "正在听写… 说完点完成，或按 Enter 结束"}
           </span>
           <span className="chat-voice-banner-actions">
@@ -1139,14 +1176,14 @@ export function VoiceComposerBar({
               <button
                 type="button"
                 className="primary"
-                disabled={transcribing}
+                disabled={starting || transcribing}
                 onClick={() => {
                   micPressStartedAtRef.current = null;
                   micStopOnReleaseRef.current = false;
                   onDictationFinish();
                 }}
               >
-                {transcribing ? "识别中…" : "完成"}
+                {starting ? "准备中…" : transcribing ? "识别中…" : "完成"}
               </button>
             )}
           </span>
@@ -1382,12 +1419,19 @@ export function VoiceComposerBar({
               className="chat-icon-btn chat-mic-btn"
               data-recording={phase === "recording" ? "true" : undefined}
               data-unavailable={voice?.available === false ? "true" : undefined}
-              aria-pressed={phase === "recording"}
-              aria-label={phase === "recording" ? "结束听写" : "语音输入"}
+              aria-pressed={starting || phase === "recording"}
+              aria-label={phase === "recording" ? "结束听写" : starting ? "正在开启麦克风" : "语音输入"}
               title={micHint}
-              disabled={disabled || transcribing || (streaming && !recording)}
+              disabled={disabled || starting || transcribing || (streaming && !recording)}
               onPointerDown={(e) => {
-                if (e.button !== 0 || disabled || transcribing || (streaming && !recording)) return;
+                if (e.button !== 0 || disabled || starting || transcribing || (streaming && !recording)) {
+                  return;
+                }
+                try {
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                } catch {
+                  // Ignore synthetic pointer events without active pointer ids.
+                }
                 if (phase === "recording") {
                   micStopOnReleaseRef.current = true;
                   return;
@@ -1396,29 +1440,30 @@ export function VoiceComposerBar({
                 micPressStartedAtRef.current = Date.now();
                 onDictationStart();
               }}
-              onPointerUp={() => {
+              onPointerUp={(e) => {
+                try {
+                  e.currentTarget.releasePointerCapture?.(e.pointerId);
+                } catch {
+                  // Ignore synthetic pointer events without active pointer ids.
+                }
                 if (micStopOnReleaseRef.current) {
                   micStopOnReleaseRef.current = false;
                   micPressStartedAtRef.current = null;
                   onDictationFinish?.();
                   return;
                 }
-                const startedAt = micPressStartedAtRef.current;
                 micPressStartedAtRef.current = null;
-                if (startedAt !== null && Date.now() - startedAt >= MIC_HOLD_THRESHOLD_MS) {
+                if (phase === "recording" && (voice?.elapsed_ms ?? 0) >= MIC_HOLD_THRESHOLD_MS) {
                   onDictationFinish?.();
                 }
               }}
               onPointerCancel={() => {
-                if (micPressStartedAtRef.current !== null) {
-                  micPressStartedAtRef.current = null;
-                  micStopOnReleaseRef.current = false;
-                  onDictationCancel?.();
-                }
+                micPressStartedAtRef.current = null;
+                micStopOnReleaseRef.current = false;
               }}
               onClick={(e) => {
                 // Handle keyboard activation (Enter/Space emits detail === 0).
-                if (e.detail !== 0 || disabled || transcribing) return;
+                if (e.detail !== 0 || disabled || starting || transcribing) return;
                 if (phase === "recording") {
                   onDictationFinish?.();
                 } else if (!streaming) {

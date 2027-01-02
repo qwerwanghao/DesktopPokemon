@@ -569,12 +569,15 @@ export function Spotlight({
     );
   }, [client]);
 
+  const currentVoicePhase = (): VoicePhase => voicePhaseRef.current;
+
   const setVoicePhase = useCallback(
     (phase: VoicePhase, patch: Partial<HermesVoiceState> = {}) => {
       voicePhaseRef.current = phase;
       const isRecording = phase === "recording" || phase === "capturing";
       const isSpeaking = phase === "speaking";
-      voiceActiveRef.current = voiceModeEnabledRef.current || isRecording || phase === "transcribing";
+      voiceActiveRef.current =
+        voiceModeEnabledRef.current || isRecording || phase === "starting" || phase === "transcribing";
       setVoice((prev) => ({
         ...prev,
         ...patch,
@@ -948,7 +951,7 @@ export function Spotlight({
           stopAllVoice(true);
           return;
         }
-        if (voicePhaseRef.current === "recording") {
+        if (voicePhaseRef.current === "starting" || voicePhaseRef.current === "recording") {
           e.preventDefault();
           dictationRef.current?.stop(true);
           setVoicePhase("idle", { level: 0, elapsed_ms: 0, partial: "" });
@@ -1482,6 +1485,13 @@ export function Spotlight({
   const finishDictationRef = useRef<() => Promise<void>>(async () => {});
 
   async function handleDictationStart() {
+    if (
+      voicePhaseRef.current === "starting" ||
+      voicePhaseRef.current === "recording" ||
+      voicePhaseRef.current === "transcribing"
+    ) {
+      return;
+    }
     if (!client.transcribeAudio) {
       setVoice((prev) => ({
         ...prev,
@@ -1494,7 +1504,7 @@ export function Spotlight({
     setSpeakingMessageId(null);
     micPermissionPendingRef.current = true;
     void syncBlurSuppressed();
-    setVoicePhase("recording", {
+    setVoicePhase("starting", {
       available: true,
       level: 0,
       elapsed_ms: 0,
@@ -1520,6 +1530,20 @@ export function Spotlight({
           void finishDictationRef.current();
         },
       });
+      if (
+        currentVoicePhase() === "starting" &&
+        !voiceModeEnabledRef.current &&
+        dictationRef.current?.isActive
+      ) {
+        setVoicePhase("recording", {
+          available: true,
+          level: 0,
+          elapsed_ms: 0,
+          error: null,
+        });
+      } else if (!voiceModeEnabledRef.current) {
+        dictationRef.current?.stop(true);
+      }
     } catch (e) {
       dictationRef.current?.stop(true);
       setVoicePhase("idle", {
@@ -1535,6 +1559,9 @@ export function Spotlight({
   }
 
   async function handleDictationFinish() {
+    if (voicePhaseRef.current !== "recording") {
+      return;
+    }
     const wav = dictationRef.current?.stop(false) ?? null;
     if (!wav) {
       setVoicePhase("idle", {

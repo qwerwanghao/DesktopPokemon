@@ -586,6 +586,7 @@ const PREVIEW_HERMES_VOICE: HermesVoiceState = {
   provider_label: null,
   fee_notice: null,
   error: null,
+  stt_language: null,
   voice_mode_enabled: false,
   details: null,
 };
@@ -742,11 +743,22 @@ export function createHermesApi(target: "main" | "spotlight" = "main"): HermesCl
         extraValue,
       }).catch(packFailure);
     },
-    async getVoiceState() {
+    async getVoiceState(profile) {
       return (
-        (await call<HermesVoiceState>("hermes_voice_disclosure").catch(packFailure)) ?? {
+        (await call<HermesVoiceState>(
+          "hermes_voice_disclosure",
+          profile ? { profile } : {},
+        ).catch(packFailure)) ?? {
           ...PREVIEW_HERMES_VOICE,
         }
+      );
+    },
+    async setVoiceLanguage(language, profile) {
+      return requireNative(
+        await call<HermesVoiceState>("hermes_voice_set_language", {
+          language,
+          profile,
+        }).catch(packFailure),
       );
     },
     async warmVoice(profile) {

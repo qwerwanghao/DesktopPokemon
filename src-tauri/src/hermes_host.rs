@@ -189,6 +189,8 @@ pub(super) struct UiHermesVoiceState {
     pub remote: bool,
     pub provider_label: Option<String>,
     pub fee_notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stt_language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
     pub error: Option<String>,
@@ -206,6 +208,7 @@ impl Default for UiHermesVoiceState {
             remote: false,
             provider_label: None,
             fee_notice: None,
+            stt_language: None,
             details: None,
             error: None,
         }
@@ -2855,6 +2858,7 @@ fn apply_voice_config_disclosure(
     provider_label: Option<String>,
     fee_notice: Option<String>,
     details: Option<String>,
+    stt_language: Option<String>,
 ) {
     // Browser `enumerateDevices` determines local mic availability; backend only supplies
     // pure config disclosure (never invoking `voice.toggle` / PortAudio inside Hermes).
@@ -2863,6 +2867,7 @@ fn apply_voice_config_disclosure(
     inner.voice_state.provider_label = provider_label;
     inner.voice_state.fee_notice = fee_notice;
     inner.voice_state.details = details;
+    inner.voice_state.stt_language = stt_language;
     inner.voice_state.error = None;
 }
 
@@ -3021,11 +3026,73 @@ pub(super) async fn hermes_voice_disclosure(
         (!parts.is_empty()).then(|| parts.join(" / "))
     });
     let details = provider_label.clone();
+    let stt_language = disclosure.as_ref().and_then(|d| d.stt_language.clone());
     let fee_notice = remote
         .then(|| "当前 Hermes 配置使用远程语音服务，录音片段可能上传至云端并产生费用。".into());
 
     let mut inner = host.state.lock().await;
-    apply_voice_config_disclosure(&mut inner, remote, provider_label, fee_notice, details);
+    apply_voice_config_disclosure(
+        &mut inner,
+        remote,
+        provider_label,
+        fee_notice,
+        details,
+        stt_language,
+    );
+    Ok(inner.voice_state.clone())
+}
+
+#[tauri::command]
+pub(super) async fn hermes_voice_set_language(
+    window: WebviewWindow,
+    language: String,
+    profile: Option<String>,
+) -> Result<UiHermesVoiceState> {
+    require_hermes_caller(&window)?;
+    let host = window.state::<HermesHost>();
+    let (client, conn_profile) = host.require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let prof = profile_opt(target);
+
+    let normalized = pet_hermes::set_hermes_stt_language_cli(None, prof, &language)
+        .await
+        .map_err(|e| map_hermes_error(&e))?;
+
+    let disclosure = client.inspect_voice_disclosure(prof).await.ok();
+    let remote = disclosure.as_ref().is_some_and(|d| {
+        d.stt_locality == VoiceProviderLocality::Remote
+            || d.tts_locality == VoiceProviderLocality::Remote
+    });
+    let provider_label = disclosure.as_ref().and_then(|d| {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(stt) = d.stt_provider.as_deref().filter(|s| !s.trim().is_empty()) {
+            parts.push(stt.to_owned());
+        }
+        if let Some(tts) = d.tts_provider.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(voice) = d.tts_voice.as_deref().filter(|s| !s.trim().is_empty()) {
+                parts.push(format!("{tts}:{voice}"));
+            } else {
+                parts.push(tts.to_owned());
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(" / "))
+    });
+    let details = provider_label.clone();
+    let fee_notice = remote
+        .then(|| "当前 Hermes 配置使用远程语音服务，录音片段可能上传至云端并产生费用。".into());
+
+    let mut inner = host.state.lock().await;
+    apply_voice_config_disclosure(
+        &mut inner,
+        remote,
+        provider_label,
+        fee_notice,
+        details,
+        Some(normalized),
+    );
     Ok(inner.voice_state.clone())
 }
 
@@ -3397,11 +3464,13 @@ mod tests {
             Some("local / edge:en-US-AriaNeural".into()),
             Some("远程计费提示".into()),
             Some("local / edge:en-US-AriaNeural".into()),
+            Some("zh".into()),
         );
         assert!(inner.voice_state.available);
         assert!(inner.voice_state.remote);
         assert!(!inner.voice_state.voice_mode_enabled);
         assert_eq!(inner.voice_state.error, None);
+        assert_eq!(inner.voice_state.stt_language.as_deref(), Some("zh"));
         assert_eq!(
             inner.voice_state.provider_label.as_deref(),
             Some("local / edge:en-US-AriaNeural")

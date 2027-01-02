@@ -563,6 +563,10 @@ export class VoiceDictationRecorder {
     return this.active;
   }
 
+  get elapsedRecordingMs(): number {
+    return this.active && this.startedAt > 0 ? Math.max(0, Date.now() - this.startedAt) : 0;
+  }
+
   async start(options: VoiceDictationOptions = {}): Promise<void> {
     this.stop(true);
     const gen = ++this.generation;
@@ -814,9 +818,12 @@ function speakWithSystemSynthesis(text: string, isCancelled: () => boolean): Pro
 export class VoiceSpeechPlayer {
   private currentAudio: HTMLAudioElement | null = null;
   private generation = 0;
+  private speakingActive = false;
 
   stop(): void {
     this.generation += 1;
+    const hadActiveSpeech = this.speakingActive;
+    this.speakingActive = false;
     if (this.currentAudio) {
       this.currentAudio.onended = null;
       this.currentAudio.onerror = null;
@@ -825,10 +832,13 @@ export class VoiceSpeechPlayer {
       this.currentAudio = null;
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // Ignore browser cancel errors during teardown.
+      const synth = window.speechSynthesis;
+      if (hadActiveSpeech || synth.speaking || synth.pending) {
+        try {
+          synth.cancel();
+        } catch {
+          // Ignore browser cancel errors during teardown.
+        }
       }
     }
   }
@@ -850,13 +860,16 @@ export class VoiceSpeechPlayer {
         if (!res?.data_url) {
           throw new Error("Hermes 未返回可播放音频");
         }
+        this.speakingActive = true;
         await playDataUrl(res.data_url, isCancelled, (audio) => {
           this.currentAudio = audio;
         });
         this.currentAudio = null;
+        if (!isCancelled()) this.speakingActive = false;
         return { source: "hermes", notice: null };
       } catch (err) {
         this.currentAudio = null;
+        if (!isCancelled()) this.speakingActive = false;
         if (isCancelled()) return { source: "hermes", notice: null };
         primaryError = err;
       }
@@ -865,9 +878,12 @@ export class VoiceSpeechPlayer {
     const fallbackNotice = "Hermes 语音播报暂不可用，已用系统本地朗读";
     try {
       options.onFallback?.(fallbackNotice);
+      this.speakingActive = true;
       await speakWithSystemSynthesis(cleaned, isCancelled);
+      if (!isCancelled()) this.speakingActive = false;
       return { source: "system_fallback", notice: fallbackNotice };
     } catch (fallbackErr) {
+      if (!isCancelled()) this.speakingActive = false;
       if (isCancelled()) return { source: "system_fallback", notice: null };
       if (primaryError instanceof Error) {
         throw primaryError;

@@ -186,6 +186,10 @@ describe("Hermes dashboard hub", () => {
     expect(html).toContain("重置内置记忆");
 
     expect(html).toContain("语音与交互偏好");
+    expect(html).toContain("语音识别语言（Hermes STT）");
+    expect(html).toContain("中文");
+    expect(html).toContain("自动");
+    expect(html).toContain("英文");
     expect(html).toContain("先填入输入框编辑");
     expect(html).toContain("识别后直接发送");
     expect(html).toContain("自动朗读回答");
@@ -234,5 +238,47 @@ describe("Hermes dashboard hub", () => {
     expect(friendlyProfileName({ name: "u76ae-u5361-u4e18", display_name: "皮卡丘" })).toBe("皮卡丘");
     expect(friendlyProfileName({ name: "coding-helper", display_name: "代码助手" })).toBe("代码助手");
     expect(friendlyProfileName({ name: "coding-helper", display_name: "" })).toBe("coding-helper");
+  });
+
+  it("warns when Hermes STT language is forced to English and enables language switcher", () => {
+    const status: HermesStatus = {
+      enabled: true,
+      installed: true,
+      version: "1.1.2",
+      gateway_state: "running",
+      connection_state: "connected",
+      active_profile: "u76ae-u5361-u4e18",
+      error: null,
+      mcp_bridge_running: true,
+    };
+    const settings: HermesSettings = {
+      ...DEFAULT_HERMES_SETTINGS,
+      enabled: true,
+      pet_profiles: { pikachu: "u76ae-u5361-u4e18" },
+    };
+    const setVoiceLanguage = vi.fn();
+    const html = renderToStaticMarkup(
+      <Hermes
+        api={{ ...mockApi(), setVoiceLanguage }}
+        initialStatus={status}
+        initialSettings={settings}
+        initialProfiles={PROFILES}
+        initialPersona={PERSONA}
+        initialVoiceState={{
+          available: true,
+          recording: false,
+          speaking: false,
+          level: 0,
+          partial: "",
+          remote: false,
+          provider_label: "local",
+          fee_notice: null,
+          stt_language: "en",
+          error: null,
+        }}
+      />,
+    );
+    expect(html).toContain("当前仅英文");
+    expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>英文<\/button>/);
   });
 });

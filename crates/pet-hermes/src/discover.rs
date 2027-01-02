@@ -582,6 +582,72 @@ fn last_json_line(stdout: &str) -> Result<&str, HermesError> {
         })
 }
 
+/// Validate and normalize a Hermes STT language code against the UI allowlist:
+/// `"zh"` -> `"zh"`, `"en"` -> `"en"`, `""` / `"auto"` -> `""` (auto-detect).
+pub fn normalize_hermes_stt_language(raw: &str) -> Result<&'static str, HermesError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "zh" => Ok("zh"),
+        "en" => Ok("en"),
+        "" | "auto" => Ok(""),
+        other => Err(HermesError::CommandFailed {
+            exit_code: None,
+            message: format!("unsupported STT language '{other}'; expected zh, en, or auto"),
+        }),
+    }
+}
+
+/// Set `stt.language` for the given Hermes profile (or default) via `hermes config set`,
+/// and best-effort clear any `stt.local.language` override so the chosen language takes effect.
+pub async fn set_hermes_stt_language_cli(
+    binary_override: Option<&Path>,
+    profile: Option<&str>,
+    language: &str,
+) -> Result<String, HermesError> {
+    let normalized = normalize_hermes_stt_language(language)?;
+    let binary = resolve_hermes_binary(binary_override)?;
+    let mut prefix: Vec<String> = Vec::new();
+    if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_profile_name(p)?;
+        if valid != "default" {
+            prefix.push("-p".into());
+            prefix.push(valid.into());
+        }
+    }
+
+    let mut args = prefix.clone();
+    args.extend([
+        "config".into(),
+        "set".into(),
+        "stt.language".into(),
+        normalized.into(),
+    ]);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_hermes_command(&binary, &arg_refs, Duration::from_secs(15)).await?;
+    if out.exit_code != Some(0) {
+        return Err(HermesError::CommandFailed {
+            exit_code: out.exit_code,
+            message: if out.stderr.trim().is_empty() {
+                out.stdout.trim().to_string()
+            } else {
+                out.stderr.trim().to_string()
+            },
+        });
+    }
+
+    // Best-effort clear any per-provider local override so `stt.language` applies cleanly.
+    let mut clear_args = prefix;
+    clear_args.extend([
+        "config".into(),
+        "set".into(),
+        "stt.local.language".into(),
+        "".into(),
+    ]);
+    let clear_refs: Vec<&str> = clear_args.iter().map(String::as_str).collect();
+    let _ = run_hermes_command(&binary, &clear_refs, Duration::from_secs(10)).await;
+
+    Ok(normalized.to_owned())
+}
+
 pub(crate) struct CommandOutput {
     pub exit_code: Option<i32>,
     pub stdout: String,
@@ -748,5 +814,18 @@ mod tests {
             validate_gateway_ws_url("http://127.0.0.1:8642/api/ws"),
             Err(HermesError::InvalidUrl(_))
         ));
+    }
+
+    #[test]
+    fn stt_language_allowlist_validates_strictly() {
+        assert_eq!(normalize_hermes_stt_language("zh").unwrap(), "zh");
+        assert_eq!(normalize_hermes_stt_language("ZH ").unwrap(), "zh");
+        assert_eq!(normalize_hermes_stt_language("en").unwrap(), "en");
+        assert_eq!(normalize_hermes_stt_language("auto").unwrap(), "");
+        assert_eq!(normalize_hermes_stt_language("").unwrap(), "");
+        assert_eq!(normalize_hermes_stt_language("   ").unwrap(), "");
+        assert!(normalize_hermes_stt_language("--inject").is_err());
+        assert!(normalize_hermes_stt_language("fr").is_err());
+        assert!(normalize_hermes_stt_language("zh-CN").is_err());
     }
 }

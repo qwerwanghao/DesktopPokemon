@@ -12,6 +12,8 @@ import {
   type HermesProfile,
   type HermesSettings,
   type HermesStatus,
+  type HermesSttLanguage,
+  type HermesVoiceState,
 } from "../shared/hermesTypes";
 import { PetAvatar } from "../shared/icons";
 import { Confirm, Disclosure, Segments, Tag } from "./shared";
@@ -23,6 +25,7 @@ export interface HermesProps {
   initialProfiles?: HermesProfile[];
   initialPersona?: HermesPersonaMemory | null;
   initialSelectedProfile?: string;
+  initialVoiceState?: HermesVoiceState | null;
   onOpenChat?: () => void;
   onAnnounce?: (msg: { text: string; error?: boolean } | undefined) => void;
 }
@@ -73,6 +76,7 @@ export function Hermes({
   initialProfiles = [],
   initialPersona = null,
   initialSelectedProfile,
+  initialVoiceState = null,
   onOpenChat,
   onAnnounce,
 }: HermesProps) {
@@ -94,6 +98,8 @@ export function Hermes({
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
   const [savingSoul, setSavingSoul] = useState(false);
+  const [savingLang, setSavingLang] = useState(false);
+  const [voiceState, setVoiceState] = useState<HermesVoiceState | null>(initialVoiceState);
   const [localError, setLocalError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -112,6 +118,9 @@ export function Hermes({
   const loadedConnectedRef = useRef(false);
   const activeProfileRef = useRef<string | undefined>(status.active_profile ?? undefined);
   activeProfileRef.current = status.active_profile ?? undefined;
+  const voiceProfile = selectedProfile || status.active_profile || "default";
+  const sttLanguageRaw = (voiceState?.stt_language ?? "").trim().toLowerCase();
+  const sttLanguageIndex = sttLanguageRaw === "zh" ? 0 : sttLanguageRaw === "en" ? 2 : 1;
 
   function notify(text: string, isError = false) {
     setFeedback(isError ? null : text);
@@ -202,6 +211,20 @@ export function Hermes({
     };
   }, [api, isConnected]);
 
+  useEffect(() => {
+    if (!api?.getVoiceState || !isConnected) return;
+    let alive = true;
+    void api
+      .getVoiceState(voiceProfile)
+      .then((next) => {
+        if (alive) setVoiceState(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [api, isConnected, voiceProfile]);
+
   async function handleProbe() {
     if (!api) return;
     setProbing(true);
@@ -258,6 +281,22 @@ export function Hermes({
       notify(userMessage(e, "切换 Hermes 状态失败。"), true);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleSaveVoiceLanguage(language: HermesSttLanguage) {
+    if (!api?.setVoiceLanguage) return;
+    setSavingLang(true);
+    setLocalError(null);
+    try {
+      const next = await api.setVoiceLanguage(language, voiceProfile);
+      setVoiceState(next);
+      const label = language === "zh" ? "中文" : language === "en" ? "英文" : "自动检测";
+      notify(`已将「${profileLabel(voiceProfile)}」的语音识别语言设为${label}。`);
+    } catch (e) {
+      notify(userMessage(e, "切换语音识别语言失败。"), true);
+    } finally {
+      setSavingLang(false);
     }
   }
 
@@ -759,6 +798,29 @@ export function Hermes({
             <h2 id="hermes-voice-title">语音与交互偏好</h2>
 
             <div className="stack" style={{ gap: "10px" }}>
+              <div className="spread">
+                <div style={{ display: "grid", gap: "2px" }}>
+                  <div className="actions">
+                    <strong>语音识别语言（Hermes STT）</strong>
+                    {sttLanguageRaw === "en" && <Tag tone="warn">当前仅英文</Tag>}
+                  </div>
+                  <small>
+                    Hermes 默认强制英文识别（en），中文场景建议设为「中文」或「自动」；当前作用于「
+                    {profileLabel(voiceProfile)}」。
+                  </small>
+                </div>
+                <Segments
+                  label="语音识别语言"
+                  names={["中文", "自动", "英文"]}
+                  current={sttLanguageIndex}
+                  disabled={busy || savingLang || !api?.setVoiceLanguage}
+                  select={(i) => {
+                    const code: HermesSttLanguage = i === 0 ? "zh" : i === 2 ? "en" : "auto";
+                    void handleSaveVoiceLanguage(code);
+                  }}
+                />
+              </div>
+
               <div className="spread">
                 <div style={{ display: "grid", gap: "2px" }}>
                   <strong>语音识别结果处理</strong>

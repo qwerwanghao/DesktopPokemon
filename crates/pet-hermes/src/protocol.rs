@@ -1110,6 +1110,8 @@ pub enum VoiceProviderLocality {
 pub struct VoicePrivacyDisclosure {
     pub stt_enabled: Option<bool>,
     pub stt_provider: Option<String>,
+    #[serde(default)]
+    pub stt_language: Option<String>,
     pub stt_locality: VoiceProviderLocality,
     pub tts_provider: Option<String>,
     #[serde(default)]
@@ -1169,6 +1171,22 @@ pub fn disclosure_from_full_config(config: &Value) -> VoicePrivacyDisclosure {
         .and_then(|s| s.get("provider"))
         .and_then(Value::as_str)
         .map(str::to_string);
+    // Match Hermes precedence: non-empty `stt.local.language` wins over `stt.language`;
+    // preserve explicit `Some("")` so UI distinguishes auto-detect from unset (`None`).
+    let stt_language = stt.and_then(|s| {
+        let local_lang = s
+            .get("local")
+            .and_then(|l| l.get("language"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        if let Some(lang) = local_lang {
+            return Some(lang.to_ascii_lowercase());
+        }
+        s.get("language")
+            .and_then(Value::as_str)
+            .map(|v| v.trim().to_ascii_lowercase())
+    });
 
     let tts = config.get("tts");
     let tts_provider = tts
@@ -1205,6 +1223,7 @@ pub fn disclosure_from_full_config(config: &Value) -> VoicePrivacyDisclosure {
     VoicePrivacyDisclosure {
         stt_enabled,
         stt_provider,
+        stt_language,
         stt_locality,
         tts_provider,
         tts_voice,
@@ -1239,6 +1258,7 @@ pub fn disclosure_from_config_show(show: &ConfigShowResult) -> VoicePrivacyDiscl
     VoicePrivacyDisclosure {
         stt_enabled: None,
         stt_provider,
+        stt_language: None,
         stt_locality,
         tts_provider,
         tts_voice: None,
@@ -1803,5 +1823,27 @@ mod tests {
             }],
         });
         assert_eq!(shown.tts_voice, None);
+        assert_eq!(shown.stt_language, None);
+    }
+
+    #[test]
+    fn extracts_stt_language_with_local_override_and_preserves_auto() {
+        let zh = disclosure_from_full_config(&json!({
+            "stt": { "language": "zh", "local": { "language": "" } }
+        }));
+        assert_eq!(zh.stt_language.as_deref(), Some("zh"));
+
+        let auto = disclosure_from_full_config(&json!({
+            "stt": { "language": "", "local": { "language": "" } }
+        }));
+        assert_eq!(auto.stt_language.as_deref(), Some(""));
+
+        let overridden = disclosure_from_full_config(&json!({
+            "stt": { "language": "en", "local": { "language": "ZH" } }
+        }));
+        assert_eq!(overridden.stt_language.as_deref(), Some("zh"));
+
+        let missing = disclosure_from_full_config(&json!({}));
+        assert_eq!(missing.stt_language, None);
     }
 }

@@ -241,6 +241,8 @@ export interface HermesVoiceSpeakResult {
   provider?: string | null;
 }
 
+export type HermesSttLanguage = "zh" | "auto" | "en";
+
 export interface HermesVoiceState {
   available: boolean;
   recording: boolean;
@@ -251,6 +253,7 @@ export interface HermesVoiceState {
   provider_label: string | null;
   fee_notice: string | null;
   error: string | null;
+  stt_language?: string | null;
   voice_mode_enabled?: boolean;
   details?: string | null;
   phase?: VoicePhase;
@@ -398,7 +401,8 @@ export interface HermesClientApi {
   stopGeneration(sessionId: string): Promise<void>;
   respondApproval(requestId: string, decision: string, extraValue?: string): Promise<void>;
 
-  getVoiceState?(): Promise<HermesVoiceState>;
+  getVoiceState?(profile?: string): Promise<HermesVoiceState>;
+  setVoiceLanguage?(language: HermesSttLanguage, profile?: string): Promise<HermesVoiceState>;
   warmVoice?(profile?: string): Promise<HermesVoiceWarmResult>;
   transcribeAudio?(
     audioBase64: string,
@@ -439,7 +443,7 @@ export type HermesHubApi = Pick<
   | "saveSoulMarkdown"
   | "resetProfileMemory"
 > &
-  Partial<Pick<HermesClientApi, "connect" | "disconnect" | "subscribe">>;
+  Partial<Pick<HermesClientApi, "connect" | "disconnect" | "subscribe" | "getVoiceState" | "setVoiceLanguage">>;
 
 export type HermesChatApi = Pick<
   HermesClientApi,

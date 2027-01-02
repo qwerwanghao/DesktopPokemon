@@ -651,6 +651,7 @@ pub fn run() {
             hermes_voice_transcribe,
             hermes_voice_speak,
             hermes_voice_disclosure,
+            hermes_voice_set_language,
             hermes_mark_read,
             open_dashboard_tab,
             export_diagnostic_zip,
