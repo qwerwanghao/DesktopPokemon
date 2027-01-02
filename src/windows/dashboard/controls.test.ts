@@ -789,6 +789,16 @@ it.skipIf(!existsSync(chrome))(
       await evaluate("window.cursor=[0.5,0.5]");
       await until("toggles.at(-1)===false");
       expect(await evaluate('!document.querySelector("[role=alert],.stage-notice")')).toBe(true);
+      // Right-clicking the desktop pet opens the stage menu without exposing hidden "枫糖" (maple).
+      await evaluate(`document.querySelector("canvas").dispatchEvent(new MouseEvent("contextmenu",{clientX:160,clientY:160,bubbles:true,cancelable:true}))`);
+      await until('!!document.querySelector(".mesh-menu select[aria-label=角色]")');
+      expect(
+        await evaluate(
+          '(() => { const opts = [...document.querySelector(".mesh-menu select[aria-label=角色]").options].map(o => o.textContent); return opts.includes("皮卡丘") && opts.includes("耿鬼") && !opts.includes("枫糖"); })()',
+        ),
+      ).toBe(true);
+      await evaluate('document.querySelector("canvas").dispatchEvent(new PointerEvent("pointerdown",{button:0,clientX:160,clientY:160,bubbles:true}))');
+      await until('!document.querySelector(".mesh-menu")');
 
       // Wheel zoom is coalesced, bounded, and the native WebView must not zoom.
       const wheel = (count: number, deltaY: number) =>

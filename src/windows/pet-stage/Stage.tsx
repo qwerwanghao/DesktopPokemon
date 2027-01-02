@@ -15,7 +15,7 @@ import {
   defaultFace,
 } from "../../engine3d/player";
 import {
-  pets,
+  visiblePets,
   petLabels,
   type PetId,
   actions,
@@ -796,7 +796,7 @@ export function Stage() {
                 if (isTauri()) void behaviorEvent({ switch_pet: id }).catch(() => warn("interaction"));
               }}
             >
-              {pets.map((id) => (
+              {(visiblePets.includes(pet) ? visiblePets : [...visiblePets, pet]).map((id) => (
                 <option key={id} value={id}>
                   {petLabels[id]}
                 </option>
