@@ -1,92 +1,518 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
-import { Spotlight } from "./Spotlight";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { petLabels, pets } from "../../engine3d/types";
+import {
+  applyVoiceHotPlugState,
+  ApprovalCard,
+  applySlashCompletion,
+  DEFAULT_MIC_FALLBACK_NOTICE,
+  detectSlashQuery,
+  formatBytes,
+  formatVoiceFallbackNotice,
+  isDirectSlashCommand,
+  MAX_ATTACHMENT_BYTES,
+  MessageStreamView,
+  validateAttachmentFile,
+  VoiceComposerBar,
+} from "../shared/ChatPrimitives";
+import {
+  decodeHermesProfileSlug,
+  DEFAULT_HERMES_SETTINGS,
+  formatProfileLabel,
+  type HermesChatApi,
+  type HermesStatus,
+  type HermesVoiceState,
+} from "../shared/hermesTypes";
 import { PetAvatar, PetCrestIcon } from "../shared/icons";
-import { pets, petLabels } from "../../engine3d/types";
-import { DEFAULT_HERMES_SETTINGS } from "../shared/hermesTypes";
+import { probeAudioInputAvailable, watchAudioDeviceChanges } from "../shared/micLevel";
+import {
+  computeSpotlightMaxHeight,
+  computeSpotlightTargetWidth,
+  hydrateBotChatSession,
+  resolveSpotlightDisplayName,
+  shouldHideSpotlightOnBlur,
+  Spotlight,
+} from "./Spotlight";
 
-it("renders clean Hermes-not-connected guide card without legacy voice/approval controls", () => {
-  const html = renderToStaticMarkup(<Spotlight />);
-  expect(html).toContain("尚未接入 Hermes");
-  expect(html).toContain("打开 Hermes 设置");
-  expect(html).toContain("关闭");
-  expect(html).not.toMatch(/按住说话|AI 与语音|需要你的授权/);
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
-it("renders connected Hermes Spotlight with markdown, code copy, approval card, expand button, and mic fallback", () => {
-  const html = renderToStaticMarkup(
-    <Spotlight
-      pet="pikachu"
-      initialStatus={{
-        enabled: true,
-        installed: true,
-        version: "1.1.2",
-        gateway_state: "running",
-        connection_state: "connected",
-        active_profile: "u76ae-u5361-u4e18",
-        error: null,
-        mcp_bridge_running: true,
-      }}
-      initialSettings={{
-        ...DEFAULT_HERMES_SETTINGS,
-        enabled: true,
-        pet_profiles: { pikachu: "u76ae-u5361-u4e18" },
-      }}
-      initialEphemeral
-      initialMessages={[
-        { id: "u1", role: "user", content: "写一个 hello", created_at: 1000 },
-        {
-          id: "a1",
-          role: "assistant",
-          content: "```rust\nfn main() {}\n```",
-          created_at: 1001,
-          pet_id: "pikachu",
+const CONNECTED_STATUS: HermesStatus = {
+  enabled: true,
+  installed: true,
+  version: "1.1.2",
+  gateway_state: "running",
+  connection_state: "connected",
+  active_profile: "u76ae-u5361-u4e18",
+  active_profile_display_name: "皮卡丘",
+  error: null,
+  mcp_bridge_running: true,
+};
+
+const CONNECTED_SETTINGS = {
+  ...DEFAULT_HERMES_SETTINGS,
+  enabled: true,
+  pet_profiles: { pikachu: "u76ae-u5361-u4e18" },
+};
+
+describe("Spotlight disconnected state", () => {
+  it("renders clean Hermes-not-connected guide card without legacy voice/approval controls", () => {
+    const html = renderToStaticMarkup(<Spotlight />);
+    expect(html).toContain("尚未接入 Hermes");
+    expect(html).toContain("打开 Hermes 设置");
+    expect(html).toContain("关闭");
+    expect(html).not.toMatch(/按住说话|AI 与语音|需要你的授权|展开到对话窗|新对话/);
+  });
+});
+
+describe("Spotlight minimal single-row header and friendly profile names", () => {
+  it("decodes Hermes Unicode slugs and formats clean friendly labels without slug suffixes", () => {
+    expect(decodeHermesProfileSlug("u76ae-u5361-u4e18")).toBe("皮卡丘");
+    expect(decodeHermesProfileSlug("u803f-u9b3c")).toBe("耿鬼");
+    expect(decodeHermesProfileSlug("default")).toBeNull();
+    expect(decodeHermesProfileSlug("coder-bot")).toBeNull();
+
+    expect(formatProfileLabel({ name: "u76ae-u5361-u4e18", display_name: "皮卡丘" })).toBe("皮卡丘");
+    expect(formatProfileLabel({ name: "u76ae-u5361-u4e18", display_name: "" })).toBe("皮卡丘");
+    expect(
+      formatProfileLabel({ name: "u76ae-u5361-u4e18", display_name: "u76ae-u5361-u4e18" }),
+    ).toBe("皮卡丘");
+    expect(formatProfileLabel({ name: "default", display_name: "" })).toBe("默认智能体");
+    expect(formatProfileLabel({ name: "default", display_name: "default" })).toBe("默认智能体");
+    expect(formatProfileLabel({ name: "coder", display_name: "代码助手" })).toBe("代码助手");
+
+    expect(resolveSpotlightDisplayName("pikachu", "u76ae-u5361-u4e18", CONNECTED_STATUS)).toEqual({
+      primary: "皮卡丘",
+      secondary: null,
+    });
+    expect(resolveSpotlightDisplayName("pikachu", "default", null)).toEqual({
+      primary: "皮卡丘",
+      secondary: "默认智能体",
+    });
+  });
+
+  it("renders single-row minimal header with friendly name only, wide/pin/hide buttons, and zero legacy controls", () => {
+    const html = renderToStaticMarkup(
+      <Spotlight
+        pet="pikachu"
+        initialStatus={{ ...CONNECTED_STATUS, active_profile_display_name: null }}
+        initialSettings={CONNECTED_SETTINGS}
+        initialMessages={[
+          { id: "u1", role: "user", content: "写一个 hello", created_at: 1000 },
+          {
+            id: "a1",
+            role: "assistant",
+            content: "```rust\nfn main() {}\n```",
+            created_at: 1001,
+            pet_id: "pikachu",
+          },
+        ]}
+        initialPendingApproval={{
+          request_id: "srq-99",
+          kind: "approval",
+          command: "git status",
+          description: "查看工作区状态",
+          path: null,
+          host: null,
+          risk: "low",
+          choices: [],
+        }}
+      />,
+    );
+
+    expect(html).toContain("皮卡丘");
+    expect(html).not.toContain("u76ae-u5361-u4e18");
+    expect(html).not.toContain("新对话");
+    expect(html).not.toContain("展开到对话窗");
+    expect(html).not.toContain("临时对话");
+    expect(html).toContain("加宽");
+    expect(html).toContain("固定");
+    expect(html).toContain("收起");
+    expect(html).toContain("跟皮卡丘聊点什么…（/ 命令 · Ctrl+V 贴图）");
+    expect(html).toContain('rows="1"');
+    expect(html).toContain("复制代码");
+    expect(html).toContain("查看工作区状态");
+    expect(html).toContain("单次允许");
+  });
+
+  it("reflects wide and pinned toggle states in markup and enforces pin blur-hide rules", () => {
+    expect(shouldHideSpotlightOnBlur(false)).toBe(true);
+    expect(shouldHideSpotlightOnBlur(true)).toBe(false);
+    expect(computeSpotlightTargetWidth(false)).toBe(640);
+    expect(computeSpotlightTargetWidth(true)).toBe(860);
+    expect(computeSpotlightMaxHeight(1080)).toBe(700);
+    expect(computeSpotlightMaxHeight(800)).toBe(520);
+
+    const html = renderToStaticMarkup(
+      <Spotlight
+        pet="pikachu"
+        initialStatus={CONNECTED_STATUS}
+        initialSettings={CONNECTED_SETTINGS}
+        initialPinned
+        initialWide
+      />,
+    );
+    expect(html).toContain('data-wide="true"');
+    expect(html).toContain('data-pinned="true"');
+    expect(html).toContain("紧凑");
+    expect(html).toMatch(/aria-pressed="true"[^>]*aria-label="取消固定窗口"/);
+  });
+});
+
+describe("Permanent Bot Chat hydration", () => {
+  function baseMockApi(overrides: Partial<HermesChatApi> = {}): HermesChatApi {
+    return {
+      listSessions: vi.fn(async () => []),
+      createSession: vi.fn(),
+      resumeSession: vi.fn(async (sessionId: string) => ({
+        session: {
+          id: sessionId,
+          title: "Bot Chat",
+          preview: "历史",
+          started_at: 1000,
+          last_active: 2000,
+          message_count: 1,
+          ephemeral: false,
         },
-      ]}
-      initialPendingApproval={{
-        request_id: "srq-99",
-        kind: "approval",
-        command: "git status",
-        description: "查看工作区状态",
-        path: null,
-        host: null,
-        risk: "low",
-        choices: [],
-      }}
-      initialVoice={{
-        available: false,
-        recording: false,
-        speaking: false,
-        level: 0,
-        partial: "",
-        remote: false,
-        provider_label: null,
-        fee_notice: null,
-        error: null,
-      }}
-    />,
-  );
-  expect(html).toContain("展开到对话窗");
-  expect(html).toContain("临时");
-  expect(html).toContain("u76ae-u5361-u4e18");
-  expect(html).toContain("复制代码");
-  expect(html).toContain("查看工作区状态");
-  expect(html).toContain("单次允许");
-  expect(html).toContain("麦克风不可用，已切换为文字输入。");
+        messages: [
+          { id: "m1", role: "assistant" as const, content: "皮卡！", created_at: 2000 },
+        ],
+      })),
+      renameSession: vi.fn(),
+      deleteSession: vi.fn(),
+      submitPrompt: vi.fn(),
+      stopGeneration: vi.fn(),
+      respondApproval: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  it("uses openBotChat when available to hydrate the permanent Bot Chat thread", async () => {
+    const openBotChat = vi.fn(async (profile?: string) => ({
+      session: {
+        id: "bot-chat-pika",
+        title: "Bot Chat",
+        preview: "继续聊",
+        started_at: 1000,
+        last_active: 3000,
+        message_count: 2,
+        ephemeral: false,
+        profile,
+      },
+      messages: [
+        { id: "u1", role: "user" as const, content: "上次聊到哪了", created_at: 2900 },
+        { id: "a1", role: "assistant" as const, content: "上次聊到 Rust 并发。", created_at: 3000 },
+      ],
+      running: false,
+    }));
+    const api = baseMockApi({ openBotChat });
+
+    const opened = await hydrateBotChatSession(api, "u76ae-u5361-u4e18");
+    expect(openBotChat).toHaveBeenCalledWith("u76ae-u5361-u4e18");
+    expect(api.resumeSession).not.toHaveBeenCalled();
+    expect(opened?.session.id).toBe("bot-chat-pika");
+    expect(opened?.messages).toHaveLength(2);
+  });
+
+  it("falls back to resumeSession when openBotChat is absent on legacy mocks", async () => {
+    const api = baseMockApi();
+    const opened = await hydrateBotChatSession(api, "default", "legacy-sess-7");
+    expect(api.resumeSession).toHaveBeenCalledWith("legacy-sess-7");
+    expect(opened?.session.id).toBe("legacy-sess-7");
+    expect(opened?.messages[0].content).toBe("皮卡！");
+  });
 });
 
-it("uses distinct reply art and single-color crests for all companions", () => {
-  const avatars = new Set<string>(),
-    crests = new Set<string>();
-  for (const pet of pets) {
-    const avatar = renderToStaticMarkup(<PetAvatar pet={pet} />),
-      crest = renderToStaticMarkup(<PetCrestIcon pet={pet} />);
-    expect(avatar).toContain("circle");
-    expect(crest).toContain("currentColor");
-    expect(crest).not.toContain("#");
-    avatars.add(avatar.replace(pet, "").replace(petLabels[pet], ""));
-    crests.add(crest.replace(pet, ""));
-  }
-  expect(avatars.size).toBe(3);
-  expect(crests.size).toBe(3);
+describe("Slash commands and attachments", () => {
+  it("detects slash queries, formats completions, and renders slash popover options", () => {
+    expect(detectSlashQuery("/he")).toBe("/he");
+    expect(detectSlashQuery("/model gpt")).toBe("/model gpt");
+    expect(detectSlashQuery("你好 /help")).toBeNull();
+    expect(detectSlashQuery("/a\n/b")).toBeNull();
+
+    expect(isDirectSlashCommand("/help")).toBe(true);
+    expect(isDirectSlashCommand("/model gpt-5")).toBe(true);
+    expect(isDirectSlashCommand("普通文本")).toBe(false);
+    expect(isDirectSlashCommand("/help\n第二行")).toBe(false);
+
+    expect(
+      applySlashCompletion("/he", { text: "help", display: "help", meta: "查看命令帮助" }),
+    ).toBe("/help ");
+    expect(
+      applySlashCompletion("/he", { text: "/help", display: "/help", meta: "查看命令帮助" }),
+    ).toBe("/help ");
+    expect(
+      applySlashCompletion("/help", { text: "help", display: "help", meta: "查看命令帮助" }),
+    ).toBe("/help");
+    expect(
+      applySlashCompletion("/model cl", {
+        text: "claude-sonnet-4",
+        display: "claude-sonnet-4",
+        meta: "Anthropic",
+      }),
+    ).toBe("/model claude-sonnet-4 ");
+    expect(
+      applySlashCompletion("/model gpt-5", { text: "gpt-5", display: "gpt-5", meta: "OpenAI" }),
+    ).toBe("/model gpt-5");
+
+    const html = renderToStaticMarkup(
+      <Spotlight
+        pet="pikachu"
+        initialStatus={CONNECTED_STATUS}
+        initialSettings={CONNECTED_SETTINGS}
+        initialComposerText="/he"
+        initialSlashCompletions={[
+          { text: "/help", display: "/help", meta: "列出可用斜杠命令", kind: "command" },
+          { text: "/hello-skill", display: "/hello-skill", meta: "打招呼技能", kind: "skill" },
+        ]}
+      />,
+    );
+    expect(html).toContain('role="listbox"');
+    expect(html).toContain('role="option"');
+    expect(html).toContain("/help");
+    expect(html).toContain("列出可用斜杠命令");
+    expect(html).toContain("命令");
+    expect(html).toContain("技能");
+  });
+
+  it("validates attachment sizes/types and renders safe thumbnails, file chips, and removal buttons", () => {
+    expect(validateAttachmentFile({ name: "shot.png", type: "image/png", size: 2048 })).toEqual({
+      ok: true,
+      kind: "image",
+      mime: "image/png",
+    });
+    expect(validateAttachmentFile({ name: "spec.pdf", type: "", size: 4096 })).toEqual({
+      ok: true,
+      kind: "pdf",
+      mime: "application/pdf",
+    });
+    expect(validateAttachmentFile({ name: "clip.mp4", type: "video/mp4", size: 4096 })).toEqual({
+      ok: true,
+      kind: "media",
+      mime: "video/mp4",
+    });
+    expect(validateAttachmentFile({ name: "empty.txt", type: "text/plain", size: 0 }).ok).toBe(
+      false,
+    );
+    expect(
+      validateAttachmentFile({
+        name: "huge.png",
+        type: "image/png",
+        size: MAX_ATTACHMENT_BYTES + 1,
+      }).ok,
+    ).toBe(false);
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatBytes(2 * 1024 * 1024)).toBe("2.0 MB");
+
+    const html = renderToStaticMarkup(
+      <Spotlight
+        pet="pikachu"
+        initialStatus={CONNECTED_STATUS}
+        initialSettings={CONNECTED_SETTINGS}
+        initialAttachments={[
+          {
+            id: "a1",
+            name: "screenshot.png",
+            mime: "image/png",
+            size: 120_000,
+            kind: "image",
+            previewUrl: "blob:https://local/shot-1",
+          },
+          {
+            id: "a2",
+            name: "unsafe.png",
+            mime: "image/png",
+            size: 4096,
+            kind: "image",
+            previewUrl: "javascript:alert(1)",
+          },
+          {
+            id: "a3",
+            name: "report.pdf",
+            mime: "application/pdf",
+            size: 262_144,
+            kind: "pdf",
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('aria-label="添加附件"');
+    expect(html).toContain('src="blob:https://local/shot-1"');
+    expect(html).not.toContain("javascript:alert(1)");
+    expect(html).toContain("report.pdf");
+    expect(html).toContain("PDF");
+    expect(html).toContain('aria-label="移除附件 screenshot.png"');
+    expect(html).toContain('aria-label="移除附件 report.pdf"');
+  });
+});
+
+describe("Voice input, continuous voice chat mode, and Bluetooth hot-plug recovery", () => {
+  const unavailableVoice: HermesVoiceState = {
+    available: false,
+    recording: false,
+    speaking: false,
+    level: 0,
+    partial: "",
+    remote: false,
+    provider_label: null,
+    fee_notice: null,
+    error: "麦克风不可用，请检查设备或权限，也可以直接打字。",
+    voice_mode_enabled: false,
+  };
+
+  it("never permanently disables mic button after error and never duplicates typing fallback copy", () => {
+    const html = renderToStaticMarkup(
+      <Spotlight
+        pet="pikachu"
+        initialStatus={CONNECTED_STATUS}
+        initialSettings={CONNECTED_SETTINGS}
+        initialVoice={unavailableVoice}
+      />,
+    );
+
+    expect(html).toContain(DEFAULT_MIC_FALLBACK_NOTICE);
+    expect((html.match(/直接打字/g) ?? []).length).toBe(1);
+
+    // The mic button MUST remain clickable so users can retry anytime.
+    const micBtnMatch = html.match(/<button[^>]*aria-label="按住说话"[^>]*>/);
+    expect(micBtnMatch).not.toBeNull();
+    expect(micBtnMatch![0]).not.toMatch(/\bdisabled\b/);
+    expect(html).toContain("语音聊天");
+
+    // Sanitized error messages must never leak secrets or repeat typing notice.
+    const secretNotice = formatVoiceFallbackNotice({
+      ...unavailableVoice,
+      error: "Bearer sk-secret-123 runtime error",
+    });
+    expect(secretNotice).not.toContain("sk-secret-123");
+    expect((secretNotice?.match(/直接打字/g) ?? []).length).toBe(1);
+  });
+
+  it("renders continuous voice chat live status pill and barge-in controls when enabled", () => {
+    const html = renderToStaticMarkup(
+      <VoiceComposerBar
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        voice={{
+          ...unavailableVoice,
+          available: true,
+          error: null,
+          speaking: true,
+          voice_mode_enabled: true,
+        }}
+        onVoiceStart={vi.fn()}
+        onVoiceStop={vi.fn()}
+        onToggleVoiceMode={vi.fn()}
+        onStopSpeaking={vi.fn()}
+      />,
+    );
+    expect(html).toContain("语音聊天已开启 · 正在播报回复…");
+    expect(html).toContain("打断播报");
+    expect(html).toContain("结束语音");
+    expect(html).toContain("语音中");
+    expect(html).toMatch(/aria-pressed="true"[^>]*aria-label="关闭语音聊天"/);
+  });
+
+  it("recovers automatically from mic error when a Bluetooth headset connects and handles disconnect cleanly", () => {
+    const recovered = applyVoiceHotPlugState(unavailableVoice, true, null, true);
+    expect(recovered.available).toBe(true);
+    expect(recovered.error).toBeNull();
+    expect(formatVoiceFallbackNotice(recovered)).toBeNull();
+
+    const disconnected = applyVoiceHotPlugState(
+      { ...recovered, recording: true },
+      false,
+      null,
+      true,
+    );
+    expect(disconnected.recording).toBe(false);
+    expect(disconnected.available).toBe(false);
+    expect(formatVoiceFallbackNotice(disconnected)).toBe(DEFAULT_MIC_FALLBACK_NOTICE);
+  });
+
+  it("probes audioinput devices (including pre-permission unlabeled entries) and watches devicechange", async () => {
+    const listeners = new Set<() => void>();
+    const enumerateDevices = vi
+      .fn()
+      .mockResolvedValueOnce([{ kind: "audiooutput", deviceId: "out-1", label: "Speaker" }])
+      .mockResolvedValueOnce([{ kind: "audioinput", deviceId: "", label: "" }]);
+
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        enumerateDevices,
+        addEventListener: (_event: string, fn: () => void) => listeners.add(fn),
+        removeEventListener: (_event: string, fn: () => void) => listeners.delete(fn),
+      },
+    });
+
+    expect(await probeAudioInputAvailable()).toBe(false);
+    expect(await probeAudioInputAvailable()).toBe(true);
+
+    const onChange = vi.fn();
+    const stop = watchAudioDeviceChanges(onChange);
+    expect(listeners.size).toBe(1);
+    for (const fn of listeners) fn();
+    expect(onChange).toHaveBeenCalledOnce();
+    stop();
+    expect(listeners.size).toBe(0);
+  });
+});
+
+describe("Shared primitives safety and companion art", () => {
+  it("sanitizes approval details and stream errors without dangerouslySetInnerHTML", () => {
+    const approvalHtml = renderToStaticMarkup(
+      <ApprovalCard
+        request={{
+          request_id: "sec-1",
+          kind: "secret",
+          command: "echo <script>alert(1)</script>",
+          description: "输入一次性凭证",
+          path: null,
+          host: null,
+          risk: "critical",
+          choices: [],
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(approvalHtml).toContain('type="password"');
+    expect(approvalHtml).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(approvalHtml).not.toContain("<script>");
+
+    const streamHtml = renderToStaticMarkup(
+      <MessageStreamView
+        messages={[
+          {
+            id: "e1",
+            role: "assistant",
+            content: "",
+            created_at: 1000,
+            error: "Bearer sk-secret-token /home/user/.hermes",
+          },
+        ]}
+      />,
+    );
+    expect(streamHtml).toContain("回复生成失败，请稍后重试。");
+    expect(streamHtml).not.toContain("sk-secret-token");
+    expect(streamHtml).not.toContain("/home/user");
+  });
+
+  it("uses distinct reply art and single-color crests for all companions", () => {
+    const avatars = new Set<string>(),
+      crests = new Set<string>();
+    for (const pet of pets) {
+      const avatar = renderToStaticMarkup(<PetAvatar pet={pet} />),
+        crest = renderToStaticMarkup(<PetCrestIcon pet={pet} />);
+      expect(avatar).toContain("circle");
+      expect(crest).toContain("currentColor");
+      expect(crest).not.toContain("#");
+      avatars.add(avatar.replace(pet, "").replace(petLabels[pet], ""));
+      crests.add(crest.replace(pet, ""));
+    }
+    expect(avatars.size).toBe(3);
+    expect(crests.size).toBe(3);
+  });
 });

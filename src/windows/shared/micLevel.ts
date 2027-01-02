@@ -71,3 +71,39 @@ export async function startMicLevelMeter(
     return null;
   }
 }
+
+export async function probeAudioInputAvailable(): Promise<boolean> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.enumerateDevices !== "function"
+  ) {
+    return false;
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    if (!Array.isArray(devices)) return false;
+    // Before microphone permission is granted, browsers still expose unlabeled
+    // audioinput entries (label === "", deviceId === "") when a mic exists.
+    return devices.some((device) => device.kind === "audioinput");
+  } catch {
+    return false;
+  }
+}
+
+export function watchAudioDeviceChanges(onChange: () => void): () => void {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices) {
+    return () => {};
+  }
+  const mediaDevices = navigator.mediaDevices;
+  const handler = () => {
+    onChange();
+  };
+  if (typeof mediaDevices.addEventListener === "function") {
+    mediaDevices.addEventListener("devicechange", handler);
+    return () => {
+      mediaDevices.removeEventListener?.("devicechange", handler);
+    };
+  }
+  return () => {};
+}

@@ -18,6 +18,7 @@ export interface HermesStatus {
   gateway_state: HermesGatewayState;
   connection_state: HermesConnectionState;
   active_profile: string | null;
+  active_profile_display_name?: string | null;
   active_pet?: PetId | string | null;
   active_session_id?: string | null;
   error: string | null;
@@ -106,6 +107,60 @@ export interface ToolActivity {
 
 export type ChatMessageRole = "user" | "assistant" | "system";
 
+export interface HermesSlashCompletion {
+  text: string;
+  display: string;
+  meta: string;
+  kind?: string | null;
+}
+
+export interface HermesSlashExecResult {
+  output: string;
+  handled: boolean;
+  error?: string | null;
+}
+
+export interface HermesAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  path?: string;
+  size?: number;
+  previewUrl?: string;
+  kind: "image" | "pdf" | "media" | "file";
+  uploading?: boolean;
+  error?: string | null;
+}
+
+export interface HermesPromptAttachment {
+  path: string;
+  mime: string;
+}
+
+export interface HermesAttachBytesInput {
+  sessionId?: string;
+  filename: string;
+  mime: string;
+  contentBase64: string;
+  profile?: string;
+}
+
+export interface HermesAttachBytesResult {
+  attached: boolean;
+  path?: string;
+  mime?: string;
+  name?: string;
+  bytes?: number;
+  message?: string;
+}
+
+export interface HermesBotChatSession {
+  session: HermesSessionSummary;
+  messages: ChatMessage[];
+  open_requests?: HermesApprovalRequest[];
+  running?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   row_id?: number;
@@ -116,6 +171,7 @@ export interface ChatMessage {
   interim?: boolean;
   error?: string | null;
   tools?: ToolActivity[];
+  attachments?: Array<Pick<HermesAttachment, "id" | "name" | "mime" | "kind" | "previewUrl">>;
   pet_id?: PetId;
   profile?: string;
   unread?: boolean;
@@ -160,6 +216,8 @@ export interface HermesVoiceState {
   provider_label: string | null;
   fee_notice: string | null;
   error: string | null;
+  voice_mode_enabled?: boolean;
+  details?: string | null;
 }
 
 export type HermesEvent =
@@ -168,6 +226,7 @@ export type HermesEvent =
       connection_state: HermesConnectionState;
       gateway_state?: HermesGatewayState;
       active_profile?: string | null;
+      active_profile_display_name?: string | null;
       mcp_bridge_running?: boolean;
       error?: string | null;
     }
@@ -263,6 +322,7 @@ export interface HermesSubmitPromptInput {
   profile?: string;
   ephemeral?: boolean;
   regenerateFromRowId?: number;
+  attachments?: Array<{ path: string; mime: string }>;
 }
 
 export interface HermesClientApi {
@@ -303,6 +363,25 @@ export interface HermesClientApi {
   speakText?(messageId: string, text: string, profile?: string): Promise<void>;
   stopSpeaking?(): Promise<void>;
 
+  openBotChat?(profile?: string): Promise<HermesBotChatSession>;
+  completeSlash?(
+    text: string,
+    sessionId?: string,
+    profile?: string,
+  ): Promise<HermesSlashCompletion[]>;
+  execSlash?(
+    command: string,
+    sessionId: string,
+    profile?: string,
+  ): Promise<HermesSlashExecResult>;
+  attachBytes?(input: HermesAttachBytesInput): Promise<HermesAttachBytesResult>;
+  toggleVoiceMode?(
+    enabled: boolean,
+    sessionId?: string,
+    profile?: string,
+  ): Promise<HermesVoiceState>;
+  resizeSpotlight?(width: number, height: number, dpr?: number): Promise<void>;
+
   subscribe?(listener: (event: HermesEvent) => void): () => void;
 }
 
@@ -342,6 +421,12 @@ export type HermesChatApi = Pick<
       | "stopVoiceRecord"
       | "speakText"
       | "stopSpeaking"
+      | "openBotChat"
+      | "completeSlash"
+      | "execSlash"
+      | "attachBytes"
+      | "toggleVoiceMode"
+      | "resizeSpotlight"
       | "subscribe"
     >
   >;
@@ -435,10 +520,39 @@ export function formatRelativeSessionTime(
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+export function decodeHermesProfileSlug(slug: string): string | null {
+  const trimmed = slug.trim();
+  if (!trimmed) return null;
+  const segments = trimmed.split("-");
+  if (segments.length === 0) return null;
+  const chars: string[] = [];
+  for (const segment of segments) {
+    const match = /^u([0-9a-fA-F]{4,6})$/.exec(segment);
+    if (!match) return null;
+    const codePoint = Number.parseInt(match[1], 16);
+    if (
+      !Number.isFinite(codePoint) ||
+      codePoint < 0x20 ||
+      codePoint > 0x10ffff ||
+      (codePoint >= 0xd800 && codePoint <= 0xdfff)
+    ) {
+      return null;
+    }
+    chars.push(String.fromCodePoint(codePoint));
+  }
+  return chars.join("");
+}
+
 export function formatProfileLabel(profile: Pick<HermesProfile, "name" | "display_name">): string {
-  const display = profile.display_name.trim();
-  if (!display || display === profile.name) return profile.name;
-  return `${display} (${profile.name})`;
+  const name = (profile.name ?? "").trim();
+  const display = (profile.display_name ?? "").trim();
+  if (display && display !== name) {
+    return decodeHermesProfileSlug(display) ?? display;
+  }
+  if (name === "default") return "默认智能体";
+  const decoded = decodeHermesProfileSlug(name);
+  if (decoded) return decoded;
+  return display || name || "默认智能体";
 }
 
 export const connectionStateMeta: Record<

@@ -1,28 +1,52 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
 import { petLabels, type PetId } from "../../engine3d/types";
 import * as ipc from "../../ipc";
 import {
   applyConnectionChangedEvent,
+  applyVoiceHotPlugState,
+  isDirectSlashCommand,
   MessageStreamView,
   planRegenerate,
   shouldCommitVoiceTranscript,
+  validateAttachmentFile,
   VoiceComposerBar,
   type VoiceTranscriptDedupeState,
-} from "../chat/ChatWindow";
+} from "../shared/ChatPrimitives";
 import { userMessage } from "../shared/errors";
 import {
   DEFAULT_HERMES_SETTINGS,
+  formatProfileLabel,
   type ChatMessage,
   type HermesApprovalRequest,
+  type HermesAttachment,
+  type HermesBotChatSession,
   type HermesChatApi,
   type HermesEvent,
   type HermesSettings,
+  type HermesSlashCompletion,
   type HermesStatus,
   type HermesVoiceState,
 } from "../shared/hermesTypes";
 import { PetAvatar, PetCrestIcon } from "../shared/icons";
-import { startMicLevelMeter, type MicLevelHandle } from "../shared/micLevel";
+import {
+  probeAudioInputAvailable,
+  startMicLevelMeter,
+  watchAudioDeviceChanges,
+  type MicLevelHandle,
+} from "../shared/micLevel";
 import "./spotlight.css";
+
+export const SPOTLIGHT_DEFAULT_WIDTH = 640;
+export const SPOTLIGHT_WIDE_WIDTH = 860;
+export const SPOTLIGHT_MIN_HEIGHT = 72;
+export const SPOTLIGHT_MAX_HEIGHT_CAP = 700;
 
 export interface SpotlightProps {
   api?: HermesChatApi;
@@ -33,8 +57,12 @@ export interface SpotlightProps {
   initialActiveSessionId?: string | null;
   initialPendingApproval?: HermesApprovalRequest | null;
   initialVoice?: HermesVoiceState | null;
-  initialEphemeral?: boolean;
   initialStreaming?: boolean;
+  initialPinned?: boolean;
+  initialWide?: boolean;
+  initialAttachments?: HermesAttachment[];
+  initialComposerText?: string;
+  initialSlashCompletions?: readonly HermesSlashCompletion[];
 }
 
 const DEFAULT_VOICE: HermesVoiceState = {
@@ -47,7 +75,65 @@ const DEFAULT_VOICE: HermesVoiceState = {
   provider_label: null,
   fee_notice: null,
   error: null,
+  voice_mode_enabled: false,
+  details: null,
 };
+
+export function computeSpotlightTargetWidth(wide: boolean): number {
+  return wide ? SPOTLIGHT_WIDE_WIDTH : SPOTLIGHT_DEFAULT_WIDTH;
+}
+
+export function computeSpotlightMaxHeight(availHeight?: number): number {
+  const screenH =
+    typeof availHeight === "number" && Number.isFinite(availHeight) && availHeight > 0
+      ? availHeight
+      : 900;
+  return Math.min(Math.round(screenH * 0.65), SPOTLIGHT_MAX_HEIGHT_CAP);
+}
+
+export function shouldHideSpotlightOnBlur(pinned: boolean): boolean {
+  return !pinned;
+}
+
+export function resolveSpotlightDisplayName(
+  pet: PetId,
+  boundProfile: string,
+  status?: HermesStatus | null,
+): { primary: string; secondary: string | null } {
+  const petName = petLabels[pet];
+  const matchingDisplay =
+    status?.active_profile && status.active_profile === boundProfile
+      ? (status.active_profile_display_name ?? "")
+      : "";
+  const friendlyAgent = formatProfileLabel({
+    name: boundProfile,
+    display_name: matchingDisplay,
+  });
+  if (!friendlyAgent || friendlyAgent === petName) {
+    return { primary: petName, secondary: null };
+  }
+  return { primary: petName, secondary: friendlyAgent };
+}
+
+export async function hydrateBotChatSession(
+  client: HermesChatApi,
+  profile: string,
+  fallbackSessionId?: string | null,
+): Promise<HermesBotChatSession | null> {
+  if (client.openBotChat) {
+    return await client.openBotChat(profile);
+  }
+  if (fallbackSessionId) {
+    const resumed = await client.resumeSession(fallbackSessionId);
+    return {
+      session: resumed.session,
+      messages: resumed.messages,
+      open_requests: resumed.open_requests,
+      running: resumed.messages.some((m) => m.streaming),
+    };
+  }
+  return null;
+}
 
 function readInitialQuery(): { sessionId: string | null; requestId: string | null } {
   if (typeof location === "undefined") return { sessionId: null, requestId: null };
@@ -62,6 +148,60 @@ function toPetId(id: string | null | undefined, fallback: PetId): PetId {
   return id === "pikachu" || id === "gengar" || id === "maple" ? id : fallback;
 }
 
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("读取附件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function PinIcon({ pinned }: { pinned: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill={pinned ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M12 17v5" />
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+    </svg>
+  );
+}
+
+function WidthToggleIcon({ wide }: { wide: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {wide ? (
+        <path d="M4 12h6m0 0-3-3m3 3-3 3M20 12h-6m0 0 3-3m-3 3 3 3" />
+      ) : (
+        <path d="M10 12H4m0 0 3-3m-3 3 3 3M14 12h6m0 0-3-3m3 3-3 3" />
+      )}
+    </svg>
+  );
+}
+
 export function Spotlight({
   api,
   pet: initialPet = "pikachu",
@@ -71,8 +211,12 @@ export function Spotlight({
   initialActiveSessionId = null,
   initialPendingApproval = null,
   initialVoice = null,
-  initialEphemeral = false,
   initialStreaming = false,
+  initialPinned = false,
+  initialWide = false,
+  initialAttachments = [],
+  initialComposerText = "",
+  initialSlashCompletions = [],
 }: SpotlightProps = {}) {
   const client = useMemo(() => api ?? ipc.createHermesApi("spotlight"), [api]);
   const initialQuery = useMemo(readInitialQuery, []);
@@ -83,9 +227,12 @@ export function Spotlight({
     initialActiveSessionId ?? initialQuery.sessionId,
   );
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
-  const [ephemeral, setEphemeral] = useState(initialEphemeral);
-  const [composerText, setComposerText] = useState("");
+  const [composerText, setComposerText] = useState(initialComposerText);
+  const [attachments, setAttachments] = useState<HermesAttachment[]>(initialAttachments);
   const [streaming, setStreaming] = useState(initialStreaming);
+  const [pinned, setPinned] = useState(initialPinned);
+  const [wide, setWide] = useState(initialWide);
+  const [rootDragging, setRootDragging] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<HermesApprovalRequest | null>(
     initialPendingApproval,
   );
@@ -95,13 +242,27 @@ export function Spotlight({
   const [error, setError] = useState("");
 
   const bar = useRef<HTMLDivElement>(null);
+  const petRef = useRef<PetId>(pet);
+  petRef.current = pet;
   const activeSessionRef = useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const settingsRef = useRef<HermesSettings | null>(settings);
   settingsRef.current = settings;
-  const ephemeralRef = useRef(ephemeral);
-  ephemeralRef.current = ephemeral;
+  const pinnedRef = useRef(pinned);
+  pinnedRef.current = pinned;
+  const wideRef = useRef(wide);
+  wideRef.current = wide;
+  const streamingRef = useRef(streaming);
+  streamingRef.current = streaming;
   const micMeterRef = useRef<MicLevelHandle | null>(null);
+  const voiceModeBusyRef = useRef(false);
+  const blobUrlsRef = useRef<Set<string>>(new Set());
+  const rootDragDepthRef = useRef(0);
+  const lastBoundsRef = useRef<{ width: number; height: number; dpr: number }>({
+    width: 0,
+    height: 0,
+    dpr: 0,
+  });
   const voiceDedupeRef = useRef<VoiceTranscriptDedupeState>({
     turnId: 0,
     turnActive: false,
@@ -111,52 +272,141 @@ export function Spotlight({
   });
 
   const enabled = settings?.enabled ?? status?.enabled ?? false;
-  const connected = enabled && status?.connection_state === "connected";
-  const boundProfile =
-    settings?.pet_profiles[pet] ?? status?.active_profile ?? "default";
+  const connected =
+    enabled &&
+    (status?.connection_state === "connected" || status?.connection_state === "reconnecting");
+  const boundProfile = settings?.pet_profiles[pet] ?? status?.active_profile ?? "default";
   const boundProfileRef = useRef(boundProfile);
   boundProfileRef.current = boundProfile;
 
-  const fail = (e: unknown) => setError(userMessage(e, "操作未完成，请重试。"));
+  const identity = useMemo(
+    () => resolveSpotlightDisplayName(pet, boundProfile, status),
+    [pet, boundProfile, status],
+  );
 
-  async function resumeTargetSession(sessionId: string, requestId?: string | null) {
-    try {
-      const resumed = await client.resumeSession(sessionId);
-      setActiveSessionId(resumed.session.id);
-      activeSessionRef.current = resumed.session.id;
-      setMessages(resumed.messages);
-      setEphemeral(resumed.session.ephemeral);
-      if (resumed.open_requests?.length) {
-        const matched = requestId
-          ? resumed.open_requests.find((r) => r.request_id === requestId)
-          : undefined;
-        setPendingApproval(matched ?? resumed.open_requests[0]);
-      } else {
-        setPendingApproval(null);
-      }
-      setStreaming(resumed.messages.some((m) => m.streaming));
-      void ipc.hermesMarkRead(resumed.session.id).catch(() => {});
-    } catch (e) {
-      fail(e);
-    }
-  }
+  const fail = useCallback((e: unknown) => {
+    setError(userMessage(e, "操作未完成，请重试。"));
+  }, []);
 
-  useEffect(() => {
-    let alive = true;
-    let lastHeight = 0;
-    let lastDpr = 0;
-
-    const syncHeight = () => {
+  const syncBounds = useCallback(
+    (forceWidth?: number) => {
       if (!bar.current) return;
       document.documentElement.scrollTop = 0;
       document.body.scrollTop = 0;
-      const goal = Math.max(72, Math.min(540, Math.ceil(bar.current.getBoundingClientRect().height)));
-      const dpr = window.devicePixelRatio || 1;
-      if (goal === lastHeight && dpr === lastDpr) return;
-      lastHeight = goal;
-      lastDpr = dpr;
-      void ipc.spotlightHeight(goal, dpr).catch(fail);
+      const maxH = computeSpotlightMaxHeight(
+        typeof window !== "undefined" ? window.screen?.availHeight : undefined,
+      );
+      const goalHeight = Math.max(
+        SPOTLIGHT_MIN_HEIGHT,
+        Math.min(maxH, Math.ceil(bar.current.getBoundingClientRect().height)),
+      );
+      const targetWidth = forceWidth ?? computeSpotlightTargetWidth(wideRef.current);
+      const dpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1;
+      const prev = lastBoundsRef.current;
+      if (prev.width === targetWidth && prev.height === goalHeight && prev.dpr === dpr) {
+        return;
+      }
+      lastBoundsRef.current = { width: targetWidth, height: goalHeight, dpr };
+      if (client.resizeSpotlight) {
+        void client.resizeSpotlight(targetWidth, goalHeight, dpr).catch(fail);
+      } else {
+        void ipc.spotlightHeight(goalHeight, dpr).catch(fail);
+      }
+    },
+    [client, fail],
+  );
+
+  const applyHydratedSession = useCallback(
+    (opened: HermesBotChatSession, requestId?: string | null) => {
+      setActiveSessionId(opened.session.id);
+      activeSessionRef.current = opened.session.id;
+      setMessages(opened.messages);
+      if (opened.open_requests?.length) {
+        const matched = requestId
+          ? opened.open_requests.find((r) => r.request_id === requestId)
+          : undefined;
+        setPendingApproval(matched ?? opened.open_requests[0]);
+      } else {
+        setPendingApproval(null);
+      }
+      setStreaming(Boolean(opened.running) || opened.messages.some((m) => m.streaming));
+      void ipc.hermesMarkRead(opened.session.id).catch(() => {});
+    },
+    [],
+  );
+
+  const openPermanentBotChat = useCallback(
+    async (profileOverride?: string, requestId?: string | null, fallbackSessionId?: string | null) => {
+      try {
+        const targetProfile = profileOverride ?? boundProfileRef.current;
+        const opened = await hydrateBotChatSession(
+          client,
+          targetProfile,
+          fallbackSessionId ?? activeSessionRef.current,
+        );
+        if (opened) {
+          applyHydratedSession(opened, requestId);
+        }
+      } catch (e) {
+        fail(e);
+      }
+    },
+    [applyHydratedSession, client, fail],
+  );
+
+  const resumeSpecificSession = useCallback(
+    async (sessionId: string, requestId?: string | null) => {
+      try {
+        const resumed = await client.resumeSession(sessionId);
+        applyHydratedSession(
+          {
+            session: resumed.session,
+            messages: resumed.messages,
+            open_requests: resumed.open_requests,
+            running: resumed.messages.some((m) => m.streaming),
+          },
+          requestId,
+        );
+      } catch (e) {
+        fail(e);
+      }
+    },
+    [applyHydratedSession, client, fail],
+  );
+
+  const refreshVoiceAvailability = useCallback(
+    async (fromDeviceChange = false) => {
+      const [micDetected, probed] = await Promise.all([
+        probeAudioInputAvailable().catch(() => false),
+        client.getVoiceState ? client.getVoiceState().catch(() => null) : Promise.resolve(null),
+      ]);
+      setVoice((prev) => applyVoiceHotPlugState(prev, micDetected, probed, fromDeviceChange));
+    },
+    [client],
+  );
+
+  const closeOnly = useCallback(() => {
+    micMeterRef.current?.stop();
+    micMeterRef.current = null;
+    void ipc.hideSpotlight().catch(fail);
+  }, [fail]);
+
+  useEffect(() => {
+    syncBounds(computeSpotlightTargetWidth(wide));
+  }, [wide, syncBounds]);
+
+  useEffect(() => {
+    const urls = blobUrlsRef.current;
+    return () => {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
     };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
 
     const refresh = async () => {
       try {
@@ -167,19 +417,35 @@ export function Spotlight({
         if (!alive) return;
         const resolvedSettings = nextSettings ?? DEFAULT_HERMES_SETTINGS;
         setSettings(resolvedSettings);
+        let effectivePet = petRef.current;
         if (nextStatus) {
           setStatus(nextStatus);
-          if (nextStatus.active_pet) setPet((cur) => toPetId(nextStatus.active_pet, cur));
+          if (nextStatus.active_pet) {
+            effectivePet = toPetId(nextStatus.active_pet, petRef.current);
+            setPet(effectivePet);
+            petRef.current = effectivePet;
+          }
         }
         setError("");
-        if (resolvedSettings.enabled && nextStatus?.connection_state === "connected") {
-          if (client.getVoiceState) {
-            const v = await client.getVoiceState().catch(() => null);
-            if (alive && v) setVoice(v);
-          }
-          const sid = activeSessionRef.current ?? nextStatus.active_session_id ?? null;
-          if (sid) {
-            await resumeTargetSession(sid, initialQuery.requestId);
+        const effectiveProfile =
+          resolvedSettings.pet_profiles[effectivePet] ?? nextStatus?.active_profile ?? "default";
+        boundProfileRef.current = effectiveProfile;
+
+        if (
+          resolvedSettings.enabled &&
+          (nextStatus?.connection_state === "connected" ||
+            nextStatus?.connection_state === "reconnecting")
+        ) {
+          await refreshVoiceAvailability(false);
+          if (!alive) return;
+          if (initialQuery.sessionId) {
+            await resumeSpecificSession(initialQuery.sessionId, initialQuery.requestId);
+          } else {
+            await openPermanentBotChat(
+              effectiveProfile,
+              initialQuery.requestId,
+              activeSessionRef.current ?? nextStatus.active_session_id ?? null,
+            );
           }
         }
       } catch (e) {
@@ -187,22 +453,29 @@ export function Spotlight({
       }
     };
 
-    // CRITICAL: Blur & Escape hide Spotlight ONLY — NEVER cancel an active Hermes turn!
-    const closeOnly = () => {
-      micMeterRef.current?.stop();
-      micMeterRef.current = null;
-      void ipc.hideSpotlight().catch(fail);
+    // CRITICAL: Blur (when unpinned) & Escape hide Spotlight ONLY — NEVER cancel an active Hermes turn!
+    const onBlur = () => {
+      if (!shouldHideSpotlightOnBlur(pinnedRef.current)) return;
+      closeOnly();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) closeOnly();
+      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) {
+        closeOnly();
+      }
     };
 
-    const observe = new ResizeObserver(syncHeight);
+    const observe = new ResizeObserver(() => syncBounds());
     if (bar.current) observe.observe(bar.current);
 
+    const stopDeviceWatch = watchAudioDeviceChanges(() => {
+      if (!alive) return;
+      void refreshVoiceAvailability(true);
+    });
+
     const stopShown = ipc.onHost("spotlight", "spotlight-shown", () => {
-      syncHeight();
+      syncBounds();
       void ipc.hermesMarkRead(activeSessionRef.current ?? undefined).catch(() => {});
+      void refreshVoiceAvailability(false);
       void refresh();
     });
 
@@ -211,9 +484,9 @@ export function Spotlight({
       "hermes-focus-session",
       (payload) => {
         if (payload?.session_id) {
-          void resumeTargetSession(payload.session_id, payload.request_id);
+          void resumeSpecificSession(payload.session_id, payload.request_id);
         } else {
-          void refresh();
+          void openPermanentBotChat(undefined, payload?.request_id ?? null);
         }
       },
     );
@@ -223,12 +496,28 @@ export function Spotlight({
       micMeterRef.current = null;
       setStreaming(false);
       setSpeakingMessageId(null);
-      setVoice((prev) => ({ ...prev, recording: false, speaking: false, level: 0, partial: "" }));
+      setVoice((prev) => ({
+        ...prev,
+        recording: false,
+        speaking: false,
+        voice_mode_enabled: false,
+        level: 0,
+        partial: "",
+      }));
       setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
     });
 
     const stopPet = ipc.onHost<string>("spotlight", "pet-changed", (nextPet) => {
-      if (nextPet) setPet((cur) => toPetId(nextPet, cur));
+      if (!nextPet) return;
+      const resolvedPet = toPetId(nextPet, petRef.current);
+      petRef.current = resolvedPet;
+      setPet(resolvedPet);
+      const nextProfile =
+        settingsRef.current?.pet_profiles[resolvedPet] ?? boundProfileRef.current;
+      if (nextProfile !== boundProfileRef.current && client.openBotChat) {
+        boundProfileRef.current = nextProfile;
+        void openPermanentBotChat(nextProfile);
+      }
     });
 
     const stopHermes = client.subscribe?.((event: HermesEvent) => {
@@ -240,6 +529,9 @@ export function Spotlight({
           );
           if (event.connection_state === "connected") {
             setSettings((prev) => ({ ...(prev ?? DEFAULT_HERMES_SETTINGS), enabled: true }));
+            if (client.openBotChat && !activeSessionRef.current && !streamingRef.current) {
+              void openPermanentBotChat(event.active_profile ?? boundProfileRef.current);
+            }
           } else if (event.connection_state === "disconnected") {
             void (client.getSettings ? client.getSettings() : ipc.hermesSettingsGet())
               .then((next) => {
@@ -267,7 +559,7 @@ export function Spotlight({
                   created_at: Date.now(),
                   streaming: true,
                   profile: event.profile ?? boundProfileRef.current,
-                  pet_id: pet,
+                  pet_id: petRef.current,
                   tools: [],
                 },
               ];
@@ -288,7 +580,7 @@ export function Spotlight({
                     content: event.delta,
                     created_at: Date.now(),
                     streaming: true,
-                    pet_id: pet,
+                    pet_id: petRef.current,
                   },
                 ];
               }
@@ -327,7 +619,7 @@ export function Spotlight({
                     streaming: false,
                     interim: false,
                     error: event.error ?? null,
-                    pet_id: pet,
+                    pet_id: petRef.current,
                     profile: boundProfileRef.current,
                   },
                 ];
@@ -417,7 +709,7 @@ export function Spotlight({
           setPendingApproval((prev) => (prev?.request_id === event.request_id ? null : prev));
           break;
         case "voice_state":
-          setVoice(event.voice);
+          setVoice((prev) => ({ ...prev, ...event.voice }));
           if (!event.voice.speaking) setSpeakingMessageId(null);
           break;
         case "voice_partial":
@@ -446,16 +738,18 @@ export function Spotlight({
       }
     });
 
+    const onResize = () => syncBounds();
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("blur", closeOnly);
-    window.addEventListener("resize", syncHeight);
-    syncHeight();
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("resize", onResize);
+    syncBounds();
     void refresh();
 
     return () => {
       alive = false;
       micMeterRef.current?.stop();
       micMeterRef.current = null;
+      stopDeviceWatch();
       stopShown();
       stopFocus();
       stopEmergency();
@@ -463,16 +757,32 @@ export function Spotlight({
       stopHermes?.();
       observe.disconnect();
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("blur", closeOnly);
-      window.removeEventListener("resize", syncHeight);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("resize", onResize);
     };
-  }, [client, pet]);
+  }, [
+    client,
+    initialQuery.requestId,
+    initialQuery.sessionId,
+    closeOnly,
+    fail,
+    openPermanentBotChat,
+    refreshVoiceAvailability,
+    resumeSpecificSession,
+    syncBounds,
+  ]);
 
   async function ensureSession(): Promise<string> {
     if (activeSessionRef.current) return activeSessionRef.current;
+    if (client.openBotChat) {
+      const opened = await client.openBotChat(boundProfileRef.current);
+      setActiveSessionId(opened.session.id);
+      activeSessionRef.current = opened.session.id;
+      return opened.session.id;
+    }
     const created = await client.createSession({
       profile: boundProfileRef.current,
-      ephemeral: ephemeralRef.current,
+      ephemeral: false,
     });
     setActiveSessionId(created.id);
     activeSessionRef.current = created.id;
@@ -494,6 +804,102 @@ export function Spotlight({
     }
   }
 
+  async function handleAddFiles(files: File[]) {
+    setError("");
+    for (const file of files) {
+      const check = validateAttachmentFile(file);
+      if (!check.ok) {
+        setError(check.error);
+        continue;
+      }
+      const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const previewUrl =
+        check.kind === "image" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+          ? URL.createObjectURL(file)
+          : undefined;
+      if (previewUrl) blobUrlsRef.current.add(previewUrl);
+
+      const pending: HermesAttachment = {
+        id: attId,
+        name: file.name || "剪贴板图片.png",
+        mime: check.mime,
+        size: file.size,
+        previewUrl,
+        kind: check.kind,
+        uploading: true,
+        error: null,
+      };
+      setAttachments((prev) => [...prev, pending]);
+
+      if (!client.attachBytes) {
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === attId ? { ...a, uploading: false, error: "当前版本暂不支持上传附件" } : a,
+          ),
+        );
+        continue;
+      }
+
+      try {
+        const contentBase64 = await fileToBase64(file);
+        const sid = activeSessionRef.current ?? (await ensureSession().catch(() => undefined));
+        const res = await client.attachBytes({
+          sessionId: sid,
+          filename: pending.name,
+          mime: check.mime,
+          contentBase64,
+          profile: boundProfileRef.current,
+        });
+        if (res.attached) {
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === attId
+                ? {
+                    ...a,
+                    uploading: false,
+                    path: res.path,
+                    mime: res.mime ?? a.mime,
+                    name: res.name ?? a.name,
+                    size: res.bytes ?? a.size,
+                    error: null,
+                  }
+                : a,
+            ),
+          );
+        } else {
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === attId
+                ? {
+                    ...a,
+                    uploading: false,
+                    error: userMessage(res.message, "附件上传失败"),
+                  }
+                : a,
+            ),
+          );
+        }
+      } catch (e) {
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === attId ? { ...a, uploading: false, error: userMessage(e, "附件上传失败") } : a,
+          ),
+        );
+      }
+    }
+  }
+
+  function handleRemoveAttachment(id: string) {
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.previewUrl?.startsWith("blob:")) {
+        URL.revokeObjectURL(target.previewUrl);
+        blobUrlsRef.current.delete(target.previewUrl);
+      }
+      return prev.filter((a) => a.id !== id);
+    });
+  }
+
   async function sendPromptText(
     text: string,
     options?: {
@@ -504,33 +910,97 @@ export function Spotlight({
   ) {
     setError("");
     const trimmed = text.trim();
-    if (!trimmed) return;
+    const readyAttachments = options?.isRegenerate
+      ? []
+      : attachments.filter((a) => !a.uploading && !a.error);
+    const wireAttachments = readyAttachments
+      .filter((a): a is HermesAttachment & { path: string } => Boolean(a.path))
+      .map((a) => ({ path: a.path, mime: a.mime }));
+
+    if (!trimmed && readyAttachments.length === 0) return;
+
+    let optimisticUserId: string | null = null;
     try {
       const sid = await ensureSession();
+
+      // Dispatch direct /slash commands through Hermes execSlash when supported.
+      if (
+        !options?.isRegenerate &&
+        readyAttachments.length === 0 &&
+        isDirectSlashCommand(trimmed) &&
+        client.execSlash
+      ) {
+        const result = await client.execSlash(trimmed, sid, boundProfileRef.current);
+        if (result.handled) {
+          setComposerText("");
+          const outputText = result.output.trim();
+          const errText = result.error ? userMessage(result.error, "命令执行失败。") : "";
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              role: "user",
+              content: trimmed,
+              created_at: Date.now(),
+            },
+            {
+              id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              role: "system",
+              content: outputText || errText || "命令已执行。",
+              created_at: Date.now(),
+            },
+          ]);
+          if (errText) setError(errText);
+          return;
+        }
+      }
+
       if (!options?.isRegenerate) {
+        optimisticUserId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const createdId = optimisticUserId;
         setMessages((prev) => [
           ...prev,
           {
-            id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            id: createdId,
             role: "user",
             content: trimmed,
+            attachments:
+              readyAttachments.length > 0
+                ? readyAttachments.map((a) => ({
+                    id: a.id,
+                    name: a.name,
+                    mime: a.mime,
+                    kind: a.kind,
+                    previewUrl: a.previewUrl,
+                  }))
+                : undefined,
             created_at: Date.now(),
           },
         ]);
         setComposerText("");
+        if (readyAttachments.length > 0) {
+          setAttachments((prev) => prev.filter((a) => !readyAttachments.some((r) => r.id === a.id)));
+        }
       }
       setStreaming(true);
       await client.submitPrompt({
         sessionId: sid,
         text: trimmed,
         profile: boundProfileRef.current,
-        ephemeral: ephemeralRef.current,
         regenerateFromRowId: options?.regenerateFromRowId,
+        attachments: wireAttachments.length > 0 ? wireAttachments : undefined,
       });
     } catch (e) {
       setStreaming(false);
       if (options?.restoreMessagesOnError) {
         setMessages(options.restoreMessagesOnError);
+      } else if (!options?.isRegenerate && optimisticUserId) {
+        const failedId = optimisticUserId;
+        setMessages((prev) => prev.filter((m) => m.id !== failedId));
+        setComposerText((cur) => (cur ? cur : trimmed));
+        if (readyAttachments.length > 0) {
+          setAttachments((prev) => [...readyAttachments, ...prev]);
+        }
       }
       fail(e);
     }
@@ -570,29 +1040,21 @@ export function Spotlight({
     });
   }
 
-  async function handleNewQuickSession() {
-    setError("");
-    setPendingApproval(null);
-    if (ephemeral && activeSessionRef.current) {
-      void ipc.hermesSessionCloseEphemeral(activeSessionRef.current).catch(() => {});
-    }
-    setActiveSessionId(null);
-    activeSessionRef.current = null;
-    setMessages([]);
-    setStreaming(false);
-  }
-
-  async function handleExpandToChat() {
-    try {
-      await ipc.openChatWindow(
-        activeSessionRef.current ?? undefined,
-        pendingApproval?.request_id ?? undefined,
-      );
-      await ipc.hideSpotlight();
-    } catch (e) {
-      fail(e);
-    }
-  }
+  const handleCompleteSlash = useCallback(
+    async (text: string): Promise<HermesSlashCompletion[]> => {
+      if (!client.completeSlash) return [];
+      try {
+        return await client.completeSlash(
+          text,
+          activeSessionRef.current ?? undefined,
+          boundProfileRef.current,
+        );
+      } catch {
+        return [];
+      }
+    },
+    [client],
+  );
 
   async function handleVoiceStart() {
     if (!client.startVoiceRecord) return;
@@ -621,11 +1083,12 @@ export function Spotlight({
       micMeterRef.current?.stop();
       micMeterRef.current = null;
       voiceDedupeRef.current.turnActive = false;
+      // Never permanently lock the mic button; user can retry anytime or plug in a headset.
       setVoice((prev) => ({
         ...prev,
         recording: false,
         available: false,
-        error: userMessage(e, "麦克风不可用"),
+        error: userMessage(e, "麦克风暂时不可用"),
       }));
     }
   }
@@ -652,6 +1115,39 @@ export function Spotlight({
     }
   }
 
+  async function handleToggleVoiceMode() {
+    if (voiceModeBusyRef.current) return;
+    setError("");
+    const nextEnabled = !voice.voice_mode_enabled;
+    if (!client.toggleVoiceMode) {
+      setVoice((prev) => ({
+        ...prev,
+        error: "当前版本暂不支持连续语音聊天",
+      }));
+      return;
+    }
+    voiceModeBusyRef.current = true;
+    try {
+      const nextState = await client.toggleVoiceMode(
+        nextEnabled,
+        activeSessionRef.current ?? undefined,
+        boundProfileRef.current,
+      );
+      setVoice((prev) => ({
+        ...prev,
+        ...nextState,
+        voice_mode_enabled: nextState.voice_mode_enabled ?? nextEnabled,
+      }));
+    } catch (e) {
+      setVoice((prev) => ({
+        ...prev,
+        error: userMessage(e, "语音聊天切换失败"),
+      }));
+    } finally {
+      voiceModeBusyRef.current = false;
+    }
+  }
+
   async function handleSpeak(messageId: string, text: string) {
     if (!client.speakText) return;
     setSpeakingMessageId(messageId);
@@ -673,14 +1169,43 @@ export function Spotlight({
     }
   }
 
+  function handleRootDragEnter(e: DragEvent<HTMLDivElement>) {
+    if (e.dataTransfer?.types && !Array.from(e.dataTransfer.types).includes("Files")) return;
+    e.preventDefault();
+    rootDragDepthRef.current += 1;
+    setRootDragging(true);
+  }
+
+  function handleRootDragOver(e: DragEvent<HTMLDivElement>) {
+    if (e.dataTransfer?.types && !Array.from(e.dataTransfer.types).includes("Files")) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleRootDragLeave(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    rootDragDepthRef.current = Math.max(0, rootDragDepthRef.current - 1);
+    if (rootDragDepthRef.current === 0) setRootDragging(false);
+  }
+
+  function handleRootDrop(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    rootDragDepthRef.current = 0;
+    setRootDragging(false);
+    const dropped = Array.from(e.dataTransfer?.files ?? []);
+    if (dropped.length > 0) {
+      void handleAddFiles(dropped);
+    }
+  }
+
   if (!connected) {
     return (
       <div className="spotlight" ref={bar}>
-        <section className="spot-bar" style={{ flexWrap: "wrap", gap: "10px" }}>
+        <section className="spot-bar spot-guide">
           <PetCrestIcon pet={pet} />
-          <div style={{ flex: "1 1 240px", minWidth: 0 }}>
+          <div className="spot-guide-copy">
             <strong>{enabled ? "Hermes 网关未连接" : "尚未接入 Hermes"}</strong>
-            <p className="notice" style={{ margin: "2px 0 0" }}>
+            <p className="notice">
               {enabled
                 ? "已开启 Hermes 设置，请前往控制面板检查本机 Hermes 网关连接状态。"
                 : "开启并连接本机 Hermes Agent 后即可对话；未接入时桌宠与智能提醒仍可独立运行。"}
@@ -699,7 +1224,7 @@ export function Spotlight({
             >
               打开 Hermes 设置
             </button>
-            <button type="button" onClick={() => void ipc.hideSpotlight().catch(fail)}>
+            <button type="button" onClick={() => closeOnly()}>
               关闭
             </button>
           </div>
@@ -713,33 +1238,77 @@ export function Spotlight({
     );
   }
 
+  const statusDot =
+    status?.connection_state === "reconnecting"
+      ? { tone: "warn", label: "正在重连 Hermes…" }
+      : voice.voice_mode_enabled
+        ? { tone: "live", label: "语音聊天已开启" }
+        : null;
+
   return (
-    <div className="spotlight spotlight-connected" data-pet={pet} ref={bar}>
+    <div
+      className="spotlight spotlight-connected"
+      data-pet={pet}
+      data-wide={wide ? "true" : undefined}
+      data-pinned={pinned ? "true" : undefined}
+      data-dragging={rootDragging ? "true" : undefined}
+      ref={bar}
+      onDragEnter={handleRootDragEnter}
+      onDragOver={handleRootDragOver}
+      onDragLeave={handleRootDragLeave}
+      onDrop={handleRootDrop}
+    >
       <header className="spot-head">
         <div className="spot-identity">
           <PetAvatar pet={pet} size={24} />
-          <strong>{petLabels[pet]}</strong>
-          <small>{boundProfile}</small>
-          {ephemeral && <span className="spot-ephemeral-pill">临时</span>}
+          <strong className="spot-name">{identity.primary}</strong>
+          {identity.secondary && (
+            <span className="spot-agent-sub" title={identity.secondary}>
+              · {identity.secondary}
+            </span>
+          )}
+          {statusDot && (
+            <span
+              className="spot-status-dot"
+              data-tone={statusDot.tone}
+              title={statusDot.label}
+              aria-label={statusDot.label}
+            />
+          )}
         </div>
         <div className="spot-head-tools">
-          <label className="spot-ephemeral-toggle">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label="临时对话"
-              checked={ephemeral}
-              onChange={(e) => setEphemeral(e.target.checked)}
-            />
-            <span>临时</span>
-          </label>
-          <button type="button" onClick={() => void handleNewQuickSession()}>
-            新对话
+          <button
+            type="button"
+            className="spot-tool-btn"
+            aria-pressed={wide}
+            aria-label={wide ? "切换为紧凑宽度" : "加宽对话窗口"}
+            title={wide ? "恢复 640px 紧凑宽度" : "加宽至 860px"}
+            onClick={() => setWide((v) => !v)}
+          >
+            <WidthToggleIcon wide={wide} />
+            <span>{wide ? "紧凑" : "加宽"}</span>
           </button>
-          <button type="button" className="primary" onClick={() => void handleExpandToChat()}>
-            展开到对话窗
+          <button
+            type="button"
+            className="spot-tool-btn"
+            aria-pressed={pinned}
+            aria-label={pinned ? "取消固定窗口" : "固定窗口"}
+            title={
+              pinned
+                ? "已固定：切换其他窗口时不会收起（按 Esc 或点收起关闭）"
+                : "固定窗口：方便与编辑器对照查看"
+            }
+            onClick={() => setPinned((v) => !v)}
+          >
+            <PinIcon pinned={pinned} />
+            <span>固定</span>
           </button>
-          <button type="button" aria-label="收起快捷对话" onClick={() => void ipc.hideSpotlight().catch(fail)}>
+          <button
+            type="button"
+            className="spot-tool-btn"
+            aria-label="收起快捷对话"
+            onClick={() => closeOnly()}
+          >
             收起
           </button>
         </div>
@@ -779,6 +1348,13 @@ export function Spotlight({
         autoSend={Boolean(settings?.voice_auto_send)}
         onVoiceStart={client.startVoiceRecord ? () => void handleVoiceStart() : undefined}
         onVoiceStop={client.stopVoiceRecord ? (cancel) => void handleVoiceStop(cancel) : undefined}
+        onToggleVoiceMode={() => void handleToggleVoiceMode()}
+        onStopSpeaking={() => void handleStopSpeaking()}
+        onCompleteSlash={client.completeSlash ? handleCompleteSlash : undefined}
+        initialSlashCompletions={initialSlashCompletions}
+        attachments={attachments}
+        onAddFiles={(files) => void handleAddFiles(files)}
+        onRemoveAttachment={handleRemoveAttachment}
       />
     </div>
   );
