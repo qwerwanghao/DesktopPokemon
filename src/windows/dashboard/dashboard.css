@@ -93,6 +93,22 @@ html:has(.dashboard) {
   max-width: none;
   margin: 0;
 }
+.dashboard main[data-page="1"] {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - var(--bar) - var(--edge));
+}
+.dashboard main[data-page="1"] > .page,
+.dashboard main[data-page="1"] > .page > .stack,
+.dashboard .overview-stack {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dashboard main:not([data-page="1"]) {
+  padding-bottom: 48px;
+}
 .dashboard .page {
   animation: arrive 220ms var(--ease);
 }
@@ -211,15 +227,18 @@ html:has(.dashboard) {
 .dashboard main > :is(.feedback, [role="alert"]) {
   margin: 0 0 16px;
 }
-/* Async feedback never displaces the action being used or the navigation. */
+/* Async feedback sits below the sticky toolbar so it never covers bottom-right actions. */
 .dashboard main > .feedback {
   position: fixed;
-  inset: auto max(var(--edge), calc((100vw - 1440px) / 2)) var(--edge) auto;
-  z-index: 3;
+  inset: calc(var(--bar) + 6px) max(var(--edge), calc((100vw - 1440px) / 2)) auto auto;
+  z-index: 5;
   margin: 0;
   max-width: min(460px, calc(100vw - 2 * var(--edge) - 16px));
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--line);
   box-shadow: 0 2px 4px #1c222d12, 0 8px 28px #1c222d26;
   pointer-events: none;
 }
@@ -372,7 +391,9 @@ html:has(.dashboard) {
   padding: 16px 0 4px;
 }
 .dashboard .spread > .segments {
-  min-width: 150px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 .dashboard section > textarea,
 .dashboard .editor > .actions,
@@ -380,11 +401,14 @@ html:has(.dashboard) {
   margin-top: 14px;
 }
 .dashboard .segments {
-  display: flex;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(max-content, 1fr);
   position: relative;
   isolation: isolate;
   background: var(--subtle);
   border-radius: 12px;
+  max-width: 100%;
 }
 .dashboard .segments i {
   position: absolute;
@@ -399,8 +423,8 @@ html:has(.dashboard) {
 .dashboard .segments button,
 .dashboard .segments button:is([aria-pressed], :hover):enabled,
 .dashboard .segments button[disabled] {
-  flex: 1;
-  padding: 6px;
+  white-space: nowrap;
+  padding: 6px 14px;
   background: transparent;
 }
 .dashboard .segments button[aria-pressed="true"] {
@@ -465,8 +489,9 @@ html:has(.dashboard) {
 }
 .dashboard .home {
   grid-template-columns: minmax(0, 1.22fr) minmax(330px, 1fr);
-  grid-template-rows: auto auto;
-  min-height: min(850px, calc(100vh - var(--bar) - var(--edge)));
+  grid-template-rows: minmax(min-content, 0.92fr) minmax(min-content, 1.08fr);
+  flex: 1;
+  min-height: 0;
 }
 .dashboard .showcase {
   grid-row: 1/3;
@@ -856,6 +881,13 @@ html:has(.dashboard) {
   .dashboard main {
     --bar: 116px;
   }
+  .dashboard main[data-page="1"] {
+    min-height: 0;
+  }
+  .dashboard main > .feedback {
+    inset: calc(var(--bar) + 6px) var(--edge) auto auto;
+    max-width: calc(100vw - 2 * var(--edge));
+  }
   .dashboard .toolbar {
     height: var(--bar);
     gap: 6px;
@@ -866,6 +898,10 @@ html:has(.dashboard) {
   .dashboard .home,
   .dashboard .pairs {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .dashboard .home {
+    grid-template-rows: auto;
+    min-height: 0;
   }
   .dashboard .showcase {
     grid-row: auto;
@@ -886,13 +922,22 @@ html:has(.dashboard) {
     font-size: 12px;
     gap: 2px;
   }
-  .dashboard .segments button {
-    font-size: 14px;
-    padding: 4px;
+  .dashboard .segments button,
+  .dashboard .segments button:is([aria-pressed], :hover):enabled,
+  .dashboard .segments button[disabled] {
+    font-size: 13px;
+    padding: 6px 10px;
   }
-  .dashboard .developer .segments button {
+  .dashboard .developer .segments {
+    grid-auto-columns: minmax(0, 1fr);
+  }
+  .dashboard .developer .segments button,
+  .dashboard .developer .segments button:is([aria-pressed], :hover):enabled,
+  .dashboard .developer .segments button[disabled] {
+    white-space: normal;
     text-wrap: balance;
     font-size: 12px;
+    padding: 6px 4px;
   }
   .dashboard .lab .studio {
     grid-template-rows: auto 270px auto;
@@ -980,6 +1025,87 @@ html:has(.dashboard) {
   gap: 12px;
   min-height: 42px;
   cursor: pointer;
+}
+.dashboard .switch-row.check {
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+.dashboard .switch-copy {
+  display: grid;
+  gap: 2px;
+}
+.dashboard .mode-summary {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.dashboard .policy-form {
+  display: grid;
+  gap: 14px;
+}
+.dashboard .policy-form > * + * {
+  margin-top: 0;
+}
+.dashboard .policy-group {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--subtle);
+}
+.dashboard .policy-group h3 {
+  margin: 0;
+}
+.dashboard .policy-pacing {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 14px 18px;
+  align-items: start;
+}
+.dashboard .policy-field,
+.dashboard .policy-slider {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.dashboard .policy-field input {
+  background: var(--surface);
+}
+.dashboard .policy-slider output {
+  font-weight: 600;
+  color: var(--primary);
+}
+.dashboard .policy-slider input[type="range"] {
+  width: 100%;
+  height: 36px;
+  margin: 0;
+  cursor: pointer;
+}
+.dashboard .policy-switches {
+  display: grid;
+  gap: 6px;
+}
+.dashboard .policy-switches .switch-row {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+.dashboard .policy-switches .danger-switch {
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, transparent);
+  background: color-mix(in srgb, var(--danger) 3%, white);
+}
+.dashboard .policy-switches .danger-switch strong {
+  color: var(--danger);
+}
+.dashboard .hotkey-status {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }
 .dashboard .desktop-settings > .stage-guide {
   margin-top: 6px;

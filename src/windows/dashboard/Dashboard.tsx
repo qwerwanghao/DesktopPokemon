@@ -28,7 +28,7 @@ function HermesPage() {
       api={wrappedApi}
       initialSettings={settings?.hermes ?? ipc.defaultHermesSettings}
       onOpenChat={() =>
-        void ipc.openChatWindow().catch((e) => announce({ text: failure(e), error: true }))
+        void ipc.openSpotlight().catch((e) => announce({ text: failure(e), error: true }))
       }
       onAnnounce={announce}
     />

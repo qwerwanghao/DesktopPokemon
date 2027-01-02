@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import { petLabels, pets, type PetId, type PetPackManifest } from "../../engine3d/types";
+import { petLabels, visiblePets, type PetId, type PetPackManifest } from "../../engine3d/types";
 import * as ipc from "../../ipc";
 import { Icon, PetAvatar } from "../shared/icons";
 import { useRead, useDashboard, useAction } from "./session";
@@ -18,7 +18,6 @@ export function PetPickerDialog({
   const { platform, director, message } = useDashboard();
   const { run, busy } = useAction();
   const matches = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase());
-  const visiblePets = pets.filter((id) => id !== "maple");
   const builtins = visiblePets.filter((id) => matches(id + petLabels[id]));
   const available = packs.data?.available.filter(
     (m) => m.render_mode === "glb" && matches(m.display_name + m.pack_id + ".glb"),

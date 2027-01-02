@@ -166,7 +166,7 @@ export function Overview() {
   const pet = director?.pet_id ?? preview;
   const external = preview === pet ? pack : undefined;
   return (
-    <div className="stack">
+    <div className="stack overview-stack">
       <Reminder />
       <div className="home">
         <section className="showcase" data-pet={pet}>

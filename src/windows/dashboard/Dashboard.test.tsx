@@ -1,7 +1,9 @@
 import { renderToReadableStream } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
+import { visiblePets } from "../../engine3d/types";
 import * as ipc from "../../ipc";
 import { Dashboard, pages } from "./Dashboard";
+import { computeMaxRung } from "./Reminders";
 import { formatHotkeyDisplay, hotkeyFromKeyboardEvent } from "./Settings";
 import { Session, subscribe, required, type useSession } from "./session";
 import { director, settings } from "./fixture.test-data";
@@ -222,10 +224,89 @@ it("maps keyboard events to canonical Spotlight hotkeys and rejects reserved com
   expect(formatHotkeyDisplay("Ctrl+Alt+Backquote")).toBe("Ctrl + Alt + `");
 });
 
-it("keeps lock-screen opt-in explicit and requires live desktop replies", async () => {
+it("keeps lock-screen opt-in explicit, removes jargon, and moves hotkeys to Settings", async () => {
   const reminders = await render(1);
-  expect(reminders).toContain("干预剧本拖拽编辑器 · 已停用");
+  expect(reminders).toContain("标准陪伴：先轻声提醒");
+  expect(reminders).toContain("升级节奏与音量");
+  expect(reminders).toContain("升级前等待（秒）");
+  expect(reminders).toContain("临时降低系统音量（%）");
+  expect(reminders).toContain("允许的桌面干预动作");
+  expect(reminders).toContain("暂停媒体播放");
+  expect(reminders).toContain("最小化当前窗口");
+  expect(reminders).toContain("弹出休息遮罩");
+  expect(reminders).toContain("高危：允许自动锁定电脑");
+  expect(reminders).toContain("保存自定义提醒策略");
   expect(reminders).toContain('aria-label="锁屏独立授权"');
+  expect(reminders).not.toContain("干预剧本拖拽编辑器");
+  expect(reminders).not.toContain("L1-OptIn");
+  expect(reminders).not.toContain("V1-Optional");
+  expect(reminders).not.toMatch(/>R[0-4]</);
+  expect(reminders).not.toContain("全局快捷键状态");
+
+  const settingsHtml = await render(3);
+  expect(settingsHtml).toContain("全局快捷键状态");
+  expect(settingsHtml).toContain("Ctrl+Alt+Shift+Esc");
+  expect(settingsHtml).toContain("已注册");
+
+  const homeHtml = await render(0);
+  expect(homeHtml).not.toContain("枫糖");
+  expect(visiblePets).toEqual(["pikachu", "gengar"]);
+
+  expect(
+    computeMaxRung({
+      allow_lock_screen: true,
+      allow_overlay: false,
+      allow_media_pause: false,
+      allow_minimize: false,
+      volume_dim_percent: 0,
+    }),
+  ).toBe("R4");
+  expect(
+    computeMaxRung({
+      allow_lock_screen: false,
+      allow_overlay: true,
+      allow_media_pause: false,
+      allow_minimize: false,
+      volume_dim_percent: 0,
+    }),
+  ).toBe("R3");
+  expect(
+    computeMaxRung({
+      allow_lock_screen: false,
+      allow_overlay: false,
+      allow_media_pause: true,
+      allow_minimize: false,
+      volume_dim_percent: 0,
+    }),
+  ).toBe("R2");
+  expect(
+    computeMaxRung({
+      allow_lock_screen: false,
+      allow_overlay: false,
+      allow_media_pause: false,
+      allow_minimize: true,
+      volume_dim_percent: 0,
+    }),
+  ).toBe("R2");
+  expect(
+    computeMaxRung({
+      allow_lock_screen: false,
+      allow_overlay: false,
+      allow_media_pause: false,
+      allow_minimize: false,
+      volume_dim_percent: 30,
+    }),
+  ).toBe("R2");
+  expect(
+    computeMaxRung({
+      allow_lock_screen: false,
+      allow_overlay: false,
+      allow_media_pause: false,
+      allow_minimize: false,
+      volume_dim_percent: 0,
+    }),
+  ).toBe("R1");
+
   expect(() => required(null)).toThrow("未连接");
 });
 
