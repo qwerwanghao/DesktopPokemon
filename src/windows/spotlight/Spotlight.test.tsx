@@ -30,6 +30,7 @@ import {
   computeSpotlightMaxHeight,
   computeSpotlightTargetWidth,
   hydrateBotChatSession,
+  measureSpotlightDesiredHeight,
   resolvePetBoundProfile,
   resolveSpotlightDisplayName,
   shouldDispatchVoiceStop,
@@ -564,5 +565,128 @@ describe("Shared primitives safety and companion art", () => {
     }
     expect(avatars.size).toBe(3);
     expect(crests.size).toBe(3);
+  });
+});
+
+describe("measureSpotlightDesiredHeight", () => {
+  it("measures full natural height of .chat-stream even when .spot-stream-wrap is viewport-capped", () => {
+    const styles = new Map<object, Record<string, string>>();
+    vi.stubGlobal("getComputedStyle", (el: object) => styles.get(el) ?? {});
+
+    const head = {
+      classList: { contains: () => false },
+      scrollHeight: 32,
+      getBoundingClientRect: () => ({ height: 32 }),
+    };
+    const stream = {
+      scrollHeight: 540,
+      getBoundingClientRect: () => ({ height: 112 }),
+    };
+    const wrap = {
+      classList: { contains: (cls: string) => cls === "spot-stream-wrap" },
+      scrollHeight: 120,
+      getBoundingClientRect: () => ({ height: 120 }),
+      querySelector: (sel: string) => (sel === ".chat-stream" ? stream : null),
+    };
+    const composer = {
+      classList: { contains: () => false },
+      scrollHeight: 54,
+      getBoundingClientRect: () => ({ height: 54 }),
+    };
+    const root = {
+      children: [head, wrap, composer],
+      scrollHeight: 240,
+      getBoundingClientRect: () => ({ height: 240 }),
+    };
+
+    styles.set(root, {
+      paddingTop: "10px",
+      paddingBottom: "12px",
+      borderTopWidth: "1px",
+      borderBottomWidth: "1px",
+      rowGap: "8px",
+      gap: "8px",
+    });
+    styles.set(wrap, {
+      paddingTop: "4px",
+      paddingBottom: "0px",
+      borderTopWidth: "1px",
+      borderBottomWidth: "0px",
+    });
+
+    // padBorder (10+12+1+1 = 24) + head (32) + gap (8) + wrapExtra (5) + stream (540) + gap (8) + composer (54) = 671
+    expect(measureSpotlightDesiredHeight(root as unknown as HTMLElement)).toBe(671);
+  });
+
+  it("includes child vertical margins so stray margins cannot under-measure height", () => {
+    const styles = new Map<object, Record<string, string>>();
+    vi.stubGlobal("getComputedStyle", (el: object) => styles.get(el) ?? {});
+
+    const head = {
+      classList: { contains: () => false },
+      scrollHeight: 32,
+      getBoundingClientRect: () => ({ height: 32 }),
+    };
+    const errorNote = {
+      classList: { contains: () => false },
+      scrollHeight: 20,
+      getBoundingClientRect: () => ({ height: 20 }),
+    };
+    const root = {
+      children: [head, errorNote],
+      scrollHeight: 80,
+      getBoundingClientRect: () => ({ height: 80 }),
+    };
+    styles.set(root, {
+      paddingTop: "10px",
+      paddingBottom: "12px",
+      borderTopWidth: "1px",
+      borderBottomWidth: "1px",
+      rowGap: "8px",
+      gap: "8px",
+    });
+    styles.set(head, { marginTop: "0px", marginBottom: "24px" });
+    styles.set(errorNote, { marginTop: "12px", marginBottom: "4px" });
+
+    // padBorder (24) + head (32 + 24) + gap (8) + errorNote (20 + 12 + 4) = 124
+    expect(measureSpotlightDesiredHeight(root as unknown as HTMLElement)).toBe(124);
+  });
+
+  it("measures disconnected .spot-bar layout and falls back safely for an empty root", () => {
+    const styles = new Map<object, Record<string, string>>();
+    vi.stubGlobal("getComputedStyle", (el: object) => styles.get(el) ?? {});
+
+    const bar = {
+      classList: { contains: () => false },
+      scrollHeight: 74,
+      getBoundingClientRect: () => ({ height: 74 }),
+    };
+    const disconnectedRoot = {
+      children: [bar],
+      scrollHeight: 98,
+      getBoundingClientRect: () => ({ height: 98 }),
+    };
+    styles.set(disconnectedRoot, {
+      paddingTop: "10px",
+      paddingBottom: "12px",
+      borderTopWidth: "1px",
+      borderBottomWidth: "1px",
+      rowGap: "0px",
+      gap: "0px",
+    });
+    expect(measureSpotlightDesiredHeight(disconnectedRoot as unknown as HTMLElement)).toBe(98);
+
+    const emptyRoot = {
+      children: [],
+      scrollHeight: 88,
+      getBoundingClientRect: () => ({ height: 90.2 }),
+    };
+    styles.set(emptyRoot, {
+      paddingTop: "10px",
+      paddingBottom: "12px",
+      borderTopWidth: "1px",
+      borderBottomWidth: "1px",
+    });
+    expect(measureSpotlightDesiredHeight(emptyRoot as unknown as HTMLElement)).toBe(91);
   });
 });

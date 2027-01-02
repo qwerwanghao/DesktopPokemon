@@ -654,7 +654,16 @@ it.skipIf(!existsSync(chrome))(
         await evaluate('getComputedStyle(document.querySelector(".picker-open")).transitionDuration'),
       ).toBe("0s");
       await send("Emulation.setEmulatedMedia", { features: [] });
-      await resize(640, 160);
+      const resizeSpotlight = (width: number, height: number) =>
+        send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height,
+          deviceScaleFactor: 1,
+          mobile: false,
+          screenWidth: 1920,
+          screenHeight: 1080,
+        });
+      await resizeSpotlight(640, 160);
       await send("Page.navigate", { url: url + "?window=spotlight" });
       await until('document.body.innerText.includes("尚未开启智能体")');
       await shot("spotlight");
@@ -685,8 +694,9 @@ it.skipIf(!existsSync(chrome))(
         if (nextW === simWidth && nextH === simHeight) break;
         simWidth = nextW;
         simHeight = nextH;
-        await resize(simWidth, simHeight);
+        await resizeSpotlight(simWidth, simHeight);
       }
+      expect(await evaluate("window.screen.availHeight")).toBe(1080);
       const spotBoundsCheck = (await evaluate(`(() => {
         const head = document.querySelector(".spot-head")?.getBoundingClientRect();
         const ta = document.querySelector(".chat-textarea")?.getBoundingClientRect();
@@ -753,7 +763,7 @@ it.skipIf(!existsSync(chrome))(
       await click('.spot-head-tools button[aria-label="加宽对话窗口"]');
       await until('boundsLog.some(b=>b.width===860)');
       const wideReq = (await evaluate("boundsLog.at(-1)")) as { width?: number; height: number };
-      await resize(wideReq.width ?? 860, wideReq.height);
+      await resizeSpotlight(wideReq.width ?? 860, wideReq.height);
       await delay(50);
       expect(
         await evaluate(
@@ -763,7 +773,7 @@ it.skipIf(!existsSync(chrome))(
       await click('.spot-head-tools button[aria-label="切换为紧凑宽度"]');
       await until('boundsLog.at(-1)?.width===640');
       const compactReq = (await evaluate("boundsLog.at(-1)")) as { width?: number; height: number };
-      await resize(compactReq.width ?? 640, compactReq.height);
+      await resizeSpotlight(compactReq.width ?? 640, compactReq.height);
 
       // Auto-resizing textarea: no scrollbar overflow on short text, grows on multi-line input.
       await evaluate('fillTextarea(".chat-textarea","你好皮卡丘")');
@@ -832,6 +842,124 @@ it.skipIf(!existsSync(chrome))(
       await delay(80);
       expect(await evaluate('operations.includes("hermes_session_interrupt")')).toBe(false);
       await shot("spotlight-connected");
+      // Multi-turn long streaming reply under a host viewport cap (simulating WebView2 text zoom
+      // where Rust's max logical height yields fewer CSS px than --spot-max-h).
+      const HOST_MAX_H = 520;
+      const syncCappedSpotlight = async () => {
+        for (let step = 0; step < 6; step++) {
+          await delay(50);
+          const latest = (await evaluate("boundsLog.at(-1) ?? null")) as {
+            width?: number;
+            height: number;
+          } | null;
+          if (!latest) continue;
+          const nextW = latest.width ?? simWidth;
+          const nextH = Math.min(latest.height, HOST_MAX_H);
+          if (nextW === simWidth && nextH === simHeight) break;
+          simWidth = nextW;
+          simHeight = nextH;
+          await resizeSpotlight(simWidth, simHeight);
+        }
+      };
+      await evaluate(
+        `emit("hermes-event",{type:"message_complete",session_id:"sess-bot-1",message_id:"m-1",content:"你好！搭档，我在袖口里等着呢，水杯现在在手边吗？\\n\\n如果准备好了，我们随时开始。"})`,
+      );
+      await evaluate(
+        `emit("hermes-event",{type:"message_start",session_id:"sess-bot-1",message_id:"m-2",profile:"u76ae-u5361-u4e18"})`,
+      );
+      const longChunks = [
+        "### 我是谁\n\n我是**健康督察小皮卡**，住在你桌面上的小小看护员。\n\n",
+        "- **我干什么**：盯喝水、久坐起身、看远处护眼这三件小事，每次只提一个动作。\n",
+        "- **我的口袋**：一盒想象中的小星星，你每认真照顾自己一次我就画一道闪电。\n",
+        "- **我的三板斧**：电光一闪追到鼠标边指杯子；电磁波先亮灯预警再提醒；十万伏特只在允许档位生效。\n",
+        "- **我的规矩**：不数落、不指责，你忙我就趴下，开全屏我就静音守候。\n\n",
+        "```rust\nfn remind_water(minutes: u32) -> &'static str {\n    if minutes >= 60 { \"喝杯水吧\" } else { \"继续专注\" }\n}\n```\n\n",
+        "补充说明第一段：当你连续编码超过一小时，起身走动两分钟并眺望窗外远处可以显著缓解肩颈与眼部疲劳。\n\n",
+        "补充说明第二段：如果手头正在排查关键问题，可以随时点击稍后提醒，延期期间不会误记为已完成。\n\n",
+        "补充说明第三段：所有涉及敏感命令或系统状态的操作都需要你的明确审批，未核验不会宣称成功。\n\n",
+        "那我先问一句：现在你想让我先守着哪一件——喝水、起身，还是眼睛？",
+      ];
+      for (const chunk of longChunks) {
+        await evaluate(
+          `emit("hermes-event",{type:"message_delta",session_id:"sess-bot-1",message_id:"m-2",delta:${JSON.stringify(chunk)}})`,
+        );
+        await syncCappedSpotlight();
+      }
+      await evaluate(
+        `emit("hermes-event",{type:"message_complete",session_id:"sess-bot-1",message_id:"m-2"})`,
+      );
+      await until('!document.body.innerText.includes("停止生成")');
+      await syncCappedSpotlight();
+      expect(await evaluate("boundsLog.some((b) => b.height >= 520)")).toBe(true);
+      const longLayout = (await evaluate(`(() => {
+        const root = document.querySelector(".spotlight")?.getBoundingClientRect();
+        const head = document.querySelector(".spot-head")?.getBoundingClientRect();
+        const stream = document.querySelector(".chat-stream");
+        const streamRect = stream?.getBoundingClientRect();
+        const composer = document.querySelector(".chat-composer")?.getBoundingClientRect();
+        const ta = document.querySelector(".chat-textarea")?.getBoundingClientRect();
+        const sendBtn = document.querySelector(".chat-send-btn")?.getBoundingClientRect();
+        return {
+          innerH: window.innerHeight,
+          rootH: root?.height ?? 9999,
+          headTop: head?.top ?? -1,
+          headH: head?.height ?? 0,
+          headBottom: head?.bottom ?? 9999,
+          streamH: streamRect?.height ?? 0,
+          streamBottom: streamRect?.bottom ?? 9999,
+          streamScrollH: stream?.scrollHeight ?? 0,
+          streamClientH: stream?.clientHeight ?? 0,
+          composerTop: composer?.top ?? -1,
+          composerH: composer?.height ?? 0,
+          composerBottom: composer?.bottom ?? 9999,
+          taTop: ta?.top ?? -1,
+          taH: ta?.height ?? 0,
+          taBottom: ta?.bottom ?? 9999,
+          sendTop: sendBtn?.top ?? -1,
+          sendH: sendBtn?.height ?? 0,
+          sendBottom: sendBtn?.bottom ?? 9999,
+        };
+      })()`)) as Record<string, number>;
+      expect(longLayout.innerH).toBeLessThanOrEqual(HOST_MAX_H);
+      expect(longLayout.rootH).toBeLessThanOrEqual(longLayout.innerH + 1);
+      expect(longLayout.headTop).toBeGreaterThanOrEqual(0);
+      expect(longLayout.headH).toBeGreaterThan(0);
+      expect(longLayout.composerH).toBeGreaterThan(0);
+      expect(longLayout.composerTop).toBeGreaterThanOrEqual(longLayout.headBottom);
+      expect(longLayout.composerBottom).toBeLessThanOrEqual(longLayout.innerH + 1);
+      expect(longLayout.taH).toBeGreaterThan(0);
+      expect(longLayout.taTop).toBeGreaterThanOrEqual(longLayout.headBottom);
+      expect(longLayout.taBottom).toBeLessThanOrEqual(longLayout.innerH + 1);
+      expect(longLayout.sendH).toBeGreaterThan(0);
+      expect(longLayout.sendTop).toBeGreaterThanOrEqual(longLayout.headBottom);
+      expect(longLayout.sendBottom).toBeLessThanOrEqual(longLayout.innerH + 1);
+      expect(longLayout.streamH).toBeGreaterThan(100);
+      expect(longLayout.streamScrollH).toBeGreaterThan(longLayout.streamClientH);
+      expect(longLayout.streamBottom).toBeLessThanOrEqual(longLayout.composerTop + 1);
+      await shot("spotlight-long-chat");
+
+      // Multiline composer and slash popover MUST stay fully inside the capped viewport.
+      await evaluate('fillTextarea(".chat-textarea","第一行\\n第二行\\n第三行\\n第四行")');
+      await delay(80);
+      await syncCappedSpotlight();
+      expect(
+        await evaluate(
+          '(() => { const ta = document.querySelector(".chat-textarea")?.getBoundingClientRect(); const btn = document.querySelector(".chat-send-btn")?.getBoundingClientRect(); return Boolean(ta && btn && ta.height > 0 && btn.height > 0 && ta.bottom <= window.innerHeight + 1 && btn.bottom <= window.innerHeight + 1); })()',
+        ),
+      ).toBe(true);
+      await evaluate('fillTextarea(".chat-textarea","/h")');
+      await until('!!document.querySelector(".chat-slash-popover")&&document.querySelector(".chat-slash-popover").innerText.includes("/help")');
+      await delay(60);
+      await syncCappedSpotlight();
+      expect(
+        await evaluate(
+          '(() => { const pop = document.querySelector(".chat-slash-popover")?.getBoundingClientRect(); const ta = document.querySelector(".chat-textarea")?.getBoundingClientRect(); const btn = document.querySelector(".chat-send-btn")?.getBoundingClientRect(); return Boolean(pop && ta && btn && pop.height > 0 && ta.height > 0 && btn.height > 0 && pop.top >= 0 && pop.bottom <= window.innerHeight + 1 && ta.bottom <= window.innerHeight + 1 && btn.bottom <= window.innerHeight + 1); })()',
+        ),
+      ).toBe(true);
+      await evaluate('fillTextarea(".chat-textarea","")');
+      await until('!document.querySelector(".chat-slash-popover")');
+      await syncCappedSpotlight();
+
       // Disconnecting Hermes in Dashboard immediately returns Spotlight to the guide card.
       await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"disconnected",gateway_state:"stopped",active_profile:null,mcp_bridge_running:false})`);
       await until('document.body.innerText.includes("尚未开启智能体")');

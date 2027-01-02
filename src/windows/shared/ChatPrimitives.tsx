@@ -509,6 +509,18 @@ export function MessageStreamView({
     el.scrollTop = el.scrollHeight;
   }, [messages, pendingApproval, streaming, error]);
 
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (pinnedToBottom.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   function handleScroll() {
     const el = scrollRef.current;
     if (!el) return;

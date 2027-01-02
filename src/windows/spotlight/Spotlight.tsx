@@ -93,6 +93,52 @@ export function computeSpotlightMaxHeight(availHeight?: number): number {
   return Math.min(Math.round(screenH * 0.65), SPOTLIGHT_MAX_HEIGHT_CAP);
 }
 
+export function measureSpotlightDesiredHeight(root: HTMLElement): number {
+  const parsePx = (value: string | undefined): number => {
+    const n = Number.parseFloat(value ?? "");
+    return Number.isFinite(n) ? n : 0;
+  };
+  const rootStyle = getComputedStyle(root);
+  const padBorder =
+    parsePx(rootStyle.paddingTop) +
+    parsePx(rootStyle.paddingBottom) +
+    parsePx(rootStyle.borderTopWidth) +
+    parsePx(rootStyle.borderBottomWidth);
+  const rowGap = parsePx(rootStyle.rowGap || rootStyle.gap);
+  const children = Array.from(root.children) as HTMLElement[];
+  if (children.length === 0) {
+    return Math.ceil(Math.max(root.getBoundingClientRect().height, root.scrollHeight));
+  }
+  let contentH = 0;
+  for (let i = 0; i < children.length; i++) {
+    if (i > 0) contentH += rowGap;
+    const child = children[i];
+    const childStyle = getComputedStyle(child);
+    const childMargin = parsePx(childStyle.marginTop) + parsePx(childStyle.marginBottom);
+    if (child.classList.contains("spot-stream-wrap")) {
+      const wrapExtra =
+        parsePx(childStyle.paddingTop) +
+        parsePx(childStyle.paddingBottom) +
+        parsePx(childStyle.borderTopWidth) +
+        parsePx(childStyle.borderBottomWidth);
+      const stream = child.querySelector?.(".chat-stream") as HTMLElement | null;
+      if (stream) {
+        contentH +=
+          childMargin +
+          wrapExtra +
+          Math.max(stream.scrollHeight, Math.ceil(stream.getBoundingClientRect().height));
+      } else {
+        contentH +=
+          childMargin + Math.max(child.scrollHeight, Math.ceil(child.getBoundingClientRect().height));
+      }
+    } else {
+      contentH +=
+        childMargin + Math.max(child.scrollHeight, Math.ceil(child.getBoundingClientRect().height));
+    }
+  }
+  return Math.ceil(padBorder + contentH);
+}
+
 export function shouldHideSpotlightOnBlur(pinned: boolean): boolean {
   return !pinned;
 }
@@ -339,12 +385,8 @@ export function Spotlight({
       const maxH = computeSpotlightMaxHeight(
         typeof window !== "undefined" ? window.screen?.availHeight : undefined,
       );
-      const rectH = bar.current.getBoundingClientRect().height;
-      const scrollH = bar.current.scrollHeight;
-      const goalHeight = Math.max(
-        SPOTLIGHT_MIN_HEIGHT,
-        Math.min(maxH, Math.ceil(Math.max(rectH, scrollH))),
-      );
+      const desiredHeight = measureSpotlightDesiredHeight(bar.current);
+      const goalHeight = Math.max(SPOTLIGHT_MIN_HEIGHT, Math.min(maxH, desiredHeight));
       const targetWidth = forceWidth ?? computeSpotlightTargetWidth(wideRef.current);
       const dpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1;
       const prev = lastBoundsRef.current;
@@ -444,14 +486,37 @@ export function Spotlight({
     syncBounds();
   }, [
     connected,
-    messages.length,
-    attachments.length,
+    messages,
+    composerText,
+    attachments,
     pendingApproval,
     error,
     voice.recording,
     voice.voice_mode_enabled,
+    voice.partial,
+    voice.error,
+    voice.available,
+    wide,
     syncBounds,
   ]);
+
+  useEffect(() => {
+    const root = bar.current;
+    if (!root) return;
+    const observe = new ResizeObserver(() => syncBounds());
+    observe.observe(root);
+    for (const child of Array.from(root.children)) {
+      if (child instanceof HTMLElement && !child.classList.contains("spot-stream-wrap")) {
+        observe.observe(child);
+      }
+    }
+    const onToggle = () => syncBounds();
+    root.addEventListener("toggle", onToggle, true);
+    return () => {
+      observe.disconnect();
+      root.removeEventListener("toggle", onToggle, true);
+    };
+  }, [connected, syncBounds]);
 
   useEffect(() => {
     void client.setSpotlightPinned?.(pinned).catch(() => {});
@@ -524,9 +589,6 @@ export function Spotlight({
         closeOnly();
       }
     };
-
-    const observe = new ResizeObserver(() => syncBounds());
-    if (bar.current) observe.observe(bar.current);
 
     const stopDeviceWatch = watchAudioDeviceChanges(() => {
       if (!alive) return;
@@ -819,7 +881,6 @@ export function Spotlight({
       stopEmergency();
       stopPet();
       stopHermes?.();
-      observe.disconnect();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("resize", onResize);
