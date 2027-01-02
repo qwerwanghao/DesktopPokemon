@@ -74,6 +74,8 @@ struct MockGatewayConfig {
     resume_by_title_id: Option<String>,
     support_slash_exec: bool,
     support_pdf_attach: bool,
+    legacy_session_not_found_for_pdf: bool,
+    legacy_session_not_found_for_file: bool,
     require_voice_mode_on: bool,
     voice_available: Arc<Mutex<bool>>,
 }
@@ -94,6 +96,8 @@ impl Default for MockGatewayConfig {
             resume_by_title_id: None,
             support_slash_exec: true,
             support_pdf_attach: true,
+            legacy_session_not_found_for_pdf: false,
+            legacy_session_not_found_for_file: false,
             require_voice_mode_on: false,
             voice_available: Arc::new(Mutex::new(true)),
         }
@@ -842,7 +846,17 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                             }
                                         }
                                         "pdf.attach" => {
-                                            if !cfg.support_pdf_attach {
+                                            if cfg.legacy_session_not_found_for_pdf {
+                                                // Real Hermes canonical ws.py fallback to legacy _sess_nowait!
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4001,
+                                                        "message": "session not found"
+                                                    }
+                                                })
+                                            } else if !cfg.support_pdf_attach {
                                                 json!({
                                                     "jsonrpc": "2.0",
                                                     "id": id,
@@ -867,18 +881,31 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                                 })
                                             }
                                         }
-                                        "file.attach" => json!({
-                                            "jsonrpc": "2.0",
-                                            "id": id,
-                                            "result": {
-                                                "attached": true,
-                                                "name": params.get("name").and_then(Value::as_str).unwrap_or("doc.pdf"),
-                                                "path": "/tmp/hermes/attachments/doc.pdf",
-                                                "ref_path": ".hermes/attachments/doc.pdf",
-                                                "ref_text": "@file:.hermes/attachments/doc.pdf",
-                                                "uploaded": true
+                                        "file.attach" => {
+                                            if cfg.legacy_session_not_found_for_file {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "error": {
+                                                        "code": 4001,
+                                                        "message": "session not found"
+                                                    }
+                                                })
+                                            } else {
+                                                json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": id,
+                                                    "result": {
+                                                        "attached": true,
+                                                        "name": params.get("name").and_then(Value::as_str).unwrap_or("doc.pdf"),
+                                                        "path": "/tmp/hermes/attachments/doc.pdf",
+                                                        "ref_path": ".hermes/attachments/doc.pdf",
+                                                        "ref_text": "@file:.hermes/attachments/doc.pdf",
+                                                        "uploaded": true
+                                                    }
+                                                })
                                             }
-                                        }),
+                                        }
                                         "session.interrupt" => json!({
                                             "jsonrpc": "2.0",
                                             "id": id,
@@ -2825,13 +2852,30 @@ async fn attach_bytes_rpcs_enforce_caps_and_wire_contracts() {
     assert_eq!(img.mime.as_deref(), Some("image/png"));
     assert_eq!(img.name.as_deref(), Some("evil.png"));
 
-    // 2. Valid MP3 media upload.
+    // 2. Valid MP3 media upload + extensionless pasted blob with MIME fallback.
     let media = client
-        .attach_media_bytes("sess-1", Some("clip.mp3"), "SUQzAwAAAAAA", None)
+        .attach_media_bytes("sess-1", Some("clip.mp3"), None, "SUQzAwAAAAAA", None)
         .await
         .unwrap();
     assert!(media.attached);
     assert_eq!(media.mime.as_deref(), Some("audio/mpeg"));
+
+    let blob_media = client
+        .attach_media_bytes(
+            "sess-1",
+            Some("pasted-audio"),
+            Some("audio/webm;codecs=opus"),
+            "SUQzAwAAAAAA",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(blob_media.attached);
+    assert!(gw.rpcs().iter().any(|r| {
+        r.method == "media.attach_bytes"
+            && r.params["ext"] == "weba"
+            && r.params["filename"] == "pasted-audio.weba"
+    }));
 
     // 3. Valid PDF upload via pdf.attach.
     let pdf = client
@@ -2859,10 +2903,10 @@ async fn attach_bytes_rpcs_enforce_caps_and_wire_contracts() {
     client.disconnect().await;
     gw.shutdown();
 
-    // 6. PDF upload on canonical gateway without pdf.attach falls back cleanly to file.attach!
+    // 6. PDF upload on canonical gateway returning 4001 "session not found" falls back cleanly to file.attach!
     let gw_canon = start_mock_gateway(MockGatewayConfig {
         session_authority: true,
-        support_pdf_attach: false,
+        legacy_session_not_found_for_pdf: true,
         ..Default::default()
     })
     .await;
@@ -2881,12 +2925,40 @@ async fn attach_bytes_rpcs_enforce_caps_and_wire_contracts() {
         .await
         .unwrap();
     assert!(pdf_fb.attached);
+    assert!(pdf_fb.path.is_none());
     assert_eq!(
         pdf_fb.ref_text.as_deref(),
         Some("@file:.hermes/attachments/doc.pdf")
     );
     c_canon.disconnect().await;
     gw_canon.shutdown();
+
+    // 7. When both pdf.attach and file.attach answer 4001 "session not found", surface clear 5028 guidance code.
+    let gw_both = start_mock_gateway(MockGatewayConfig {
+        session_authority: true,
+        legacy_session_not_found_for_pdf: true,
+        legacy_session_not_found_for_file: true,
+        ..Default::default()
+    })
+    .await;
+    let c_both = HermesClient::start_direct(
+        gw_both.ws_url(),
+        RedactedTicket::new("ticket-pdf-both").unwrap(),
+        fast_client_config(),
+    )
+    .unwrap();
+    c_both.wait_connected(Duration::from_secs(5)).await.unwrap();
+    let pdf_err = c_both
+        .attach_pdf_bytes("sess-1", Some("spec.pdf"), "JVBERi0xLjQK", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        pdf_err,
+        HermesError::Rpc(ref rpc)
+            if rpc.code == 5028 && rpc.message == "pdf_attach_canonical_unsupported"
+    ));
+    c_both.disconnect().await;
+    gw_both.shutdown();
 }
 
 // ── Test 19: voice 4015 recovery + fresh voice.toggle(status) probe ─────────

@@ -18,9 +18,10 @@ use crate::error::{HermesError, RpcError, JSON_RPC_METHOD_NOT_FOUND};
 use crate::persona::{self, ProfileMemoryFiles};
 use crate::protocol::{
     decode_base64_bounded, disclosure_from_config_show, disclosure_from_full_config,
-    infer_image_mime_from_bytes_or_name, infer_media_ext_and_mime, is_valid_hermes_surface,
-    sanitize_attachment_filename, strip_base64_data_url_prefix, ApprovalRequestPayload,
-    AttachBytesResult, CanonicalClientIdentity, ClarifyRequestPayload, ClientCapabilitiesParams,
+    infer_image_mime_from_bytes_or_name, infer_media_ext_and_mime, infer_media_ext_from_mime,
+    is_admissible_attachment_mime, is_valid_hermes_surface, sanitize_attachment_filename,
+    strip_base64_data_url_prefix, ApprovalRequestPayload, AttachBytesResult,
+    CanonicalClientIdentity, ClarifyRequestPayload, ClientCapabilitiesParams,
     ClientCapabilitiesResult, ClientHelloParams, CompleteSlashResult, ConfigGetResult,
     ConfigShowResult, ConfigureProfileParams, ConfigureProfileResult, CreateProfileParams,
     CreateProfileResult, CreateSessionParams, DeleteSessionResult, GatewayReadyPayload,
@@ -1273,12 +1274,12 @@ impl HermesClient {
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
             map.insert("submission_id".into(), Value::String(sub_id));
             if let Some(attachments) = params.attachments {
-                if !attachments.is_empty() {
-                    if attachments.len() > MAX_PROMPT_ATTACHMENTS
-                        || attachments
-                            .iter()
-                            .any(|a| a.path.trim().is_empty() || a.mime.trim().is_empty())
-                    {
+                let admissible: Vec<_> = attachments
+                    .into_iter()
+                    .filter(|a| !a.path.trim().is_empty() && is_admissible_attachment_mime(&a.mime))
+                    .collect();
+                if !admissible.is_empty() {
+                    if admissible.len() > MAX_PROMPT_ATTACHMENTS {
                         return Err(HermesError::Rpc(RpcError {
                             code: 4001,
                             message: "invalid_params".into(),
@@ -1287,7 +1288,7 @@ impl HermesClient {
                             ),
                         }));
                     }
-                    let wire: Vec<Value> = attachments
+                    let wire: Vec<Value> = admissible
                         .into_iter()
                         .map(|a| json!({ "path": a.path, "mime": a.mime }))
                         .collect();
@@ -1467,10 +1468,13 @@ impl HermesClient {
     }
 
     /// Upload base64 audio/video bytes (`<= 64 MiB` decoded) to `media.attach_bytes`.
+    /// When `filename` lacks an extension (e.g. a pasted blob), `mime` is used to derive
+    /// the canonical media extension.
     pub async fn attach_media_bytes(
         &self,
         session_id: &str,
         filename: Option<&str>,
+        mime: Option<&str>,
         content_base64: &str,
         profile: Option<&str>,
     ) -> Result<AttachBytesResult, HermesError> {
@@ -1486,7 +1490,10 @@ impl HermesClient {
         let clean_name = filename
             .map(sanitize_attachment_filename)
             .filter(|s| !s.is_empty());
-        let Some((ext, inferred_mime)) = clean_name.as_deref().and_then(infer_media_ext_and_mime)
+        let Some((ext, inferred_mime)) = clean_name
+            .as_deref()
+            .and_then(infer_media_ext_and_mime)
+            .or_else(|| mime.and_then(infer_media_ext_from_mime))
         else {
             return Err(HermesError::Rpc(RpcError {
                 code: 4016,
@@ -1494,6 +1501,13 @@ impl HermesClient {
                 data: Some(json!({ "reason": "invalid_params" })),
             }));
         };
+        let effective_name = clean_name.map(|name| {
+            if infer_media_ext_and_mime(&name).is_some() {
+                name
+            } else {
+                format!("{name}.{ext}")
+            }
+        });
         let compact_b64: String = strip_base64_data_url_prefix(content_base64)
             .chars()
             .filter(|c| !c.is_ascii_whitespace())
@@ -1501,7 +1515,7 @@ impl HermesClient {
         let mut map = serde_json::Map::new();
         map.insert("session_id".into(), Value::String(trimmed_sid.to_owned()));
         map.insert("content_base64".into(), Value::String(compact_b64));
-        if let Some(name) = clean_name.as_deref() {
+        if let Some(name) = effective_name.as_deref() {
             map.insert("filename".into(), Value::String(name.to_owned()));
         }
         map.insert("ext".into(), Value::String(ext.to_owned()));
@@ -1524,7 +1538,7 @@ impl HermesClient {
                 .get("name")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .or(clean_name),
+                .or(effective_name),
             bytes: raw
                 .get("bytes")
                 .and_then(Value::as_u64)
@@ -1547,7 +1561,8 @@ impl HermesClient {
     }
 
     /// Upload base64 PDF bytes (`<= 16 MiB` decoded) to `pdf.attach`, falling back to
-    /// `file.attach` when a canonical gateway answers `-32601` for `pdf.attach`.
+    /// `file.attach` when a canonical gateway answers `-32601` or routes to legacy
+    /// `4001 "session not found"` (`tui_gateway/ws.py:501`).
     pub async fn attach_pdf_bytes(
         &self,
         session_id: &str,
@@ -1621,8 +1636,8 @@ impl HermesClient {
                     pages: (!pages.is_empty()).then_some(pages),
                 })
             }
-            Err(HermesError::Rpc(err)) if err.is_method_not_found() => {
-                let mut res = self
+            Err(HermesError::Rpc(ref err)) if is_legacy_attach_fallback_error(err) => {
+                match self
                     .attach_file_bytes(
                         trimmed_sid,
                         &clean_name,
@@ -1631,9 +1646,27 @@ impl HermesClient {
                         decoded.len(),
                         profile,
                     )
-                    .await?;
-                res.kind = Some("pdf".into());
-                Ok(res)
+                    .await
+                {
+                    Ok(mut res) => {
+                        res.kind = Some("pdf".into());
+                        // `file.attach` returns an `@file:` ref rather than a native image/media
+                        // path; clear `path` so callers pass `ref_text`/`message` in prompt text
+                        // instead of canonical `prompt.submit.attachments`.
+                        res.path = None;
+                        Ok(res)
+                    }
+                    Err(HermesError::Rpc(ref fb_err))
+                        if is_legacy_attach_fallback_error(fb_err) =>
+                    {
+                        Err(HermesError::Rpc(RpcError {
+                            code: 5028,
+                            message: "pdf_attach_canonical_unsupported".into(),
+                            data: Some(json!({ "reason": "pdf_attach_canonical_unsupported" })),
+                        }))
+                    }
+                    Err(fb_err) => Err(fb_err),
+                }
             }
             Err(err) => Err(err),
         }
@@ -1907,6 +1940,19 @@ impl HermesClient {
 }
 
 // ── Background WebSocket Connection & Reconnect Loop ────────────────────────
+
+/// True when a Hermes gateway does not implement an attachment RPC on canonical sessions
+/// (`-32601 unknown_method` OR legacy fallback `4001 "session not found"` from
+/// `tui_gateway/ws.py:501` -> `session_registry.py:348`).
+fn is_legacy_attach_fallback_error(rpc: &RpcError) -> bool {
+    rpc.is_method_not_found()
+        || rpc.reason() == Some("not_found")
+        || (rpc.code == 4001
+            && rpc
+                .message
+                .to_ascii_lowercase()
+                .contains("session not found"))
+}
 
 async fn connection_loop(inner: Arc<ClientInner>) {
     let mut attempt: u32 = 0;

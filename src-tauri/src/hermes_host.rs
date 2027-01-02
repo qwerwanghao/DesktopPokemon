@@ -312,6 +312,14 @@ struct InnerState {
     mcp_bridge: Option<ActiveMcpBridge>,
     last_error: Option<String>,
     voice_state: UiHermesVoiceState,
+    /// True once Hermes `/voice on` has been primed (required by both single-shot PTT and
+    /// continuous voice chat to avoid RPC `4015`). Kept distinct from `continuous_voice_chat`
+    /// so single-shot PTT never falsely activates the continuous Voice Chat banner.
+    hermes_voice_primed: bool,
+    /// True ONLY when the user explicitly toggled continuous Voice Chat ON via
+    /// `hermes_voice_mode_toggle(true)`. Reset on toggle off, stop phrase, silence limit,
+    /// emergency stop, or disconnect.
+    continuous_voice_chat: bool,
     running_sessions: HashSet<String>,
     pending_profile_switch: Option<String>,
     active_bubble_request_id: Option<String>,
@@ -564,6 +572,8 @@ impl HermesHost {
             inner.pending_profile_switch = None;
             inner.active_bubble_request_id = None;
             inner.voice_state = UiHermesVoiceState::default();
+            inner.hermes_voice_primed = false;
+            inner.continuous_voice_chat = false;
             (inner.connection.take(), inner.mcp_bridge.take())
         };
 
@@ -742,7 +752,13 @@ impl HermesHost {
     /// Interrupt active Hermes turn(s) and stop TTS immediately on Emergency Stop.
     pub(super) async fn emergency_stop(&self, app: &AppHandle) {
         let (client, profile, sessions) = {
-            let inner = self.state.lock().await;
+            let mut inner = self.state.lock().await;
+            inner.continuous_voice_chat = false;
+            inner.voice_state.voice_mode_enabled = false;
+            inner.voice_state.recording = false;
+            inner.voice_state.speaking = false;
+            inner.voice_state.partial.clear();
+            inner.voice_state.level = 0.0;
             let Some(conn) = inner.connection.as_ref() else {
                 return;
             };
@@ -1202,6 +1218,8 @@ async fn run_event_pump(
                     inner.voice_state.partial.clear();
                     inner.voice_state.level = 0.0;
                     if stop_phrase || no_speech_limit {
+                        inner.continuous_voice_chat = false;
+                        inner.hermes_voice_primed = false;
                         inner.voice_state.voice_mode_enabled = false;
                     }
                     inner.voice_state.clone()
@@ -1376,10 +1394,17 @@ fn format_hermes_error_zh(err: &HermesError) -> String {
                 return "本机 Hermes 语音模块不可用或缺少音频依赖。".into();
             }
             if rpc.code == 5028 {
+                if msg_lower.contains("pdf_attach_canonical_unsupported") {
+                    return "当前 Hermes 会话暂不支持直接上传 PDF，建议转为图片或复制文字后发送。"
+                        .into();
+                }
                 return "PDF 解析失败，本机 Hermes 可能缺少 pdftoppm 组件。".into();
             }
             if rpc.is_method_not_found() {
                 return "当前版本的 Hermes 网关暂不支持此功能。".into();
+            }
+            if rpc.code == 4001 && msg_lower.contains("session not found") {
+                return "目标会话不存在或已过期，请重新打开对话后重试。".into();
             }
             match reason {
                 "invalid_params" => "请求参数无效，请检查输入内容后重试。".into(),
@@ -2660,7 +2685,7 @@ pub(super) async fn hermes_attach_bytes(
             let sid =
                 effective_sid.ok_or_else(|| failure("请先打开对话会话后再添加音视频附件。"))?;
             client
-                .attach_media_bytes(&sid, Some(&clean_name), &content_base64, prof)
+                .attach_media_bytes(&sid, Some(&clean_name), Some(&mime), &content_base64, prof)
                 .await
                 .map_err(|e| map_hermes_error(&e))
         }
@@ -2692,20 +2717,24 @@ pub(super) async fn hermes_attach_bytes(
                     .await
                 {
                     Ok(mut staged) => {
+                        // Text/code files ride prompt text via `@file:` ref (never canonical
+                        // `prompt.submit.attachments`, which only admits image/audio/video).
+                        staged.path = None;
                         staged.text_preview = Some(preview);
                         return Ok(staged);
                     }
-                    Err(HermesError::Rpc(ref rpc)) if rpc.is_method_not_found() => {}
+                    Err(HermesError::Rpc(ref rpc)) if is_text_attach_fallback_error(rpc) => {}
                     Err(err) => return Err(map_hermes_error(&err)),
                 }
             }
+            let inline_message = format_inline_text_attachment(&clean_name, &preview);
             Ok(AttachBytesResult {
                 attached: true,
                 path: None,
                 mime: Some(effective_mime.to_owned()),
-                name: Some(clean_name.clone()),
+                name: Some(clean_name),
                 bytes: Some(decoded.len()),
-                message: Some(format!("已附加文本文件：{clean_name}")),
+                message: Some(inline_message),
                 kind: Some("file".into()),
                 ref_text: None,
                 text_preview: Some(preview),
@@ -2838,6 +2867,58 @@ pub(super) async fn hermes_approval_respond(
     Ok(())
 }
 
+fn is_text_attach_fallback_error(rpc: &pet_hermes::RpcError) -> bool {
+    rpc.is_method_not_found()
+        || rpc.reason() == Some("not_found")
+        || (rpc.code == 4001
+            && rpc
+                .message
+                .to_ascii_lowercase()
+                .contains("session not found"))
+}
+
+fn format_inline_text_attachment(name: &str, preview: &str) -> String {
+    format!("[附件文本: {name}]\n{preview}")
+}
+
+fn apply_ptt_record_started(inner: &mut InnerState, status: VoiceRecordStatus) {
+    inner.hermes_voice_primed = true;
+    // CRITICAL: Single-shot PTT priming must NEVER flip continuous Voice Chat UI on.
+    inner.voice_state.voice_mode_enabled = inner.continuous_voice_chat;
+    if status == VoiceRecordStatus::Recording {
+        inner.voice_state.recording = true;
+        inner.voice_state.available = true;
+        inner.voice_state.error = None;
+    } else if status == VoiceRecordStatus::Busy {
+        inner.voice_state.recording = false;
+        inner.voice_state.error = Some("麦克风正被其他功能占用，请稍后重试。".into());
+    }
+}
+
+fn apply_voice_disclosure_state(
+    inner: &mut InnerState,
+    available: bool,
+    hermes_voice_on: bool,
+    remote: bool,
+    provider_label: Option<String>,
+    fee_notice: Option<String>,
+    details: Option<String>,
+) {
+    inner.hermes_voice_primed = hermes_voice_on;
+    if !hermes_voice_on {
+        inner.continuous_voice_chat = false;
+    }
+    inner.voice_state.available = available;
+    inner.voice_state.voice_mode_enabled = inner.continuous_voice_chat && hermes_voice_on;
+    inner.voice_state.remote = remote;
+    inner.voice_state.provider_label = provider_label;
+    inner.voice_state.fee_notice = fee_notice;
+    inner.voice_state.details = details;
+    if available {
+        inner.voice_state.error = None;
+    }
+}
+
 async fn enable_hermes_voice_mode(
     client: &HermesClient,
     session_id: Option<&str>,
@@ -2883,9 +2964,13 @@ pub(super) async fn hermes_voice_record_start(
         .map(str::to_string)
         .or_else(|| client.active_session_id());
 
-    let already_enabled = host.state.lock().await.voice_state.voice_mode_enabled;
-    if !already_enabled {
-        let _ = enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof).await;
+    let already_primed = host.state.lock().await.hermes_voice_primed;
+    if !already_primed
+        && enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof)
+            .await
+            .is_ok()
+    {
+        host.state.lock().await.hermes_voice_primed = true;
     }
 
     let first_attempt = client
@@ -2897,6 +2982,7 @@ pub(super) async fn hermes_voice_record_start(
             enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof)
                 .await
                 .map_err(|e| map_hermes_error(&e))?;
+            host.state.lock().await.hermes_voice_primed = true;
             client
                 .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
                 .await
@@ -2908,15 +2994,7 @@ pub(super) async fn hermes_voice_record_start(
         Ok(res) => {
             let voice = {
                 let mut inner = host.state.lock().await;
-                inner.voice_state.voice_mode_enabled = true;
-                if res.status == VoiceRecordStatus::Recording {
-                    inner.voice_state.recording = true;
-                    inner.voice_state.available = true;
-                    inner.voice_state.error = None;
-                } else if res.status == VoiceRecordStatus::Busy {
-                    inner.voice_state.recording = false;
-                    inner.voice_state.error = Some("麦克风正被其他功能占用，请稍后重试。".into());
-                }
+                apply_ptt_record_started(&mut inner, res.status);
                 inner.voice_state.clone()
             };
             emit_hermes_event(
@@ -3035,8 +3113,10 @@ pub(super) async fn hermes_voice_mode_toggle(
 
         let voice = {
             let mut inner = host.state.lock().await;
-            inner.voice_state.voice_mode_enabled =
-                toggled || probe.as_ref().is_some_and(|p| p.enabled);
+            let voice_on = toggled || probe.as_ref().is_some_and(|p| p.enabled);
+            inner.hermes_voice_primed = voice_on;
+            inner.continuous_voice_chat = voice_on;
+            inner.voice_state.voice_mode_enabled = voice_on;
             if let Some(ref p) = probe {
                 if let Some(avail) = p.available.or(p.audio_available) {
                     inner.voice_state.available = avail;
@@ -3091,6 +3171,8 @@ pub(super) async fn hermes_voice_mode_toggle(
         }
         let voice = {
             let mut inner = host.state.lock().await;
+            inner.continuous_voice_chat = false;
+            inner.hermes_voice_primed = false;
             inner.voice_state.voice_mode_enabled = false;
             inner.voice_state.recording = false;
             inner.voice_state.speaking = false;
@@ -3172,7 +3254,7 @@ pub(super) async fn hermes_voice_disclosure(
         .as_ref()
         .and_then(|t| t.available.or(t.audio_available))
         .unwrap_or(true);
-    let voice_mode_enabled =
+    let hermes_voice_on =
         session_voice_on.unwrap_or_else(|| toggle.as_ref().is_some_and(|t| t.enabled));
     let details = toggle
         .as_ref()
@@ -3196,15 +3278,15 @@ pub(super) async fn hermes_voice_disclosure(
         .then(|| "当前 Hermes 配置使用远程语音服务，录音片段可能上传至云端并产生费用。".into());
 
     let mut inner = host.state.lock().await;
-    inner.voice_state.available = available;
-    inner.voice_state.voice_mode_enabled = voice_mode_enabled;
-    inner.voice_state.remote = remote;
-    inner.voice_state.provider_label = provider_label;
-    inner.voice_state.fee_notice = fee_notice;
-    inner.voice_state.details = details;
-    if available {
-        inner.voice_state.error = None;
-    }
+    apply_voice_disclosure_state(
+        &mut inner,
+        available,
+        hermes_voice_on,
+        remote,
+        provider_label,
+        fee_notice,
+        details,
+    );
     Ok(inner.voice_state.clone())
 }
 
@@ -3545,5 +3627,66 @@ mod tests {
         assert!(host.is_spotlight_pinned());
         host.spotlight_pinned.store(false, Ordering::Release);
         assert!(!host.is_spotlight_pinned());
+    }
+
+    #[test]
+    fn ptt_priming_never_activates_continuous_voice_chat_banner() {
+        let mut inner = InnerState::default();
+        assert!(!inner.continuous_voice_chat);
+        assert!(!inner.voice_state.voice_mode_enabled);
+
+        // Single-shot PTT primes Hermes `/voice on` but keeps `voice_mode_enabled == false`.
+        apply_ptt_record_started(&mut inner, VoiceRecordStatus::Recording);
+        assert!(inner.hermes_voice_primed);
+        assert!(!inner.continuous_voice_chat);
+        assert!(!inner.voice_state.voice_mode_enabled);
+        assert!(inner.voice_state.recording);
+
+        // Fresh disclosure seeing Hermes `/voice on` still keeps `voice_mode_enabled == false`
+        // unless `continuous_voice_chat` was explicitly toggled on.
+        apply_voice_disclosure_state(
+            &mut inner,
+            true,
+            true,
+            false,
+            None,
+            None,
+            Some("ready".into()),
+        );
+        assert!(!inner.voice_state.voice_mode_enabled);
+        assert!(inner.hermes_voice_primed);
+
+        // Explicit continuous voice chat toggle ON lights up `voice_mode_enabled == true`.
+        inner.continuous_voice_chat = true;
+        apply_voice_disclosure_state(&mut inner, true, true, false, None, None, None);
+        assert!(inner.voice_state.voice_mode_enabled);
+
+        // External `/voice off` turns continuous mode off cleanly on next probe.
+        apply_voice_disclosure_state(&mut inner, true, false, false, None, None, None);
+        assert!(!inner.continuous_voice_chat);
+        assert!(!inner.voice_state.voice_mode_enabled);
+    }
+
+    #[test]
+    fn maps_legacy_4001_session_not_found_and_pdf_fallback_cleanly() {
+        let legacy_miss = pet_hermes::RpcError {
+            code: 4001,
+            message: "session not found".into(),
+            data: None,
+        };
+        assert!(is_text_attach_fallback_error(&legacy_miss));
+        let msg = format_hermes_error_zh(&HermesError::Rpc(legacy_miss));
+        assert!(msg.contains("目标会话不存在"));
+        assert!(!msg.contains("session not found"));
+
+        let pdf_unsupported = HermesError::Rpc(pet_hermes::RpcError {
+            code: 5028,
+            message: "pdf_attach_canonical_unsupported".into(),
+            data: Some(json!({ "reason": "pdf_attach_canonical_unsupported" })),
+        });
+        assert!(format_hermes_error_zh(&pdf_unsupported).contains("暂不支持直接上传 PDF"));
+
+        let inline = format_inline_text_attachment("notes.md", "hello world");
+        assert!(inline.contains("notes.md") && inline.contains("hello world"));
     }
 }

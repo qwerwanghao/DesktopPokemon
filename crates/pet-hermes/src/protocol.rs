@@ -332,6 +332,9 @@ pub fn decode_unicode_profile_slug(slug: &str) -> Option<String> {
         }
         let code_point = u32::from_str_radix(hex, 16).ok()?;
         let ch = char::from_u32(code_point)?;
+        if ch.is_control() {
+            return None;
+        }
         out.push(ch);
         count += 1;
     }
@@ -1555,6 +1558,50 @@ pub fn infer_media_ext_and_mime(filename: &str) -> Option<(&'static str, &'stati
     }
 }
 
+/// Map a media MIME type (e.g., `audio/webm;codecs=opus`, `audio/mpeg`, `video/mp4`) to
+/// `(ext_without_dot, canonical_mime)` for extensionless pasted blobs.
+pub fn infer_media_ext_from_mime(mime: &str) -> Option<(&'static str, &'static str)> {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "audio/mpeg" | "audio/mp3" => Some(("mp3", "audio/mpeg")),
+        "audio/wav" | "audio/wave" | "audio/x-wav" => Some(("wav", "audio/wav")),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => Some(("m4a", "audio/mp4")),
+        "audio/aac" => Some(("aac", "audio/aac")),
+        "audio/ogg" => Some(("ogg", "audio/ogg")),
+        "audio/opus" => Some(("opus", "audio/opus")),
+        "audio/flac" | "audio/x-flac" => Some(("flac", "audio/flac")),
+        "audio/webm" => Some(("weba", "audio/webm")),
+        "audio/aiff" | "audio/x-aiff" => Some(("aiff", "audio/aiff")),
+        "audio/amr" => Some(("amr", "audio/amr")),
+        "video/mp4" => Some(("mp4", "video/mp4")),
+        "video/quicktime" => Some(("mov", "video/quicktime")),
+        "video/x-matroska" => Some(("mkv", "video/x-matroska")),
+        "video/x-msvideo" => Some(("avi", "video/x-msvideo")),
+        "video/mpeg" => Some(("mpeg", "video/mpeg")),
+        "video/3gpp" => Some(("3gp", "video/3gpp")),
+        "video/x-ms-wmv" => Some(("wmv", "video/x-ms-wmv")),
+        "video/x-flv" => Some(("flv", "video/x-flv")),
+        "video/webm" => Some(("webm", "video/webm")),
+        _ => None,
+    }
+}
+
+/// True iff `mime` is admissible on canonical `prompt.submit` `attachments`
+/// (`gateway/session_ingress_media.py:_admissible_mime`).
+pub fn is_admissible_attachment_mime(mime: &str) -> bool {
+    let lower = mime.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) || lower.starts_with("audio/")
+        || lower.starts_with("video/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1628,6 +1675,32 @@ mod tests {
             decode_unicode_profile_slug("uD800"), // surrogate, invalid scalar
             None
         );
+        assert_eq!(
+            decode_unicode_profile_slug("u0000"), // NUL control char rejected
+            None
+        );
+        assert_eq!(
+            decode_unicode_profile_slug("u001b-u0041"), // ESC control char rejected
+            None
+        );
+    }
+
+    #[test]
+    fn infers_media_ext_from_mime_and_validates_admissible_mimes() {
+        assert_eq!(
+            infer_media_ext_from_mime("audio/webm;codecs=opus"),
+            Some(("weba", "audio/webm"))
+        );
+        assert_eq!(
+            infer_media_ext_from_mime("video/mp4"),
+            Some(("mp4", "video/mp4"))
+        );
+        assert_eq!(infer_media_ext_from_mime("text/plain"), None);
+        assert!(is_admissible_attachment_mime("image/png"));
+        assert!(is_admissible_attachment_mime("audio/mpeg"));
+        assert!(is_admissible_attachment_mime("video/webm"));
+        assert!(!is_admissible_attachment_mime("text/plain"));
+        assert!(!is_admissible_attachment_mime("application/pdf"));
     }
 
     #[test]
