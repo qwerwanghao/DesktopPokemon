@@ -400,13 +400,13 @@
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.9);
-  color: var(--warn, #b45309);
+  background: rgba(255, 255, 255, 0.92);
+  color: #92400e;
 }
 
 .chat-approval[data-risk="high"] .chat-approval-badge,
 .chat-approval[data-risk="critical"] .chat-approval-badge {
-  color: var(--danger, #c82828);
+  color: #a81e1e;
 }
 
 .chat-approval .chat-approval-head + p {
@@ -516,7 +516,7 @@
   padding: 5px 10px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--warn, #b45309) 7%, white);
-  color: var(--warn, #b45309);
+  color: #92400e;
   font-size: 12px;
   line-height: 1.4;
 }
@@ -840,7 +840,7 @@
 
 .chat-composer .chat-mic-btn[data-recording="true"] {
   background: color-mix(in srgb, var(--coral, #e65c32) 15%, white);
-  color: var(--accent-text, #c2411b);
+  color: #a83412;
 }
 
 .chat-composer .chat-voice-mode-btn {
@@ -864,11 +864,12 @@
 
 .chat-composer .chat-voice-mode-btn[aria-pressed="true"] {
   background: color-mix(in srgb, var(--ready, #15803d) 14%, white);
-  color: var(--ready, #15803d);
+  color: #0f5c2c;
 }
 
 .chat-composer .chat-voice-mode-btn[aria-pressed="true"]:enabled:hover {
   background: color-mix(in srgb, var(--ready, #15803d) 20%, white);
+  color: #0f5c2c;
 }
 
 .chat-composer .chat-send-btn,
@@ -885,11 +886,12 @@
 
 .chat-composer .chat-stop-btn {
   background: color-mix(in srgb, var(--danger, #c82828) 10%, white);
-  color: var(--danger, #c82828);
+  color: #a81e1e;
 }
 
 .chat-composer .chat-stop-btn:enabled:hover {
   background: color-mix(in srgb, var(--danger, #c82828) 16%, white);
+  color: #a81e1e;
 }
 
 /* Safe Markdown styles */

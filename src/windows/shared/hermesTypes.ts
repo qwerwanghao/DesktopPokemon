@@ -125,6 +125,7 @@ export interface HermesAttachment {
   name: string;
   mime: string;
   path?: string;
+  inlineText?: string;
   size?: number;
   previewUrl?: string;
   kind: "image" | "pdf" | "media" | "file";
@@ -381,6 +382,7 @@ export interface HermesClientApi {
     profile?: string,
   ): Promise<HermesVoiceState>;
   resizeSpotlight?(width: number, height: number, dpr?: number): Promise<void>;
+  setSpotlightPinned?(pinned: boolean): Promise<void>;
 
   subscribe?(listener: (event: HermesEvent) => void): () => void;
 }
@@ -427,6 +429,7 @@ export type HermesChatApi = Pick<
       | "attachBytes"
       | "toggleVoiceMode"
       | "resizeSpotlight"
+      | "setSpotlightPinned"
       | "subscribe"
     >
   >;

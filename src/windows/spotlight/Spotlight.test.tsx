@@ -26,10 +26,13 @@ import {
 import { PetAvatar, PetCrestIcon } from "../shared/icons";
 import { probeAudioInputAvailable, watchAudioDeviceChanges } from "../shared/micLevel";
 import {
+  buildPromptTextWithAttachments,
   computeSpotlightMaxHeight,
   computeSpotlightTargetWidth,
   hydrateBotChatSession,
+  resolvePetBoundProfile,
   resolveSpotlightDisplayName,
+  shouldDispatchVoiceStop,
   shouldHideSpotlightOnBlur,
   Spotlight,
 } from "./Spotlight";
@@ -90,6 +93,16 @@ describe("Spotlight minimal single-row header and friendly profile names", () =>
       primary: "皮卡丘",
       secondary: "默认智能体",
     });
+
+    // Unbound pet (gengar) MUST fall back to "default" instead of inheriting Pikachu's bound profile.
+    expect(resolvePetBoundProfile("pikachu", CONNECTED_SETTINGS, CONNECTED_STATUS)).toBe(
+      "u76ae-u5361-u4e18",
+    );
+    expect(resolvePetBoundProfile("gengar", CONNECTED_SETTINGS, CONNECTED_STATUS)).toBe("default");
+    expect(resolvePetBoundProfile("gengar", DEFAULT_HERMES_SETTINGS, CONNECTED_STATUS)).toBe(
+      "u76ae-u5361-u4e18",
+    );
+    expect(resolvePetBoundProfile("gengar", null, null)).toBe("default");
   });
 
   it("renders single-row minimal header with friendly name only, wide/pin/hide buttons, and zero legacy controls", () => {
@@ -345,6 +358,37 @@ describe("Slash commands and attachments", () => {
     expect(html).toContain("PDF");
     expect(html).toContain('aria-label="移除附件 screenshot.png"');
     expect(html).toContain('aria-label="移除附件 report.pdf"');
+
+    // Inline staged text attachments (without path) are preserved in wire prompt text.
+    expect(
+      buildPromptTextWithAttachments("请帮我总结", [
+        {
+          id: "t1",
+          name: "notes.txt",
+          mime: "text/plain",
+          kind: "file",
+          inlineText: "@file:notes.txt\n关键内容",
+        },
+        {
+          id: "i1",
+          name: "shot.png",
+          mime: "image/png",
+          kind: "image",
+          path: "/tmp/shot.png",
+        },
+      ]),
+    ).toBe("请帮我总结\n\n@file:notes.txt\n关键内容");
+    expect(
+      buildPromptTextWithAttachments("", [
+        {
+          id: "t2",
+          name: "only.md",
+          mime: "text/markdown",
+          kind: "file",
+          inlineText: "@file:only.md",
+        },
+      ]),
+    ).toBe("@file:only.md");
   });
 });
 
@@ -388,6 +432,12 @@ describe("Voice input, continuous voice chat mode, and Bluetooth hot-plug recove
     });
     expect(secretNotice).not.toContain("sk-secret-123");
     expect((secretNotice?.match(/直接打字/g) ?? []).length).toBe(1);
+
+    // Voice stop MUST NOT dispatch when startVoiceRecord failed or did not start capture.
+    expect(shouldDispatchVoiceStop(false, false)).toBe(false);
+    expect(shouldDispatchVoiceStop(true, false)).toBe(false);
+    expect(shouldDispatchVoiceStop(false, true)).toBe(false);
+    expect(shouldDispatchVoiceStop(true, true)).toBe(true);
   });
 
   it("renders continuous voice chat live status pill and barge-in controls when enabled", () => {

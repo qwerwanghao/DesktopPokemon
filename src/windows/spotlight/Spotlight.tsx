@@ -95,6 +95,38 @@ export function shouldHideSpotlightOnBlur(pinned: boolean): boolean {
   return !pinned;
 }
 
+export function resolvePetBoundProfile(
+  pet: PetId,
+  settings?: HermesSettings | null,
+  status?: HermesStatus | null,
+): string {
+  const direct = settings?.pet_profiles?.[pet]?.trim();
+  if (direct) return direct;
+  const hasExplicitBindings = Boolean(
+    settings?.pet_profiles && Object.values(settings.pet_profiles).some((v) => v?.trim()),
+  );
+  if (hasExplicitBindings) return "default";
+  return status?.active_profile?.trim() || "default";
+}
+
+export function buildPromptTextWithAttachments(
+  trimmedText: string,
+  readyAttachments: readonly HermesAttachment[],
+): string {
+  const inlineNotes = readyAttachments
+    .filter((a) => !a.path && Boolean(a.inlineText?.trim()))
+    .map((a) => a.inlineText!.trim());
+  if (inlineNotes.length === 0) return trimmedText;
+  return [trimmedText, ...inlineNotes].filter(Boolean).join("\n\n");
+}
+
+export function shouldDispatchVoiceStop(
+  turnActive: boolean,
+  captureStarted: boolean,
+): boolean {
+  return turnActive && captureStarted;
+}
+
 export function resolveSpotlightDisplayName(
   pet: PetId,
   boundProfile: string,
@@ -255,6 +287,7 @@ export function Spotlight({
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
   const micMeterRef = useRef<MicLevelHandle | null>(null);
+  const voiceCaptureStartedRef = useRef(false);
   const voiceModeBusyRef = useRef(false);
   const blobUrlsRef = useRef<Set<string>>(new Set());
   const rootDragDepthRef = useRef(0);
@@ -275,7 +308,7 @@ export function Spotlight({
   const connected =
     enabled &&
     (status?.connection_state === "connected" || status?.connection_state === "reconnecting");
-  const boundProfile = settings?.pet_profiles[pet] ?? status?.active_profile ?? "default";
+  const boundProfile = resolvePetBoundProfile(pet, settings, status);
   const boundProfileRef = useRef(boundProfile);
   boundProfileRef.current = boundProfile;
 
@@ -396,6 +429,10 @@ export function Spotlight({
   }, [wide, syncBounds]);
 
   useEffect(() => {
+    void client.setSpotlightPinned?.(pinned).catch(() => {});
+  }, [client, pinned]);
+
+  useEffect(() => {
     const urls = blobUrlsRef.current;
     return () => {
       for (const url of urls) {
@@ -427,8 +464,7 @@ export function Spotlight({
           }
         }
         setError("");
-        const effectiveProfile =
-          resolvedSettings.pet_profiles[effectivePet] ?? nextStatus?.active_profile ?? "default";
+        const effectiveProfile = resolvePetBoundProfile(effectivePet, resolvedSettings, nextStatus);
         boundProfileRef.current = effectiveProfile;
 
         if (
@@ -494,6 +530,8 @@ export function Spotlight({
     const stopEmergency = ipc.onHost("spotlight", "spotlight-emergency", () => {
       micMeterRef.current?.stop();
       micMeterRef.current = null;
+      voiceCaptureStartedRef.current = false;
+      voiceDedupeRef.current.turnActive = false;
       setStreaming(false);
       setSpeakingMessageId(null);
       setVoice((prev) => ({
@@ -512,11 +550,12 @@ export function Spotlight({
       const resolvedPet = toPetId(nextPet, petRef.current);
       petRef.current = resolvedPet;
       setPet(resolvedPet);
-      const nextProfile =
-        settingsRef.current?.pet_profiles[resolvedPet] ?? boundProfileRef.current;
-      if (nextProfile !== boundProfileRef.current && client.openBotChat) {
+      const nextProfile = settingsRef.current?.pet_profiles[resolvedPet]?.trim() || "default";
+      if (nextProfile !== boundProfileRef.current) {
         boundProfileRef.current = nextProfile;
-        void openPermanentBotChat(nextProfile);
+        if (client.openBotChat) {
+          void openPermanentBotChat(nextProfile);
+        }
       }
     });
 
@@ -851,6 +890,7 @@ export function Spotlight({
           profile: boundProfileRef.current,
         });
         if (res.attached) {
+          const inlineText = !res.path && res.message?.trim() ? res.message.trim() : undefined;
           setAttachments((prev) =>
             prev.map((a) =>
               a.id === attId
@@ -858,6 +898,7 @@ export function Spotlight({
                     ...a,
                     uploading: false,
                     path: res.path,
+                    inlineText,
                     mime: res.mime ?? a.mime,
                     name: res.name ?? a.name,
                     size: res.bytes ?? a.size,
@@ -983,9 +1024,12 @@ export function Spotlight({
         }
       }
       setStreaming(true);
+      const wireText = options?.isRegenerate
+        ? trimmed
+        : buildPromptTextWithAttachments(trimmed, readyAttachments);
       await client.submitPrompt({
         sessionId: sid,
-        text: trimmed,
+        text: wireText,
         profile: boundProfileRef.current,
         regenerateFromRowId: options?.regenerateFromRowId,
         attachments: wireAttachments.length > 0 ? wireAttachments : undefined,
@@ -1059,8 +1103,10 @@ export function Spotlight({
   async function handleVoiceStart() {
     if (!client.startVoiceRecord) return;
     setError("");
+    const turnId = voiceDedupeRef.current.turnId + 1;
+    voiceCaptureStartedRef.current = false;
     voiceDedupeRef.current = {
-      turnId: voiceDedupeRef.current.turnId + 1,
+      turnId,
       turnActive: true,
       turnCommitted: false,
       lastText: "",
@@ -1071,18 +1117,28 @@ export function Spotlight({
     void startMicLevelMeter((lvl) => {
       setVoice((prev) => (prev.recording ? { ...prev, level: lvl } : prev));
     }).then((handle) => {
-      if (voiceDedupeRef.current.turnActive) {
+      if (voiceDedupeRef.current.turnActive && voiceDedupeRef.current.turnId === turnId) {
         micMeterRef.current = handle;
       } else {
         handle?.stop();
       }
     });
     try {
-      await client.startVoiceRecord(activeSessionRef.current ?? undefined);
+      const sid = activeSessionRef.current ?? (await ensureSession().catch(() => undefined));
+      if (!voiceDedupeRef.current.turnActive || voiceDedupeRef.current.turnId !== turnId) {
+        micMeterRef.current?.stop();
+        micMeterRef.current = null;
+        return;
+      }
+      voiceCaptureStartedRef.current = true;
+      await client.startVoiceRecord(sid);
     } catch (e) {
       micMeterRef.current?.stop();
       micMeterRef.current = null;
-      voiceDedupeRef.current.turnActive = false;
+      voiceCaptureStartedRef.current = false;
+      if (voiceDedupeRef.current.turnId === turnId) {
+        voiceDedupeRef.current.turnActive = false;
+      }
       // Never permanently lock the mic button; user can retry anytime or plug in a headset.
       setVoice((prev) => ({
         ...prev,
@@ -1097,8 +1153,16 @@ export function Spotlight({
     if (!client.stopVoiceRecord) return;
     micMeterRef.current?.stop();
     micMeterRef.current = null;
+    const wasTurnActive = voiceDedupeRef.current.turnActive;
+    const wasCapturing = voiceCaptureStartedRef.current;
+    voiceCaptureStartedRef.current = false;
+    if (!wasTurnActive) return;
     const stopTurnId = voiceDedupeRef.current.turnId;
     setVoice((prev) => ({ ...prev, recording: false, partial: "", level: 0 }));
+    if (!shouldDispatchVoiceStop(wasTurnActive, wasCapturing)) {
+      voiceDedupeRef.current.turnActive = false;
+      return;
+    }
     try {
       const transcript = await client.stopVoiceRecord(activeSessionRef.current ?? undefined, cancel);
       if (!cancel && typeof transcript === "string") {
@@ -1128,9 +1192,10 @@ export function Spotlight({
     }
     voiceModeBusyRef.current = true;
     try {
+      const sid = activeSessionRef.current ?? (await ensureSession().catch(() => undefined));
       const nextState = await client.toggleVoiceMode(
         nextEnabled,
-        activeSessionRef.current ?? undefined,
+        sid,
         boundProfileRef.current,
       );
       setVoice((prev) => ({
