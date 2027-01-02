@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { petLabels, pets, type PetId } from "../../engine3d/types";
+import { petLabels, visiblePets, type PetId } from "../../engine3d/types";
 import { userMessage } from "../shared/errors";
 import {
   connectionStateMeta,
   DEFAULT_HERMES_SETTINGS,
-  formatProfileLabel,
   type HermesHubApi,
   type HermesMemoryResetTarget,
   type HermesPersonaMemory,
@@ -46,10 +45,52 @@ const GATEWAY_LABELS: Record<HermesStatus["gateway_state"], string> = {
 };
 
 const PROFILE_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const UNICODE_SLUG_PART = /^u([0-9a-fA-F]{4,6})$/;
 
 export function formatHermesVersion(version: string): string {
   const clean = version.trim().replace(/^v/i, "");
   return clean ? `v${clean}` : "";
+}
+
+export function decodeProfileSlug(slug: string): string {
+  const trimmed = slug.trim();
+  if (!trimmed) return "";
+  if (trimmed.toLowerCase() === "default") return "默认智能体";
+  const parts = trimmed.split("-");
+  let decodedAny = false;
+  const out: string[] = [];
+  let prevWasUnicode = false;
+  for (const part of parts) {
+    const match = UNICODE_SLUG_PART.exec(part);
+    if (match) {
+      const cp = Number.parseInt(match[1], 16);
+      if (Number.isFinite(cp) && cp >= 0x80 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+        try {
+          out.push(String.fromCodePoint(cp));
+          decodedAny = true;
+          prevWasUnicode = true;
+          continue;
+        } catch {
+          // Fall through to literal part when code point is invalid.
+        }
+      }
+    }
+    if (out.length > 0) out.push(prevWasUnicode ? " " : "-");
+    out.push(part);
+    prevWasUnicode = false;
+  }
+  return decodedAny ? out.join("") : trimmed;
+}
+
+export function friendlyProfileName(
+  profile: Pick<HermesProfile, "name" | "display_name">,
+): string {
+  const display = profile.display_name.trim();
+  const name = profile.name.trim();
+  if (display && display !== name) {
+    return display;
+  }
+  return decodeProfileSlug(name) || display || name;
 }
 
 export function Hermes({
@@ -103,6 +144,11 @@ export function Hermes({
     setFeedback(isError ? null : text);
     setLocalError(isError ? text : null);
     onAnnounce?.({ text, error: isError });
+  }
+
+  function profileLabel(name: string): string {
+    const found = profiles.find((p) => p.name === name);
+    return found ? friendlyProfileName(found) : decodeProfileSlug(name) || name;
   }
 
   async function loadConnectedData(client: HermesHubApi, preferredProfile?: string) {
@@ -264,7 +310,7 @@ export function Hermes({
     const nextMap = { ...settings.pet_profiles, [petId]: profileName };
     await handleSaveSettings(
       { pet_profiles: nextMap },
-      `已将${petLabels[petId]}绑定到智能体「${profileName}」。`,
+      `已将${petLabels[petId]}指定为智能体「${profileLabel(profileName)}」。`,
     );
   }
 
@@ -292,7 +338,7 @@ export function Hermes({
       const updated = await api.saveSoulMarkdown(selectedProfile, soulDraft);
       setPersona(updated);
       setSoulDraft(updated.soul_markdown);
-      notify(`已保存「${selectedProfile}」的 SOUL.md。`);
+      notify(`已保存「${profileLabel(selectedProfile)}」的 SOUL.md。`);
     } catch (e) {
       notify(userMessage(e, "保存 SOUL.md 失败。"), true);
     } finally {
@@ -308,7 +354,7 @@ export function Hermes({
       const updated = await api.resetProfileMemory(selectedProfile, resetTarget);
       setPersona(updated);
       setSoulDraft(updated.soul_markdown);
-      notify(`已重置「${selectedProfile}」的内置记忆。`);
+      notify(`已重置「${profileLabel(selectedProfile)}」的内置记忆。`);
     } catch (e) {
       notify(userMessage(e, "重置记忆失败。"), true);
     } finally {
@@ -348,7 +394,7 @@ export function Hermes({
       setNewDesc("");
       setNewModel("");
       setNewProvider("");
-      notify(`已新建智能体「${formatProfileLabel(created)}」。`);
+      notify(`已新建智能体「${friendlyProfileName(created)}」。`);
     } catch (err) {
       setFormError(userMessage(err, "新建智能体失败。"));
     } finally {
@@ -449,7 +495,7 @@ export function Hermes({
         )}
 
         {localError && <p role="alert">{localError}</p>}
-        {feedback && (
+        {!onAnnounce && feedback && (
           <p className="feedback" role="status">
             {feedback}
           </p>
@@ -485,7 +531,7 @@ export function Hermes({
           ) : (
             onOpenChat && (
               <button type="button" className="primary" onClick={onOpenChat}>
-                打开对话窗口
+                唤起快捷对话
               </button>
             )
           )}
@@ -498,13 +544,13 @@ export function Hermes({
           {/* 1. Pet -> Hermes profile binding */}
           <section aria-labelledby="hermes-binding-title">
             <div className="spread">
-              <h2 id="hermes-binding-title">宠物智能体绑定</h2>
+              <h2 id="hermes-binding-title">宝可梦智能体</h2>
               <Tag>{profiles.length} 个可用智能体</Tag>
             </div>
-            <p>为每只桌面伙伴指定对应的 Hermes 智能体档案（Profile），对话时自动切换人格与记忆。</p>
+            <p>为每只宝可梦指定对应的 Hermes 智能体，对话时自动使用其人格与记忆。</p>
 
             <div className="stack">
-              {pets.map((petId) => {
+              {visiblePets.map((petId) => {
                 const boundName =
                   settings.pet_profiles[petId] ??
                   profiles.find((p) => p.is_default)?.name ??
@@ -536,19 +582,19 @@ export function Hermes({
                       </div>
                     </div>
                     <label style={{ display: "grid", gap: "4px", minWidth: "min(220px, 100%)" }}>
-                      <small>{petLabels[petId]}绑定智能体</small>
+                      <small>{petLabels[petId]}智能体</small>
                       <select
-                        aria-label={`${petLabels[petId]}绑定智能体`}
+                        aria-label={`${petLabels[petId]}智能体`}
                         value={boundName}
                         disabled={busy || !api || profiles.length === 0}
                         onChange={(e) => void handleBindPet(petId, e.target.value)}
                       >
                         {profiles.length === 0 ? (
-                          <option value={boundName}>{boundName}</option>
+                          <option value={boundName}>{profileLabel(boundName)}</option>
                         ) : (
                           profiles.map((p) => (
                             <option key={p.name} value={p.name}>
-                              {formatProfileLabel(p)}
+                              {friendlyProfileName(p)}
                             </option>
                           ))
                         )}
@@ -636,14 +682,17 @@ export function Hermes({
           {/* 2. Persona & Memory (managed by Hermes) */}
           <section className="editor" aria-labelledby="hermes-persona-title">
             <div className="spread">
-              <h2 id="hermes-persona-title">人格与记忆（由 Hermes 管理）</h2>
+              <div className="actions">
+                <h2 id="hermes-persona-title">人格与记忆（由 Hermes 管理）</h2>
+                {soulDirty && <Tag tone="warn">SOUL.md 有未保存修改</Tag>}
+              </div>
               {persona?.memory_provider && <Tag>{persona.memory_provider}</Tag>}
             </div>
-            <p>人格与记忆文件保存在对应 Hermes 档案目录中，此处仅提供快捷编辑与只读查看。</p>
+            <p>人格与记忆文件保存在对应 Hermes 智能体目录中，此处提供快捷编辑与只读查看。</p>
 
             <div className="spread">
               <label style={{ display: "grid", gap: "4px", minWidth: "min(240px, 100%)" }}>
-                <small>选择智能体档案</small>
+                <small>选择智能体</small>
                 <select
                   aria-label="选择要管理人格与记忆的智能体"
                   value={selectedProfile}
@@ -651,21 +700,19 @@ export function Hermes({
                   onChange={(e) => void handleSelectPersonaProfile(e.target.value)}
                 >
                   {profiles.length === 0 ? (
-                    <option value={selectedProfile}>{selectedProfile}</option>
+                    <option value={selectedProfile}>{profileLabel(selectedProfile)}</option>
                   ) : (
                     profiles.map((p) => (
                       <option key={p.name} value={p.name}>
-                        {formatProfileLabel(p)}
+                        {friendlyProfileName(p)}
                       </option>
                     ))
                   )}
                 </select>
               </label>
-              {soulDirty && <Tag tone="warn">SOUL.md 有未保存修改</Tag>}
             </div>
 
-            <label style={{ display: "grid", gap: "6px" }}>
-              <strong>SOUL.md（人格设定）</strong>
+            <Disclosure title="SOUL.md（人格设定）">
               <textarea
                 aria-label="SOUL.md 内容"
                 value={soulDraft}
@@ -673,31 +720,30 @@ export function Hermes({
                 placeholder="在此编辑当前智能体的人格设定 Markdown…"
                 onChange={(e) => setSoulDraft(e.target.value)}
               />
-            </label>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || savingSoul || !api || !soulDirty}
+                  onClick={() => void handleSaveSoul()}
+                >
+                  {savingSoul ? "保存中…" : "保存 SOUL.md"}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || savingSoul || !soulDirty}
+                  onClick={() => setSoulDraft(persona?.soul_markdown ?? "")}
+                >
+                  还原修改
+                </button>
+              </div>
+            </Disclosure>
 
-            <div className="actions">
-              <button
-                type="button"
-                className="primary"
-                disabled={busy || savingSoul || !api || !soulDirty}
-                onClick={() => void handleSaveSoul()}
-              >
-                {savingSoul ? "保存中…" : "保存 SOUL.md"}
-              </button>
-              <button
-                type="button"
-                disabled={busy || savingSoul || !soulDirty}
-                onClick={() => setSoulDraft(persona?.soul_markdown ?? "")}
-              >
-                还原修改
-              </button>
-            </div>
-
-            <Disclosure title="查看 MEMORY.md（长期记忆，只读）" initial>
+            <Disclosure title="MEMORY.md（长期记忆，只读）">
               <pre className="copy">{persona?.memory_markdown || "暂无 MEMORY.md 内容"}</pre>
             </Disclosure>
 
-            <Disclosure title="查看 USER.md（用户画像，只读）">
+            <Disclosure title="USER.md（用户画像，只读）">
               <pre className="copy">{persona?.user_markdown || "暂无 USER.md 内容"}</pre>
             </Disclosure>
 
@@ -723,7 +769,7 @@ export function Hermes({
                 confirm={() => void handleResetMemory()}
               >
                 <p>
-                  将调用 Hermes 重置「{selectedProfile}」的内置记忆（范围：
+                  将调用 Hermes 重置「{profileLabel(selectedProfile)}」的内置记忆（范围：
                   {resetTarget === "all"
                     ? "MEMORY.md 与 USER.md"
                     : resetTarget === "user"

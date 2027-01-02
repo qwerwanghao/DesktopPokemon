@@ -7,7 +7,7 @@ import { Bundles, Privacy } from "./Privacy";
 import { Today } from "./Today";
 import { DesktopSettings } from "./DesktopSettings";
 import { UpdateSettings } from "./UpdateSettings";
-import { Emergency, Tag, Segments } from "./shared";
+import { Emergency, Hotkeys, Tag, Segments } from "./shared";
 import { useAction, useDashboard } from "./session";
 
 const DEFAULT_HOTKEY = "Alt+Space";
@@ -225,6 +225,10 @@ export function Settings({ configure }: { configure: () => void }) {
           </div>
           {hotkeyNote && <small role="status">{hotkeyNote}</small>}
           {s && !s.hotkeys.spotlight && <small>快捷键未注册，可使用按钮打开或改用其他组合键。</small>}
+          <div className="hotkey-status">
+            <small>全局快捷键状态</small>
+            <Hotkeys />
+          </div>
         </section>
       </div>
       <section>

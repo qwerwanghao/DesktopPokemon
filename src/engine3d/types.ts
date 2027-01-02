@@ -2,6 +2,7 @@ import type * as THREE from "three";
 
 export const pets = ["pikachu", "gengar", "maple"] as const;
 export type PetId = (typeof pets)[number];
+export const visiblePets: readonly PetId[] = pets.filter((id) => id !== "maple");
 export const petLabels: Record<PetId, string> = { pikachu: "皮卡丘", gengar: "耿鬼", maple: "枫糖" };
 
 export const actions = [

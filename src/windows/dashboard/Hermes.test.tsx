@@ -8,7 +8,7 @@ import {
   type HermesSettings,
   type HermesStatus,
 } from "../shared/hermesTypes";
-import { formatHermesVersion, Hermes } from "./Hermes";
+import { decodeProfileSlug, formatHermesVersion, friendlyProfileName, Hermes } from "./Hermes";
 
 const PROFILES: HermesProfile[] = [
   {
@@ -77,7 +77,7 @@ describe("Hermes dashboard hub", () => {
     expect(html).toContain("检测本机 Hermes");
     expect(html).toContain("未在本机检测到 Hermes CLI");
     expect(html).toMatch(/<button[^>]*disabled[^>]*>开启并接入<\/button>/);
-    expect(html).not.toContain("宠物智能体绑定");
+    expect(html).not.toContain("宝可梦智能体");
     expect(html).not.toContain("人格与记忆（由 Hermes 管理）");
   });
 
@@ -125,7 +125,7 @@ describe("Hermes dashboard hub", () => {
     expect(html).toContain("尚未连接到 Hermes 网关，请检查网关状态。");
     expect(html).toContain("重试连接");
     expect(html).not.toContain("sk-secret-should-never-leak");
-    expect(html).not.toContain("宠物智能体绑定");
+    expect(html).not.toContain("宝可梦智能体");
   });
 
   it("renders pet bindings, persona/memory editor, and voice/MCP preferences when connected", () => {
@@ -159,14 +159,26 @@ describe("Hermes dashboard hub", () => {
       />,
     );
 
-    expect(html).toContain("打开对话窗口");
-    expect(html).toContain("宠物智能体绑定");
-    expect(html).toContain("皮卡丘 (u76ae-u5361-u4e18)");
-    expect(html).toContain("默认 (default)");
+    expect(html).toContain("唤起快捷对话");
+    expect(html).not.toContain("打开对话窗口");
+    expect(html).toContain("宝可梦智能体");
+    expect(html).not.toContain("宠物智能体绑定");
+    expect(html).toContain("皮卡丘智能体");
+    expect(html).toContain("耿鬼智能体");
+    expect(html).not.toContain("枫糖");
+    expect(html).not.toContain('data-pet="maple"');
+    expect(html).toContain(">皮卡丘<");
+    expect(html).toContain(">默认<");
+    expect(html).not.toContain("皮卡丘 (u76ae-u5361-u4e18)");
+    expect(html).not.toContain("默认 (default)");
     expect(html).toContain("新建智能体");
 
     expect(html).toContain("人格与记忆（由 Hermes 管理）");
     expect(html).toContain("hermes-builtin");
+    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>SOUL\.md（人格设定）/);
+    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>MEMORY\.md（长期记忆，只读）/);
+    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*>USER\.md（用户画像，只读）/);
+    expect(html).not.toContain('aria-expanded="true"');
     expect(html).toContain("# 皮卡丘\n元气满满地回应。");
     expect(html).toContain("- 用户偏好简短回答");
     expect(html).toContain("- 使用中文交流");
@@ -204,5 +216,23 @@ describe("Hermes dashboard hub", () => {
     );
     expect(html).toContain(">v1.1.2<");
     expect(html).not.toContain("vv1.1.2");
+  });
+
+  it("formats human-friendly profile names without exposing raw slugs", () => {
+    expect(decodeProfileSlug("default")).toBe("默认智能体");
+    expect(decodeProfileSlug("u76ae-u5361-u4e18")).toBe("皮卡丘");
+    expect(decodeProfileSlug("u803f-u9b3c")).toBe("耿鬼");
+    expect(decodeProfileSlug("coding-helper")).toBe("coding-helper");
+    expect(decodeProfileSlug("ud800-udfff")).toBe("ud800-udfff");
+
+    expect(friendlyProfileName({ name: "default", display_name: "" })).toBe("默认智能体");
+    expect(friendlyProfileName({ name: "default", display_name: "default" })).toBe("默认智能体");
+    expect(friendlyProfileName({ name: "u76ae-u5361-u4e18", display_name: "" })).toBe("皮卡丘");
+    expect(friendlyProfileName({ name: "u76ae-u5361-u4e18", display_name: "u76ae-u5361-u4e18" })).toBe(
+      "皮卡丘",
+    );
+    expect(friendlyProfileName({ name: "u76ae-u5361-u4e18", display_name: "皮卡丘" })).toBe("皮卡丘");
+    expect(friendlyProfileName({ name: "coding-helper", display_name: "代码助手" })).toBe("代码助手");
+    expect(friendlyProfileName({ name: "coding-helper", display_name: "" })).toBe("coding-helper");
   });
 });
