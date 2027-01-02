@@ -55,6 +55,16 @@ html:has(.spotlight) #root {
 
 .spotlight .spot-guide {
   flex-wrap: wrap;
+  cursor: grab;
+  user-select: none;
+}
+
+.spotlight .spot-guide:active {
+  cursor: grabbing;
+}
+
+.spotlight .spot-guide button {
+  cursor: pointer;
 }
 
 .spotlight .spot-guide-copy {
@@ -107,6 +117,16 @@ html:has(.spotlight) #root {
   flex-wrap: nowrap;
   min-height: 32px;
   padding-bottom: 2px;
+  cursor: grab;
+  user-select: none;
+}
+
+.spotlight .spot-head:active {
+  cursor: grabbing;
+}
+
+.spotlight .spot-head button {
+  cursor: pointer;
 }
 
 .spotlight .spot-identity {
@@ -201,6 +221,11 @@ html:has(.spotlight) #root {
 
 .spotlight .spot-tool-btn[aria-pressed="true"]:enabled:hover {
   background: color-mix(in srgb, var(--quiet) 35%, var(--primary));
+}
+
+.spotlight .spot-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Conversation stream area */

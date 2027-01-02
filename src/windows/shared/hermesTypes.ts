@@ -389,6 +389,7 @@ export interface HermesClientApi {
   ): Promise<HermesVoiceState>;
   resizeSpotlight?(width: number, height: number, dpr?: number): Promise<void>;
   setSpotlightPinned?(pinned: boolean): Promise<void>;
+  dragSpotlight?(): Promise<void>;
 
   subscribe?(listener: (event: HermesEvent) => void): () => void;
 }
@@ -436,6 +437,7 @@ export type HermesChatApi = Pick<
       | "toggleVoiceMode"
       | "resizeSpotlight"
       | "setSpotlightPinned"
+      | "dragSpotlight"
       | "subscribe"
     >
   >;

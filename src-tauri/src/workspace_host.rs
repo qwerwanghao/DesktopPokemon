@@ -276,6 +276,41 @@ pub(super) fn spotlight_height(
     Ok(())
 }
 
+fn spotlight_needs_recenter(
+    pos: Option<(i32, i32)>,
+    size: Option<(u32, u32)>,
+    work_areas: &[SpotlightWorkArea],
+) -> bool {
+    let (Some((x, y)), Some((w, h))) = (pos, size) else {
+        return true;
+    };
+    if w == 0 || h == 0 || work_areas.is_empty() {
+        return true;
+    }
+    let min_overlap_x = w.min(60) as i64;
+    let min_overlap_y = h.min(40) as i64;
+    let left = i64::from(x);
+    let top = i64::from(y);
+    let right = left + i64::from(w);
+    let bottom = top + i64::from(h);
+    !work_areas.iter().any(|wa| {
+        let wa_left = i64::from(wa.x);
+        let wa_top = i64::from(wa.y);
+        let wa_right = wa_left + i64::from(wa.width);
+        let wa_bottom = wa_top + i64::from(wa.height);
+        let overlap_x = right.min(wa_right) - left.max(wa_left);
+        let overlap_y = bottom.min(wa_bottom) - top.max(wa_top);
+        overlap_x >= min_overlap_x && overlap_y >= min_overlap_y
+    })
+}
+
+#[tauri::command]
+pub(super) fn drag_spotlight(window: WebviewWindow) -> Result<()> {
+    require(&window, SPOTLIGHT)?;
+    window.start_dragging().map_err(failure)?;
+    Ok(())
+}
+
 #[tauri::command]
 pub(super) fn spotlight_set_pinned(window: WebviewWindow, pinned: bool) -> Result<bool> {
     require(&window, SPOTLIGHT)?;
@@ -324,7 +359,41 @@ fn show_spotlight_with_focus(
             }
             return Ok(());
         }
-        w.center()?;
+        let pos = w.outer_position().ok().map(|p| (p.x, p.y));
+        let size = w.outer_size().ok().map(|s| (s.width, s.height));
+        let mut work_areas: Vec<SpotlightWorkArea> = w
+            .available_monitors()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| {
+                let wa = m.work_area();
+                SpotlightWorkArea {
+                    x: wa.position.x,
+                    y: wa.position.y,
+                    width: wa.size.width,
+                    height: wa.size.height,
+                }
+            })
+            .collect();
+        if work_areas.is_empty() {
+            if let Some(m) = w
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| w.primary_monitor().ok().flatten())
+            {
+                let wa = m.work_area();
+                work_areas.push(SpotlightWorkArea {
+                    x: wa.position.x,
+                    y: wa.position.y,
+                    width: wa.size.width,
+                    height: wa.size.height,
+                });
+            }
+        }
+        if spotlight_needs_recenter(pos, size, &work_areas) {
+            w.center()?;
+        }
         w.show()?;
         w.set_focus()?;
         w.emit("spotlight-shown", ())?;
@@ -372,7 +441,7 @@ fn show_spotlight_with_focus(
 mod tests {
     use super::{
         compute_spotlight_bounds, spotlight_logical_height, spotlight_logical_width,
-        SpotlightWorkArea,
+        spotlight_needs_recenter, SpotlightWorkArea,
     };
 
     #[test]
@@ -471,5 +540,47 @@ mod tests {
         );
         assert_eq!(hidpi.logical_width, 860);
         assert_eq!(hidpi.logical_height, 760);
+    }
+
+    #[test]
+    fn spotlight_preserves_dragged_position_on_visible_monitor_and_recenters_if_offscreen() {
+        let primary = SpotlightWorkArea {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let secondary = SpotlightWorkArea {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        // Visible on primary monitor: keep dragged position.
+        assert!(!spotlight_needs_recenter(
+            Some((120, 80)),
+            Some((640, 220)),
+            &[primary]
+        ));
+        // Visible on secondary monitor: keep dragged position.
+        assert!(!spotlight_needs_recenter(
+            Some((2100, 140)),
+            Some((640, 220)),
+            &[primary, secondary]
+        ));
+        // Secondary monitor disconnected -> stranded off-screen: recenter.
+        assert!(spotlight_needs_recenter(
+            Some((2100, 140)),
+            Some((640, 220)),
+            &[primary]
+        ));
+        // Missing position/size or empty monitors: recenter.
+        assert!(spotlight_needs_recenter(None, Some((640, 220)), &[primary]));
+        assert!(spotlight_needs_recenter(Some((120, 80)), None, &[primary]));
+        assert!(spotlight_needs_recenter(
+            Some((120, 80)),
+            Some((640, 220)),
+            &[]
+        ));
     }
 }

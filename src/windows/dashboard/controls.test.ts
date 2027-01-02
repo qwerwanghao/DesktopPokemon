@@ -221,6 +221,7 @@ it.skipIf(!existsSync(chrome))(
     }
     if(op==="spotlight_height"){heights.push(args.height);boundsLog.push({height:args.height,width:args.width??null,dpr:args.dpr??null});return null}
     if(op==="spotlight_set_pinned"){window.lastPinned=args.pinned;return args.pinned}
+    if(op==="drag_spotlight"){return null}
     if(op==="hermes_probe"){
       data.hermes_status={...data.hermes_status,installed:true,version:"1.1.2",gateway_state:"running"};
       return {...data.hermes_status};
@@ -245,7 +246,7 @@ it.skipIf(!existsSync(chrome))(
       return {profile:args.profile||"u76ae-u5361-u4e18",soul_markdown:"# 皮卡丘\\n元气满满地回应。",memory_markdown:"- 偏好中文回复",user_markdown:"- Windows 开发者",memory_provider:"hermes-builtin"};
     }
     if(op==="hermes_bot_chat_open"){
-      return {session:{id:"sess-bot-1",title:"Bot Chat",preview:"",started_at:1,last_active:1,message_count:0,ephemeral:false},messages:[],open_requests:[],running:false};
+      return {session:{id:"sess-bot-1",title:"Bot Chat",preview:"",started_at:1,last_active:1,message_count:(window.mockBotMessages??[]).length,ephemeral:false},messages:window.mockBotMessages??[],open_requests:[],running:false};
     }
     if(op==="hermes_complete_slash"){
       return {items:[{text:"/help",display:"/help",meta:"查看可用命令",kind:"command"},{text:"/model",display:"/model",meta:"切换当前模型",kind:"command"}],replace_from:0};
@@ -731,14 +732,14 @@ it.skipIf(!existsSync(chrome))(
         const text = head.innerText;
         const buttons = [...head.querySelectorAll("button")];
         const firstTop = buttons[0]?.getBoundingClientRect().top ?? 0;
-        const singleRow = buttons.length === 3 && buttons.every((b) => Math.abs(b.getBoundingClientRect().top - firstTop) <= 4);
+        const singleRow = buttons.length === 4 && buttons.every((b) => Math.abs(b.getBoundingClientRect().top - firstTop) <= 4);
         return {
           text,
           singleRow,
           headHeight: Math.round(headRect.height),
           hasFriendlyName: text.includes("皮卡丘"),
           hasRawSlug: text.includes("u76ae-u5361-u4e18"),
-          hasControls: text.includes("加宽") && text.includes("固定") && text.includes("收起"),
+          hasControls: text.includes("清空") && text.includes("加宽") && text.includes("固定") && text.includes("收起"),
           hasLegacy: /新对话|临时|展开到对话窗/.test(text),
         };
       })()`)) as {
@@ -759,9 +760,21 @@ it.skipIf(!existsSync(chrome))(
       });
       expect(spotHeader.headHeight).toBeLessThanOrEqual(56);
 
+      // Dragging the header identity invokes native drag_spotlight; clicking header buttons does not.
+      const dragsBeforeHeader = (await evaluate('operations.filter(op=>op==="drag_spotlight").length')) as number;
+      const idPos = (await evaluate(
+        '(()=>{const b=document.querySelector(".spot-identity").getBoundingClientRect();return {x:b.x+20,y:b.y+b.height/2}})()',
+      )) as { x: number; y: number };
+      await send("Input.dispatchMouseEvent", { ...idPos, type: "mousePressed", button: "left", clickCount: 1 });
+      await send("Input.dispatchMouseEvent", { ...idPos, type: "mouseReleased", button: "left", clickCount: 1 });
+      await until(`operations.filter(op=>op==="drag_spotlight").length===${dragsBeforeHeader + 1}`);
+
       // Wide toggle requests 860px via spotlight_height and toggles back to 640px without clipping.
       await click('.spot-head-tools button[aria-label="加宽对话窗口"]');
       await until('boundsLog.some(b=>b.width===860)');
+      expect(await evaluate('operations.filter(op=>op==="drag_spotlight").length')).toBe(
+        dragsBeforeHeader + 1,
+      );
       const wideReq = (await evaluate("boundsLog.at(-1)")) as { width?: number; height: number };
       await resizeSpotlight(wideReq.width ?? 860, wideReq.height);
       await delay(50);
@@ -823,10 +836,15 @@ it.skipIf(!existsSync(chrome))(
       await send("Input.dispatchMouseEvent", { ...micPos, type: "mouseReleased", button: "left", clickCount: 1 });
       await until('operations.includes("hermes_voice_record_stop")');
 
-      // Streaming turn + pin keeps Spotlight open on blur; unpinned hides without interrupting turn.
+      // Streaming turn + tool events (tool chips MUST stay hidden) + pin vs blur-hide.
       await evaluate(`emit("hermes-event",{type:"message_start",session_id:"sess-bot-1",message_id:"m-1",profile:"u76ae-u5361-u4e18"})`);
+      await evaluate(`emit("hermes-event",{type:"tool_start",session_id:"sess-bot-1",message_id:"m-1",tool:{id:"tool-1",name:"terminal",status:"running",summary:"ls -la"}})`);
+      await evaluate(`emit("hermes-event",{type:"tool_progress",session_id:"sess-bot-1",message_id:"m-1",tool_id:"tool-1",summary:"running..."})`);
+      await evaluate(`emit("hermes-event",{type:"tool_complete",session_id:"sess-bot-1",message_id:"m-1",tool_id:"tool-1",status:"completed",summary:"done",duration_ms:210})`);
+      await evaluate(`emit("hermes-event",{type:"tool_start",session_id:"sess-bot-1",message_id:"m-1",tool:{id:"tool-2",name:"execute_code",status:"completed",summary:"python"}})`);
       await evaluate(`emit("hermes-event",{type:"message_delta",session_id:"sess-bot-1",message_id:"m-1",delta:"你好！\`rust\`"})`);
       await until('document.body.innerText.includes("停止生成")&&document.body.innerText.includes("你好！")');
+      expect(await evaluate('document.querySelectorAll(".chat-tool-chip").length')).toBe(0);
       await click('.spot-head-tools button[aria-label="固定窗口"]');
       await until('window.lastPinned===true');
       const hidesBeforePinBlur = (await evaluate('operations.filter(op=>op==="hide_spotlight").length')) as number;
@@ -960,7 +978,39 @@ it.skipIf(!existsSync(chrome))(
       await until('!document.querySelector(".chat-slash-popover")');
       await syncCappedSpotlight();
 
+      // Local clear history: clears UI & shrinks back cleanly without calling Hermes delete/reset,
+      // keeps old rows hidden across reopen, and shows newer rows arriving after the cutoff.
+      await evaluate(`window.__TAURI_INTERNALS__.invoke("hermes_connect",{profile:"u76ae-u5361-u4e18"})`);
+      await evaluate(`window.mockBotMessages=[
+        {id:"row-10",row_id:10,role:"user",content:"旧问题",created_at:Date.now()-60000},
+        {id:"row-11",row_id:11,role:"assistant",content:"旧回答",created_at:Date.now()-50000}
+      ]`);
+      const opensBeforeSeed = (await evaluate('operations.filter(op=>op==="hermes_bot_chat_open").length')) as number;
+      await evaluate('emit("spotlight-shown")');
+      await until(`operations.filter(op=>op==="hermes_bot_chat_open").length===${opensBeforeSeed + 1}`);
+      await until('document.body.innerText.includes("旧问题")&&document.body.innerText.includes("旧回答")');
+      await click('.spot-head-tools button[aria-label="清空当前聊天记录"]');
+      await until('!document.querySelector(".spot-stream-wrap")');
+      await syncCappedSpotlight();
+      expect(await evaluate('operations.includes("hermes_session_delete")')).toBe(false);
+      expect(await evaluate('operations.includes("hermes_memory_reset")')).toBe(false);
+      expect(await evaluate("boundsLog.at(-1).height")).toBeLessThanOrEqual(140);
+      const opensBefore = (await evaluate('operations.filter(op=>op==="hermes_bot_chat_open").length')) as number;
+      await evaluate('emit("spotlight-shown")');
+      await until(`operations.filter(op=>op==="hermes_bot_chat_open").length===${opensBefore + 1}`);
+      await delay(60);
+      expect(await evaluate('!document.querySelector(".spot-stream-wrap")')).toBe(true);
+      await evaluate(`window.mockBotMessages=[
+        {id:"row-10",row_id:10,role:"user",content:"旧问题",created_at:Date.now()-60000},
+        {id:"row-11",row_id:11,role:"assistant",content:"旧回答",created_at:Date.now()-50000},
+        {id:"row-12",row_id:12,role:"user",content:"新问题",created_at:Date.now()+10000}
+      ]`);
+      await evaluate('emit("spotlight-shown")');
+      await until('document.body.innerText.includes("新问题")');
+      expect(await evaluate('document.body.innerText.includes("旧问题")||document.body.innerText.includes("旧回答")')).toBe(false);
+
       // Disconnecting Hermes in Dashboard immediately returns Spotlight to the guide card.
+      await evaluate(`window.__TAURI_INTERNALS__.invoke("hermes_disconnect")`);
       await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"disconnected",gateway_state:"stopped",active_profile:null,mcp_bridge_running:false})`);
       await until('document.body.innerText.includes("尚未开启智能体")');
 

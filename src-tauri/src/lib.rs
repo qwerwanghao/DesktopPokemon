@@ -663,6 +663,7 @@ pub fn run() {
             hide_spotlight,
             spotlight_height,
             spotlight_set_pinned,
+            drag_spotlight,
             pet_packs_list,
             pet_pack_load_glb,
             platform_kind,

@@ -27,14 +27,17 @@ import { PetAvatar, PetCrestIcon } from "../shared/icons";
 import { probeAudioInputAvailable, watchAudioDeviceChanges } from "../shared/micLevel";
 import {
   buildPromptTextWithAttachments,
+  buildSpotlightClearCutoff,
   computeSpotlightMaxHeight,
   computeSpotlightTargetWidth,
+  filterClearedSpotlightMessages,
   hydrateBotChatSession,
   measureSpotlightDesiredHeight,
   resolvePetBoundProfile,
   resolveSpotlightDisplayName,
   shouldDispatchVoiceStop,
   shouldHideSpotlightOnBlur,
+  shouldStartSpotlightDrag,
   Spotlight,
 } from "./Spotlight";
 
@@ -120,6 +123,22 @@ describe("Spotlight minimal single-row header and friendly profile names", () =>
             content: "```rust\nfn main() {}\n```",
             created_at: 1001,
             pet_id: "pikachu",
+            tools: [
+              {
+                id: "t1",
+                name: "skill_view",
+                status: "completed",
+                summary: "hermes-agent",
+                duration_ms: 120,
+              },
+              {
+                id: "t2",
+                name: "terminal",
+                status: "completed",
+                summary: "hermes --help",
+                duration_ms: 340,
+              },
+            ],
           },
         ]}
         initialPendingApproval={{
@@ -140,9 +159,14 @@ describe("Spotlight minimal single-row header and friendly profile names", () =>
     expect(html).not.toContain("新对话");
     expect(html).not.toContain("展开到对话窗");
     expect(html).not.toContain("临时对话");
+    expect(html).toContain('data-drag-handle="true"');
+    expect(html).toContain("清空");
     expect(html).toContain("加宽");
     expect(html).toContain("固定");
     expect(html).toContain("收起");
+    expect(html).not.toContain("chat-tool-chips");
+    expect(html).not.toContain("skill_view");
+    expect(html).not.toContain("terminal");
     expect(html).toContain("跟皮卡丘聊点什么…（/ 命令 · Ctrl+V 贴图）");
     expect(html).toContain('rows="1"');
     expect(html).toContain("复制代码");
@@ -650,6 +674,57 @@ describe("measureSpotlightDesiredHeight", () => {
 
     // padBorder (24) + head (32 + 24) + gap (8) + errorNote (20 + 12 + 4) = 124
     expect(measureSpotlightDesiredHeight(root as unknown as HTMLElement)).toBe(124);
+  });
+
+  it("controls native window drag initiation safely across buttons and header", () => {
+    const headerBlank = { closest: () => null } as unknown as EventTarget;
+    const buttonChild = {
+      closest: (sel: string) => (sel.includes("button") ? {} : null),
+    } as unknown as EventTarget;
+    const textareaChild = {
+      closest: (sel: string) => (sel.includes("textarea") ? {} : null),
+    } as unknown as EventTarget;
+
+    expect(shouldStartSpotlightDrag(headerBlank, 0)).toBe(true);
+    expect(shouldStartSpotlightDrag(headerBlank, 2)).toBe(false);
+    expect(shouldStartSpotlightDrag(buttonChild, 0)).toBe(false);
+    expect(shouldStartSpotlightDrag(textareaChild, 0)).toBe(false);
+  });
+
+  it("persists local clear cutoffs by row_id and unindexed tail fingerprint", () => {
+    const durableRaw = [
+      { id: "row-10", row_id: 10, role: "user" as const, content: "旧问题", created_at: 1000 },
+      { id: "row-11", row_id: 11, role: "assistant" as const, content: "旧回答", created_at: 2000 },
+    ];
+    const cutoff = buildSpotlightClearCutoff(null, durableRaw, durableRaw, 5000);
+    expect(cutoff.maxRowId).toBe(11);
+    expect(cutoff.hadUnindexedTail).toBe(false);
+    // Reopening with identical history keeps it empty.
+    expect(filterClearedSpotlightMessages(durableRaw, cutoff)).toEqual([]);
+    // New message with row_id > 11 shows cleanly while older rows stay hidden.
+    const withNew = [
+      ...durableRaw,
+      { id: "row-12", row_id: 12, role: "user" as const, content: "新问题", created_at: 6000 },
+    ];
+    expect(filterClearedSpotlightMessages(withNew, cutoff).map((m) => m.content)).toEqual(["新问题"]);
+
+    // Unindexed / mock fallback uses tail fingerprint + hiddenCount + timestamp cutoff.
+    const unindexed = [
+      { id: "u-live", role: "user" as const, content: "刚才那句", created_at: 4000 },
+      { id: "a-live", role: "assistant" as const, content: "刚才回复", created_at: 4500 },
+    ];
+    const unindexedCutoff = buildSpotlightClearCutoff(null, [], unindexed, 5000);
+    expect(unindexedCutoff.maxRowId).toBeNull();
+    expect(unindexedCutoff.hadUnindexedTail).toBe(true);
+    expect(unindexedCutoff.tailFingerprint).toEqual({ role: "assistant", content: "刚才回复" });
+    const rehydrated = [
+      { id: "row-a", role: "user" as const, content: "刚才那句", created_at: 4000 },
+      { id: "row-b", role: "assistant" as const, content: "刚才回复", created_at: 4500 },
+      { id: "row-c", role: "user" as const, content: "清空后的新话", created_at: 8000 },
+    ];
+    expect(filterClearedSpotlightMessages(rehydrated, unindexedCutoff).map((m) => m.content)).toEqual([
+      "清空后的新话",
+    ]);
   });
 
   it("measures disconnected .spot-bar layout and falls back safely for an empty root", () => {

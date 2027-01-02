@@ -7,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type DragEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { petLabels, type PetId } from "../../engine3d/types";
 import * as ipc from "../../ipc";
@@ -25,6 +26,7 @@ import { userMessage } from "../shared/errors";
 import {
   DEFAULT_HERMES_SETTINGS,
   formatProfileLabel,
+  parseHermesTimestampMs,
   type ChatMessage,
   type HermesApprovalRequest,
   type HermesAttachment,
@@ -49,6 +51,172 @@ export const SPOTLIGHT_DEFAULT_WIDTH = 640;
 export const SPOTLIGHT_WIDE_WIDTH = 860;
 export const SPOTLIGHT_MIN_HEIGHT = 72;
 export const SPOTLIGHT_MAX_HEIGHT_CAP = 700;
+export const SPOTLIGHT_CLEAR_STORAGE_KEY = "desktop-pokemon:spotlight-clear-cutoffs:v1";
+const SPOTLIGHT_CLEAR_MAX_IDS = 200;
+const SPOTLIGHT_CLEAR_MAX_SESSIONS = 64;
+
+export interface SpotlightClearCutoff {
+  maxRowId: number | null;
+  hiddenIds: string[];
+  hiddenCount: number;
+  clearedAtMs: number;
+  hadUnindexedTail: boolean;
+  tailFingerprint: { role: ChatMessage["role"]; content: string } | null;
+}
+
+export function shouldStartSpotlightDrag(target: EventTarget | null, button: number): boolean {
+  if (button !== 0) return false;
+  if (target && typeof (target as Element).closest === "function") {
+    if (
+      (target as Element).closest(
+        'button, a, input, textarea, select, summary, [role="button"], [data-no-drag="true"]',
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function buildSpotlightClearCutoff(
+  existing: SpotlightClearCutoff | null,
+  rawHydrated: readonly ChatMessage[],
+  visibleMessages: readonly ChatMessage[],
+  nowMs: number = Date.now(),
+): SpotlightClearCutoff {
+  let maxRowId: number | null =
+    existing && typeof existing.maxRowId === "number" && Number.isFinite(existing.maxRowId)
+      ? existing.maxRowId
+      : null;
+  for (const list of [rawHydrated, visibleMessages]) {
+    for (const msg of list) {
+      if (typeof msg.row_id === "number" && Number.isFinite(msg.row_id)) {
+        maxRowId = maxRowId === null ? msg.row_id : Math.max(maxRowId, msg.row_id);
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const hiddenIds: string[] = [];
+  for (const id of existing?.hiddenIds ?? []) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      hiddenIds.push(id);
+    }
+  }
+  for (const list of [rawHydrated, visibleMessages]) {
+    for (const msg of list) {
+      if (msg.id && !seen.has(msg.id)) {
+        seen.add(msg.id);
+        hiddenIds.push(msg.id);
+      }
+    }
+  }
+  const cappedIds =
+    hiddenIds.length > SPOTLIGHT_CLEAR_MAX_IDS
+      ? hiddenIds.slice(hiddenIds.length - SPOTLIGHT_CLEAR_MAX_IDS)
+      : hiddenIds;
+
+  const prevIds = new Set(existing?.hiddenIds ?? []);
+  const rawIds = new Set(rawHydrated.map((m) => m.id));
+  const newLiveCount = visibleMessages.filter(
+    (m) => !rawIds.has(m.id) && !prevIds.has(m.id),
+  ).length;
+  const hiddenCount = Math.max(
+    (existing?.hiddenCount ?? 0) + newLiveCount,
+    rawHydrated.length,
+    visibleMessages.length,
+  );
+
+  const tailMsg = visibleMessages.length > 0 ? visibleMessages[visibleMessages.length - 1] : null;
+  const hadUnindexedTail = tailMsg
+    ? typeof tailMsg.row_id !== "number"
+    : (existing?.hadUnindexedTail ?? false);
+  const tailFingerprint = tailMsg
+    ? typeof tailMsg.row_id !== "number"
+      ? { role: tailMsg.role, content: tailMsg.content }
+      : null
+    : (existing?.tailFingerprint ?? null);
+
+  return {
+    maxRowId,
+    hiddenIds: cappedIds,
+    hiddenCount,
+    clearedAtMs: nowMs,
+    hadUnindexedTail,
+    tailFingerprint,
+  };
+}
+
+export function filterClearedSpotlightMessages(
+  messages: readonly ChatMessage[],
+  cutoff: SpotlightClearCutoff | null,
+): ChatMessage[] {
+  if (!cutoff) return [...messages];
+  const hiddenSet = new Set(cutoff.hiddenIds);
+  let cutIndex = -1;
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    const ts = parseHermesTimestampMs(msg.created_at);
+    const hitRowId =
+      cutoff.maxRowId !== null &&
+      typeof msg.row_id === "number" &&
+      Number.isFinite(msg.row_id) &&
+      msg.row_id <= cutoff.maxRowId;
+    const hitId = hiddenSet.has(msg.id);
+    const hitFingerprint =
+      cutoff.hadUnindexedTail &&
+      cutoff.tailFingerprint !== null &&
+      msg.role === cutoff.tailFingerprint.role &&
+      msg.content === cutoff.tailFingerprint.content &&
+      (ts === 0 || ts <= cutoff.clearedAtMs + 5000);
+    const hitUnindexedCount =
+      cutoff.maxRowId === null && typeof msg.row_id !== "number" && i < cutoff.hiddenCount;
+    const hitTimestamp = cutoff.hadUnindexedTail && ts > 0 && ts <= cutoff.clearedAtMs;
+    if (hitRowId || hitId || hitFingerprint || hitUnindexedCount || hitTimestamp) {
+      cutIndex = i;
+    }
+  }
+  return messages.slice(cutIndex + 1);
+}
+
+function readClearCutoffMap(): Record<string, SpotlightClearCutoff> {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(SPOTLIGHT_CLEAR_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, SpotlightClearCutoff>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadSpotlightClearCutoff(sessionId: string): SpotlightClearCutoff | null {
+  if (!sessionId) return null;
+  const map = readClearCutoffMap();
+  const entry = map[sessionId];
+  if (!entry || typeof entry !== "object") return null;
+  return entry;
+}
+
+export function saveSpotlightClearCutoff(sessionId: string, cutoff: SpotlightClearCutoff): void {
+  if (!sessionId) return;
+  try {
+    if (typeof localStorage === "undefined") return;
+    const map = readClearCutoffMap();
+    map[sessionId] = cutoff;
+    const entries = Object.entries(map).sort(
+      (a, b) => (b[1]?.clearedAtMs ?? 0) - (a[1]?.clearedAtMs ?? 0),
+    );
+    const trimmed = Object.fromEntries(entries.slice(0, SPOTLIGHT_CLEAR_MAX_SESSIONS));
+    localStorage.setItem(SPOTLIGHT_CLEAR_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota or private-mode restrictions cleanly.
+  }
+}
 
 export interface SpotlightProps {
   api?: HermesChatApi;
@@ -241,6 +409,27 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function ClearIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3 6h18" />
+      <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6M14 11v6" />
+    </svg>
+  );
+}
+
 function PinIcon({ pinned }: { pinned: boolean }) {
   return (
     <svg
@@ -334,6 +523,7 @@ export function Spotlight({
   wideRef.current = wide;
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
+  const rawHydratedMessagesRef = useRef<ChatMessage[]>(initialMessages);
   const micMeterRef = useRef<MicLevelHandle | null>(null);
   const voiceCaptureStartedRef = useRef(false);
   const voiceModeBusyRef = useRef(false);
@@ -407,7 +597,9 @@ export function Spotlight({
     (opened: HermesBotChatSession, requestId?: string | null) => {
       setActiveSessionId(opened.session.id);
       activeSessionRef.current = opened.session.id;
-      setMessages(opened.messages);
+      rawHydratedMessagesRef.current = opened.messages;
+      const cutoff = loadSpotlightClearCutoff(opened.session.id);
+      setMessages(filterClearedSpotlightMessages(opened.messages, cutoff));
       if (opened.open_requests?.length) {
         const matched = requestId
           ? opened.open_requests.find((r) => r.request_id === requestId)
@@ -772,59 +964,9 @@ export function Spotlight({
           }
           break;
         case "tool_start":
-          if (event.session_id === activeSessionRef.current) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === event.message_id ? { ...m, tools: [...(m.tools ?? []), event.tool] } : m,
-              ),
-            );
-          }
-          break;
         case "tool_progress":
-          if (event.session_id === activeSessionRef.current) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === event.message_id
-                  ? {
-                      ...m,
-                      tools: (m.tools ?? []).map((t) =>
-                        t.id === event.tool_id
-                          ? {
-                              ...t,
-                              summary: event.summary ?? t.summary,
-                              result_preview: event.result_preview ?? t.result_preview,
-                            }
-                          : t,
-                      ),
-                    }
-                  : m,
-              ),
-            );
-          }
-          break;
         case "tool_complete":
-          if (event.session_id === activeSessionRef.current) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === event.message_id
-                  ? {
-                      ...m,
-                      tools: (m.tools ?? []).map((t) =>
-                        t.id === event.tool_id
-                          ? {
-                              ...t,
-                              status: event.status,
-                              summary: event.summary ?? t.summary,
-                              result_preview: event.result_preview ?? t.result_preview,
-                              duration_ms: event.duration_ms ?? t.duration_ms,
-                            }
-                          : t,
-                      ),
-                    }
-                  : m,
-              ),
-            );
-          }
+          // Tool execution steps are intentionally hidden in Spotlight; approvals still surface separately.
           break;
         case "approval_opened":
           if (!event.session_id || event.session_id === activeSessionRef.current) {
@@ -1320,6 +1462,28 @@ export function Spotlight({
     }
   }
 
+  const handleDragStart = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => {
+      if (!shouldStartSpotlightDrag(e.target, e.button)) return;
+      e.preventDefault();
+      void (client.dragSpotlight ? client.dragSpotlight() : ipc.dragSpotlight()).catch(() => {});
+    },
+    [client],
+  );
+
+  function handleClearHistory() {
+    if (streamingRef.current) return;
+    const sid = activeSessionRef.current;
+    if (sid) {
+      const existing = loadSpotlightClearCutoff(sid);
+      const next = buildSpotlightClearCutoff(existing, rawHydratedMessagesRef.current, messages);
+      saveSpotlightClearCutoff(sid, next);
+    }
+    setMessages([]);
+    setError("");
+    setSpeakingMessageId(null);
+  }
+
   function handleRootDragEnter(e: DragEvent<HTMLDivElement>) {
     if (e.dataTransfer?.types && !Array.from(e.dataTransfer.types).includes("Files")) return;
     e.preventDefault();
@@ -1352,7 +1516,11 @@ export function Spotlight({
   if (!connected) {
     return (
       <div className="spotlight" style={rootStyle} ref={bar}>
-        <section className="spot-bar spot-guide">
+        <section
+          className="spot-bar spot-guide"
+          data-drag-handle="true"
+          onPointerDown={handleDragStart}
+        >
           <PetCrestIcon pet={pet} />
           <div className="spot-guide-copy">
             <strong>{enabled ? "智能体引擎未连接" : "尚未开启智能体"}</strong>
@@ -1410,7 +1578,11 @@ export function Spotlight({
       onDragLeave={handleRootDragLeave}
       onDrop={handleRootDrop}
     >
-      <header className="spot-head">
+      <header
+        className="spot-head"
+        data-drag-handle="true"
+        onPointerDown={handleDragStart}
+      >
         <div className="spot-identity">
           <PetAvatar pet={pet} size={24} />
           <strong className="spot-name">{identity.primary}</strong>
@@ -1429,6 +1601,21 @@ export function Spotlight({
           )}
         </div>
         <div className="spot-head-tools">
+          <button
+            type="button"
+            className="spot-tool-btn"
+            aria-label="清空当前聊天记录"
+            title={
+              streaming
+                ? "回复生成中，请先停止生成"
+                : "清空当前窗口记录（保留 Hermes 侧历史与记忆）"
+            }
+            disabled={streaming || (messages.length === 0 && !error)}
+            onClick={() => handleClearHistory()}
+          >
+            <ClearIcon />
+            <span>清空</span>
+          </button>
           <button
             type="button"
             className="spot-tool-btn"
@@ -1472,6 +1659,7 @@ export function Spotlight({
             messages={messages}
             pet={pet}
             compact
+            showTools={false}
             streaming={streaming}
             speakingMessageId={speakingMessageId}
             voiceAvailable={voice.available}

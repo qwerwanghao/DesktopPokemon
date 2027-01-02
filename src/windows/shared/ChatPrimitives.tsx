@@ -481,6 +481,7 @@ export interface MessageStreamViewProps {
   onRegenerate?: (message: ChatMessage) => void;
   emptyState?: ReactNode;
   compact?: boolean;
+  showTools?: boolean;
   error?: string | null;
 }
 
@@ -498,6 +499,7 @@ export function MessageStreamView({
   onRegenerate,
   emptyState,
   compact = false,
+  showTools = true,
   error = null,
 }: MessageStreamViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -598,7 +600,7 @@ export function MessageStreamView({
           <div key={msg.id} className="chat-row chat-row-assistant" data-pet={msgPet}>
             <PetAvatar pet={msgPet} size={compact ? 28 : 34} />
             <div className="chat-msg-body">
-              {msg.tools && msg.tools.length > 0 && <ToolChips tools={msg.tools} />}
+              {showTools && msg.tools && msg.tools.length > 0 && <ToolChips tools={msg.tools} />}
               <div className="chat-bubble chat-bubble-assistant">
                 {msg.content ? (
                   <>

@@ -557,6 +557,7 @@ export const spotlightHeight = (height: number, dpr?: number, width?: number) =>
 };
 export const spotlightSetPinned = (pinned: boolean) =>
   call<boolean>("spotlight_set_pinned", { pinned }).catch(packFailure);
+export const dragSpotlight = () => call<void>("drag_spotlight").catch(packFailure);
 
 const PREVIEW_HERMES_STATUS: HermesStatus = {
   enabled: false,
@@ -771,6 +772,9 @@ export function createHermesApi(target: "main" | "spotlight" = "main"): HermesCl
     },
     async setSpotlightPinned(pinned) {
       await spotlightSetPinned(pinned);
+    },
+    async dragSpotlight() {
+      await dragSpotlight();
     },
     subscribe(listener: (event: HermesEvent) => void) {
       return onHost<HermesEvent>(target, "hermes-event", listener);
