@@ -243,6 +243,35 @@ export interface HermesVoiceSpeakResult {
 
 export type HermesSttLanguage = "zh" | "auto" | "en";
 
+export type HermesSttModel =
+  | "tinyasr"
+  | "tiny"
+  | "base"
+  | "small"
+  | "medium"
+  | "turbo"
+  | "large-v3";
+
+export interface HermesSttConfigPatch {
+  enabled?: boolean;
+  language?: HermesSttLanguage;
+  local_model?: HermesSttModel;
+  idle_unload_seconds?: number;
+}
+
+export interface HermesLocalTtsStatus {
+  installed: boolean;
+  running: boolean;
+  ready: boolean;
+  autostart: boolean;
+  autostart_supported: boolean;
+  model: string | null;
+  device: string | null;
+  voices: string[];
+  vram_allocated_mb: number | null;
+  error: string | null;
+}
+
 export interface HermesVoiceState {
   available: boolean;
   recording: boolean;
@@ -254,6 +283,12 @@ export interface HermesVoiceState {
   fee_notice: string | null;
   error: string | null;
   stt_language?: string | null;
+  stt_enabled?: boolean | null;
+  stt_provider?: string | null;
+  stt_local_model?: string | null;
+  stt_idle_unload_seconds?: number | null;
+  tts_provider?: string | null;
+  tts_voice?: string | null;
   voice_mode_enabled?: boolean;
   details?: string | null;
   phase?: VoicePhase;
@@ -409,6 +444,11 @@ export interface HermesClientApi {
 
   getVoiceState?(profile?: string): Promise<HermesVoiceState>;
   setVoiceLanguage?(language: HermesSttLanguage, profile?: string): Promise<HermesVoiceState>;
+  setSttConfig?(patch: HermesSttConfigPatch, profile?: string): Promise<HermesVoiceState>;
+  getLocalTtsStatus?(): Promise<HermesLocalTtsStatus>;
+  startLocalTts?(): Promise<HermesLocalTtsStatus>;
+  stopLocalTts?(): Promise<HermesLocalTtsStatus>;
+  setLocalTtsAutostart?(enabled: boolean): Promise<HermesLocalTtsStatus>;
   warmVoice?(profile?: string): Promise<HermesVoiceWarmResult>;
   transcribeAudio?(
     audioBase64: string,
@@ -449,7 +489,21 @@ export type HermesHubApi = Pick<
   | "saveSoulMarkdown"
   | "resetProfileMemory"
 > &
-  Partial<Pick<HermesClientApi, "connect" | "disconnect" | "subscribe" | "getVoiceState" | "setVoiceLanguage">>;
+  Partial<
+    Pick<
+      HermesClientApi,
+      | "connect"
+      | "disconnect"
+      | "subscribe"
+      | "getVoiceState"
+      | "setVoiceLanguage"
+      | "setSttConfig"
+      | "getLocalTtsStatus"
+      | "startLocalTts"
+      | "stopLocalTts"
+      | "setLocalTtsAutostart"
+    >
+  >;
 
 export type HermesChatApi = Pick<
   HermesClientApi,

@@ -282,6 +282,42 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
         stt_language: "zh",
         error: null,
       };
+    if (name === "hermes_voice_set_stt_config")
+      return {
+        available: true,
+        voice_mode_enabled: false,
+        recording: false,
+        speaking: false,
+        level: 0,
+        partial: "",
+        remote: false,
+        provider_label: "local",
+        fee_notice: null,
+        stt_language: "zh",
+        stt_enabled: true,
+        stt_provider: "local",
+        stt_local_model: "turbo",
+        stt_idle_unload_seconds: 300,
+        error: null,
+      };
+    if (
+      name === "hermes_local_tts_status" ||
+      name === "hermes_local_tts_start" ||
+      name === "hermes_local_tts_stop" ||
+      name === "hermes_local_tts_set_autostart"
+    )
+      return {
+        installed: true,
+        running: name !== "hermes_local_tts_stop",
+        ready: name !== "hermes_local_tts_stop",
+        autostart: name === "hermes_local_tts_set_autostart" ? false : true,
+        autostart_supported: true,
+        model: "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+        device: "cuda",
+        voices: ["pikachu", "gengar"],
+        vram_allocated_mb: 4341.6,
+        error: null,
+      };
     if (name === "spotlight_set_pinned" || name === "spotlight_set_blur_suppressed") return true;
     return {};
   });
@@ -338,6 +374,14 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
   expect(spoken?.mime_type).toBe("audio/mpeg");
   await ipc.hermesApi.getVoiceState?.();
   await ipc.hermesApi.setVoiceLanguage?.("zh", "u76ae-u5361-u4e18");
+  await ipc.hermesApi.setSttConfig?.(
+    { enabled: true, local_model: "turbo", idle_unload_seconds: 300 },
+    "u76ae-u5361-u4e18",
+  );
+  await ipc.hermesApi.getLocalTtsStatus?.();
+  await ipc.hermesApi.startLocalTts?.();
+  await ipc.hermesApi.stopLocalTts?.();
+  await ipc.hermesApi.setLocalTtsAutostart?.(false);
   await spotApi.resizeSpotlight?.(860.4, 412.2, 1.5);
   await spotApi.setSpotlightPinned?.(true);
   await spotApi.setSpotlightBlurSuppressed?.(true);
@@ -372,6 +416,11 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
     "hermes_voice_speak",
     "hermes_voice_disclosure",
     "hermes_voice_set_language",
+    "hermes_voice_set_stt_config",
+    "hermes_local_tts_status",
+    "hermes_local_tts_start",
+    "hermes_local_tts_stop",
+    "hermes_local_tts_set_autostart",
     "spotlight_height",
     "spotlight_set_pinned",
     "spotlight_set_blur_suppressed",
@@ -422,6 +471,11 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
     language: "zh",
     profile: "u76ae-u5361-u4e18",
   });
+  expect(byName.get("hermes_voice_set_stt_config")).toEqual({
+    patch: { enabled: true, local_model: "turbo", idle_unload_seconds: 300 },
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(byName.get("hermes_local_tts_set_autostart")).toEqual({ enabled: false });
   expect(byName.get("spotlight_height")).toEqual({ height: 413, dpr: 1.5, width: 861 });
   expect(byName.get("spotlight_set_pinned")).toEqual({ pinned: true });
   expect(byName.get("spotlight_set_blur_suppressed")).toEqual({ suppressed: true });

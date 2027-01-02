@@ -7,12 +7,15 @@ import {
   DEFAULT_HERMES_SETTINGS,
   formatProfileLabel,
   type HermesHubApi,
+  type HermesLocalTtsStatus,
   type HermesMemoryResetTarget,
   type HermesPersonaMemory,
   type HermesProfile,
   type HermesSettings,
   type HermesStatus,
+  type HermesSttConfigPatch,
   type HermesSttLanguage,
+  type HermesSttModel,
   type HermesVoiceState,
 } from "../shared/hermesTypes";
 import { PetAvatar } from "../shared/icons";
@@ -26,6 +29,7 @@ export interface HermesProps {
   initialPersona?: HermesPersonaMemory | null;
   initialSelectedProfile?: string;
   initialVoiceState?: HermesVoiceState | null;
+  initialLocalTts?: HermesLocalTtsStatus | null;
   onOpenChat?: () => void;
   onAnnounce?: (msg: { text: string; error?: boolean } | undefined) => void;
 }
@@ -50,6 +54,29 @@ const GATEWAY_LABELS: Record<HermesStatus["gateway_state"], string> = {
 };
 
 const PROFILE_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+const STT_MODEL_OPTIONS: ReadonlyArray<{ value: HermesSttModel; label: string }> = [
+  { value: "tinyasr", label: "TinyASR（极速超轻，不常驻显存）" },
+  { value: "tiny", label: "Whisper tiny（轻量快速）" },
+  { value: "base", label: "Whisper base（基础均衡）" },
+  { value: "small", label: "Whisper small（较准）" },
+  { value: "medium", label: "Whisper medium（高准确度）" },
+  { value: "turbo", label: "Whisper turbo（推荐 · 高准高速）" },
+  { value: "large-v3", label: "Whisper large-v3（最高精度，显存占用高）" },
+];
+
+const IDLE_UNLOAD_PRESETS: readonly number[] = [0, 300, 900, 1800];
+const IDLE_UNLOAD_LABELS = ["常驻", "5 分钟", "15 分钟", "30 分钟"];
+
+function formatIdleUnloadLabel(secs: number): string {
+  if (secs <= 0) return "常驻不释放";
+  if (secs % 60 === 0) return `${secs / 60} 分钟`;
+  return `${secs} 秒`;
+}
+
+function formatVramGb(mb: number): string {
+  return `${(mb / 1024).toFixed(1)} GB`;
+}
 
 export function formatHermesVersion(version: string): string {
   const clean = version.trim().replace(/^v/i, "");
@@ -77,6 +104,7 @@ export function Hermes({
   initialPersona = null,
   initialSelectedProfile,
   initialVoiceState = null,
+  initialLocalTts = null,
   onOpenChat,
   onAnnounce,
 }: HermesProps) {
@@ -99,7 +127,11 @@ export function Hermes({
   const [probing, setProbing] = useState(false);
   const [savingSoul, setSavingSoul] = useState(false);
   const [savingLang, setSavingLang] = useState(false);
+  const [savingStt, setSavingStt] = useState(false);
   const [voiceState, setVoiceState] = useState<HermesVoiceState | null>(initialVoiceState);
+  const [localTts, setLocalTts] = useState<HermesLocalTtsStatus | null>(initialLocalTts);
+  const [localTtsBusy, setLocalTtsBusy] = useState(false);
+  const [localTtsAction, setLocalTtsAction] = useState<"start" | "stop" | "autostart" | "refresh" | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -121,6 +153,14 @@ export function Hermes({
   const voiceProfile = selectedProfile || status.active_profile || "default";
   const sttLanguageRaw = (voiceState?.stt_language ?? "").trim().toLowerCase();
   const sttLanguageIndex = sttLanguageRaw === "zh" ? 0 : sttLanguageRaw === "en" ? 2 : 1;
+  const sttEnabled = voiceState?.stt_enabled !== false;
+  const sttProviderRaw = (voiceState?.stt_provider ?? "").trim().toLowerCase();
+  const isLocalStt = !sttProviderRaw || sttProviderRaw.startsWith("local") || sttProviderRaw.includes("whisper");
+  const sttModel = (voiceState?.stt_local_model ?? "tinyasr").trim().toLowerCase() || "tinyasr";
+  const hasKnownSttModel = STT_MODEL_OPTIONS.some((opt) => opt.value === sttModel);
+  const idleUnloadSecs = voiceState?.stt_idle_unload_seconds ?? 0;
+  const idleUnloadIndex = IDLE_UNLOAD_PRESETS.indexOf(idleUnloadSecs);
+  const canEditSttConfig = Boolean(api?.setSttConfig);
 
   function notify(text: string, isError = false) {
     setFeedback(isError ? null : text);
@@ -225,6 +265,20 @@ export function Hermes({
     };
   }, [api, isConnected, voiceProfile]);
 
+  useEffect(() => {
+    if (!api?.getLocalTtsStatus) return;
+    let alive = true;
+    void api
+      .getLocalTtsStatus()
+      .then((next) => {
+        if (alive) setLocalTts(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+
   async function handleProbe() {
     if (!api) return;
     setProbing(true);
@@ -297,6 +351,101 @@ export function Hermes({
       notify(userMessage(e, "切换语音识别语言失败。"), true);
     } finally {
       setSavingLang(false);
+    }
+  }
+
+  async function handleSaveSttConfig(patch: HermesSttConfigPatch, note: string) {
+    if (!api?.setSttConfig) return;
+    setSavingStt(true);
+    setLocalError(null);
+    try {
+      const next = await api.setSttConfig(patch, voiceProfile);
+      setVoiceState(next);
+      notify(note);
+    } catch (e) {
+      notify(userMessage(e, "更新语音识别设置失败。"), true);
+    } finally {
+      setSavingStt(false);
+    }
+  }
+
+  async function handleRefreshLocalTts() {
+    if (!api?.getLocalTtsStatus) return;
+    setLocalTtsBusy(true);
+    setLocalTtsAction("refresh");
+    setLocalError(null);
+    try {
+      setLocalTts(await api.getLocalTtsStatus());
+    } catch (e) {
+      notify(userMessage(e, "刷新本地语音合成服务状态失败。"), true);
+    } finally {
+      setLocalTtsBusy(false);
+      setLocalTtsAction(null);
+    }
+  }
+
+  async function handleStartLocalTts() {
+    if (!api?.startLocalTts) return;
+    setLocalTtsBusy(true);
+    setLocalTtsAction("start");
+    setLocalError(null);
+    try {
+      const next = await api.startLocalTts();
+      setLocalTts(next);
+      if (next.ready) {
+        notify("本地语音合成服务已启动就绪。");
+      } else if (next.error) {
+        notify(next.error, true);
+      } else {
+        notify("本地语音合成服务正在后台启动，请稍后刷新状态。");
+      }
+    } catch (e) {
+      notify(userMessage(e, "启动本地语音合成服务失败。"), true);
+    } finally {
+      setLocalTtsBusy(false);
+      setLocalTtsAction(null);
+    }
+  }
+
+  async function handleStopLocalTts() {
+    if (!api?.stopLocalTts) return;
+    setLocalTtsBusy(true);
+    setLocalTtsAction("stop");
+    setLocalError(null);
+    try {
+      const next = await api.stopLocalTts();
+      setLocalTts(next);
+      if (next.running) {
+        notify(next.error || "服务进程尚未退出，请稍后刷新。", true);
+      } else {
+        notify("已停止本地语音合成服务并释放显存。");
+      }
+    } catch (e) {
+      notify(userMessage(e, "停止本地语音合成服务失败。"), true);
+    } finally {
+      setLocalTtsBusy(false);
+      setLocalTtsAction(null);
+    }
+  }
+
+  async function handleToggleLocalTtsAutostart(enabled: boolean) {
+    if (!api?.setLocalTtsAutostart) return;
+    setLocalTtsBusy(true);
+    setLocalTtsAction("autostart");
+    setLocalError(null);
+    try {
+      const next = await api.setLocalTtsAutostart(enabled);
+      setLocalTts(next);
+      notify(
+        enabled
+          ? "已开启本地语音合成服务开机自启。"
+          : "已关闭本地语音合成服务开机自启，保留已下载模型与音色。",
+      );
+    } catch (e) {
+      notify(userMessage(e, "更新本地语音合成服务开机自启失败。"), true);
+    } finally {
+      setLocalTtsBusy(false);
+      setLocalTtsAction(null);
     }
   }
 
@@ -434,6 +583,94 @@ export function Hermes({
     }
   }
 
+  const localTtsSection = localTts?.installed ? (
+    <section aria-labelledby="hermes-local-tts-title">
+      <div className="spread">
+        <div className="actions">
+          <h2 id="hermes-local-tts-title">本地语音合成服务</h2>
+          <Tag
+            tone={
+              localTts.running && localTts.ready
+                ? "good"
+                : localTts.running
+                  ? "warn"
+                  : ""
+            }
+          >
+            {localTts.running && localTts.ready
+              ? "运行中"
+              : localTts.running
+                ? "启动中…"
+                : "已停止"}
+          </Tag>
+          {localTts.running && localTts.vram_allocated_mb != null && (
+            <Tag>显存约 {formatVramGb(localTts.vram_allocated_mb)}</Tag>
+          )}
+        </div>
+        <div className="actions">
+          {localTts.running ? (
+            <button
+              type="button"
+              disabled={localTtsBusy || !api?.stopLocalTts}
+              onClick={() => void handleStopLocalTts()}
+            >
+              {localTtsAction === "stop" ? "停止中…" : "停止服务"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              disabled={localTtsBusy || !api?.startLocalTts}
+              onClick={() => void handleStartLocalTts()}
+            >
+              {localTtsAction === "start" ? "启动中…（约 20–30 秒）" : "启动服务"}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={localTtsBusy || !api?.getLocalTtsStatus}
+            onClick={() => void handleRefreshLocalTts()}
+          >
+            {localTtsAction === "refresh" ? "刷新中…" : "刷新状态"}
+          </button>
+        </div>
+      </div>
+
+      <p>
+        {localTts.running
+          ? [
+              localTts.model || "PokemonLocalTTS",
+              localTts.device ? localTts.device.toUpperCase() : null,
+              localTts.voices.length > 0 ? `音色：${localTts.voices.join("、")}` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : "当前未运行，不占用显存；需要朗读时可随时启动。"}
+      </p>
+
+      {localTts.error && <p role="alert">{localTts.error}</p>}
+
+      <label className="switch-row">
+        <span style={{ display: "grid", gap: "2px" }}>
+          <strong>开机自动启动本地语音合成服务</strong>
+          <small>
+            关闭后不会在开机时自动占用显存；保留已下载模型与音色，需要时随时在此启动。
+          </small>
+        </span>
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label="开机自动启动本地语音合成服务"
+          checked={localTts.autostart}
+          disabled={
+            localTtsBusy || !localTts.autostart_supported || !api?.setLocalTtsAutostart
+          }
+          onChange={(e) => void handleToggleLocalTtsAutostart(e.target.checked)}
+        />
+      </label>
+    </section>
+  ) : null;
+
   return (
     <div className="stack">
       {/* Top master switch card */}
@@ -549,6 +786,9 @@ export function Hermes({
           )}
         </div>
       </section>
+
+      {/* Local TTS service card remains accessible even when Hermes master switch is OFF */}
+      {!isConnected && localTtsSection}
 
       {/* Connected sections */}
       {isConnected && (
@@ -798,6 +1038,97 @@ export function Hermes({
             <h2 id="hermes-voice-title">语音与交互偏好</h2>
 
             <div className="stack" style={{ gap: "10px" }}>
+              <label className="switch-row">
+                <span style={{ display: "grid", gap: "2px" }}>
+                  <span className="actions">
+                    <strong>启用语音识别（语音输入 / 语音聊天）</strong>
+                    <Tag tone={!sttEnabled ? "" : isLocalStt ? "good" : "warn"}>
+                      {!sttEnabled ? "已停用" : isLocalStt ? "本地引擎" : "云端引擎"}
+                    </Tag>
+                  </span>
+                  <small>
+                    关闭后停用快捷对话里的语音听写与语音聊天；当前作用于「{profileLabel(voiceProfile)}」。
+                  </small>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label="启用语音识别"
+                  checked={sttEnabled}
+                  disabled={busy || savingStt || !canEditSttConfig}
+                  onChange={(e) =>
+                    void handleSaveSttConfig(
+                      { enabled: e.target.checked },
+                      e.target.checked ? "已启用语音识别。" : "已停用语音识别。",
+                    )
+                  }
+                />
+              </label>
+
+              <div className="spread">
+                <div style={{ display: "grid", gap: "2px" }}>
+                  <strong>本地语音识别模型（Hermes STT）</strong>
+                  <small>
+                    首次切换大模型时 Hermes 会自动下载权重；日常中文对话推荐 turbo。
+                  </small>
+                </div>
+                <select
+                  aria-label="本地语音识别模型"
+                  value={sttModel}
+                  disabled={busy || savingStt || !canEditSttConfig || !sttEnabled || !isLocalStt}
+                  onChange={(e) => {
+                    const nextModel = e.target.value as HermesSttModel;
+                    void handleSaveSttConfig(
+                      { local_model: nextModel },
+                      `已将本地语音识别模型切换为 ${nextModel}。`,
+                    );
+                  }}
+                >
+                  {!hasKnownSttModel && <option value={sttModel}>{sttModel}</option>}
+                  {STT_MODEL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="spread">
+                <div style={{ display: "grid", gap: "2px" }}>
+                  <div className="actions">
+                    <strong>识别模型显存自动释放</strong>
+                    {idleUnloadIndex < 0 && (
+                      <Tag>当前 {formatIdleUnloadLabel(idleUnloadSecs)}</Tag>
+                    )}
+                  </div>
+                  <small>
+                    本地识别模型仅在首次说话时按需加载；设定时长后，闲置超时会自动卸载释放显存（30 秒内生效）。
+                  </small>
+                </div>
+                <Segments
+                  label="识别模型显存自动释放"
+                  names={IDLE_UNLOAD_LABELS}
+                  current={idleUnloadIndex}
+                  disabled={
+                    busy ||
+                    savingStt ||
+                    !canEditSttConfig ||
+                    !sttEnabled ||
+                    !isLocalStt ||
+                    sttModel === "tinyasr"
+                  }
+                  select={(i) => {
+                    const secs = IDLE_UNLOAD_PRESETS[i];
+                    void handleSaveSttConfig(
+                      { idle_unload_seconds: secs },
+                      secs === 0
+                        ? "已设为常驻显存（不自动释放）。"
+                        : `已设为闲置 ${formatIdleUnloadLabel(secs)}后自动释放显存。`,
+                    );
+                  }}
+                />
+              </div>
+
               <div className="spread">
                 <div style={{ display: "grid", gap: "2px" }}>
                   <div className="actions">
@@ -893,6 +1224,8 @@ export function Hermes({
               </label>
             </div>
           </section>
+
+          {localTtsSection}
         </>
       )}
     </div>

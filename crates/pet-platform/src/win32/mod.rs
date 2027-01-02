@@ -2,7 +2,12 @@ use crate::*;
 use async_trait::async_trait;
 use std::{
     io::ErrorKind,
-    os::windows::io::{FromRawHandle, OwnedHandle},
+    os::windows::{
+        io::{FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    path::Path,
+    process::Command,
     ptr,
 };
 use tokio_util::sync::CancellationToken;
@@ -289,8 +294,140 @@ pub fn stage_is_moving(handle: isize) -> Result<bool, PlatformError> {
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APP: &str = "DesktopPokemon";
 const LEGACY_APP: &str = concat!("DesktopPokemon", "Pet");
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn autostart_value() -> std::io::Result<String> {
     Ok(format!("\"{}\"", std::env::current_exe()?.display()))
+}
+
+pub(crate) fn stop_matching_service_processes(script_path: &Path) -> Result<usize, PlatformError> {
+    let script_str = script_path.to_string_lossy().replace('/', "\\");
+    let ps = r#"$target = $env:PET_LOCAL_SERVICE_SCRIPT.ToLowerInvariant()
+$suffix = '\.local\pokemon-tts\server.py'
+$procs = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object {
+  $cmd = $_.CommandLine
+  if (-not $cmd) { return $false }
+  $norm = $cmd.Replace('/', '\').ToLowerInvariant()
+  ($target -and $norm.Contains($target)) -or $norm.Contains($suffix)
+}
+$count = 0
+foreach ($p in @($procs)) {
+  if ($p -and $p.ProcessId) {
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    $count++
+  }
+}
+Write-Output $count"#;
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            ps,
+        ])
+        .env("PET_LOCAL_SERVICE_SCRIPT", script_str)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| PlatformError::OsFailure(format!("failed to invoke powershell: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(PlatformError::OsFailure(if stderr.is_empty() {
+            format!(
+                "failed to stop local service (exit {:?})",
+                out.status.code()
+            )
+        } else {
+            stderr
+        }));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let count = stdout
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    Ok(count)
+}
+
+fn is_legacy_task_enabled(task_name: &str) -> Result<bool, PlatformError> {
+    let ps = r#"$t = Get-ScheduledTask -TaskName $env:PET_TASK_NAME -ErrorAction SilentlyContinue
+if ($t -and $t.Settings.Enabled) { 'true' } else { 'false' }"#;
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            ps,
+        ])
+        .env("PET_TASK_NAME", task_name)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| PlatformError::OsFailure(format!("failed to query scheduled task: {e}")))?;
+    if !out.status.success() {
+        return Ok(false);
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Ok(stdout
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case("true")))
+}
+
+fn disable_legacy_task_best_effort(task_name: &str) {
+    let _ = Command::new("schtasks.exe")
+        .args(["/Change", "/TN", task_name, "/DISABLE"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+}
+
+pub(crate) fn get_named_autostart(
+    entry_name: &str,
+    legacy_task_name: Option<&str>,
+) -> Result<bool, PlatformError> {
+    let run_enabled = match RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN)
+        .and_then(|key| key.get_value::<String, _>(entry_name))
+    {
+        Ok(value) => !value.trim().is_empty(),
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if run_enabled {
+        return Ok(true);
+    }
+    if let Some(task) = legacy_task_name {
+        return is_legacy_task_enabled(task);
+    }
+    Ok(false)
+}
+
+pub(crate) fn set_named_autostart(
+    entry_name: &str,
+    command_line: &str,
+    legacy_task_name: Option<&str>,
+    enabled: bool,
+) -> Result<bool, PlatformError> {
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN)?;
+    if enabled {
+        key.set_value(entry_name, &command_line)?;
+    } else if let Err(e) = key.delete_value(entry_name) {
+        if e.kind() != ErrorKind::NotFound {
+            return Err(e.into());
+        }
+    }
+    if let Some(task) = legacy_task_name {
+        disable_legacy_task_best_effort(task);
+    }
+    let actual = get_named_autostart(entry_name, legacy_task_name)?;
+    if actual != enabled {
+        return Err(PlatformError::OsFailure(
+            "无法关闭旧版计划任务自启，请以管理员身份禁用一次该计划任务。".into(),
+        ));
+    }
+    Ok(actual)
 }
 
 pub fn migrate_legacy_windows_state() -> Result<(), PlatformError> {

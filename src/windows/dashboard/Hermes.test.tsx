@@ -281,4 +281,108 @@ describe("Hermes dashboard hub", () => {
     expect(html).toContain("当前仅英文");
     expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>英文<\/button>/);
   });
+
+  it("renders STT enable/model/idle-unload controls and hides local TTS card when not installed", () => {
+    const status: HermesStatus = {
+      enabled: true,
+      installed: true,
+      version: "1.1.2",
+      gateway_state: "running",
+      connection_state: "connected",
+      active_profile: "u76ae-u5361-u4e18",
+      error: null,
+      mcp_bridge_running: true,
+    };
+    const settings: HermesSettings = {
+      ...DEFAULT_HERMES_SETTINGS,
+      enabled: true,
+      pet_profiles: { pikachu: "u76ae-u5361-u4e18" },
+    };
+    const html = renderToStaticMarkup(
+      <Hermes
+        api={{ ...mockApi(), setSttConfig: vi.fn() }}
+        initialStatus={status}
+        initialSettings={settings}
+        initialProfiles={PROFILES}
+        initialPersona={PERSONA}
+        initialVoiceState={{
+          available: true,
+          recording: false,
+          speaking: false,
+          level: 0,
+          partial: "",
+          remote: false,
+          provider_label: "local",
+          fee_notice: null,
+          stt_enabled: true,
+          stt_provider: "local",
+          stt_language: "zh",
+          stt_local_model: "turbo",
+          stt_idle_unload_seconds: 300,
+          error: null,
+        }}
+        initialLocalTts={{
+          installed: false,
+          running: false,
+          ready: false,
+          autostart: false,
+          autostart_supported: true,
+          model: null,
+          device: null,
+          voices: [],
+          vram_allocated_mb: null,
+          error: null,
+        }}
+      />,
+    );
+    expect(html).toContain("启用语音识别（语音输入 / 语音聊天）");
+    expect(html).toContain("本地语音识别模型（Hermes STT）");
+    expect(html).toMatch(/<option[^>]*value="turbo"[^>]*selected=""[^>]*>/);
+    expect(html).toContain("识别模型显存自动释放");
+    expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>5 分钟<\/button>/);
+    expect(html).not.toContain("本地语音合成服务");
+  });
+
+  it("renders local TTS start/stop and autostart card even when Hermes is OFF", () => {
+    const status: HermesStatus = {
+      enabled: false,
+      installed: true,
+      version: "1.1.2",
+      gateway_state: "running",
+      connection_state: "disconnected",
+      active_profile: null,
+      error: null,
+      mcp_bridge_running: false,
+    };
+    const html = renderToStaticMarkup(
+      <Hermes
+        api={{
+          ...mockApi(),
+          getLocalTtsStatus: vi.fn(),
+          startLocalTts: vi.fn(),
+          stopLocalTts: vi.fn(),
+          setLocalTtsAutostart: vi.fn(),
+        }}
+        initialStatus={status}
+        initialSettings={DEFAULT_HERMES_SETTINGS}
+        initialLocalTts={{
+          installed: true,
+          running: true,
+          ready: true,
+          autostart: true,
+          autostart_supported: true,
+          model: "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+          device: "cuda",
+          voices: ["pikachu", "gengar"],
+          vram_allocated_mb: 4341.6,
+          error: null,
+        }}
+      />,
+    );
+    expect(html).toContain("本地语音合成服务");
+    expect(html).toContain("运行中");
+    expect(html).toContain("显存约 4.2 GB");
+    expect(html).toContain("停止服务");
+    expect(html).toContain("开机自动启动本地语音合成服务");
+  });
 });

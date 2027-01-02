@@ -1112,6 +1112,10 @@ pub struct VoicePrivacyDisclosure {
     pub stt_provider: Option<String>,
     #[serde(default)]
     pub stt_language: Option<String>,
+    #[serde(default)]
+    pub stt_local_model: Option<String>,
+    #[serde(default)]
+    pub stt_idle_unload_seconds: Option<u64>,
     pub stt_locality: VoiceProviderLocality,
     pub tts_provider: Option<String>,
     #[serde(default)]
@@ -1187,6 +1191,26 @@ pub fn disclosure_from_full_config(config: &Value) -> VoicePrivacyDisclosure {
             .and_then(Value::as_str)
             .map(|v| v.trim().to_ascii_lowercase())
     });
+    let stt_local_model = stt
+        .and_then(|s| s.get("local"))
+        .and_then(|l| l.get("model"))
+        .and_then(Value::as_str)
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    let stt_idle_unload_seconds = stt
+        .and_then(|s| s.get("local"))
+        .and_then(|l| l.get("unload_after_idle_seconds"))
+        .and_then(|v| {
+            if let Some(n) = v.as_u64() {
+                Some(n)
+            } else if let Some(n) = v.as_i64() {
+                Some(n.max(0) as u64)
+            } else {
+                v.as_str()
+                    .and_then(|raw| raw.trim().parse::<i64>().ok())
+                    .map(|n| n.max(0) as u64)
+            }
+        });
 
     let tts = config.get("tts");
     let tts_provider = tts
@@ -1224,6 +1248,8 @@ pub fn disclosure_from_full_config(config: &Value) -> VoicePrivacyDisclosure {
         stt_enabled,
         stt_provider,
         stt_language,
+        stt_local_model,
+        stt_idle_unload_seconds,
         stt_locality,
         tts_provider,
         tts_voice,
@@ -1259,6 +1285,8 @@ pub fn disclosure_from_config_show(show: &ConfigShowResult) -> VoicePrivacyDiscl
         stt_enabled: None,
         stt_provider,
         stt_language: None,
+        stt_local_model: None,
+        stt_idle_unload_seconds: None,
         stt_locality,
         tts_provider,
         tts_voice: None,
@@ -1845,5 +1873,45 @@ mod tests {
 
         let missing = disclosure_from_full_config(&json!({}));
         assert_eq!(missing.stt_language, None);
+    }
+
+    #[test]
+    fn extracts_stt_enabled_local_model_and_idle_unload_seconds() {
+        let configured = disclosure_from_full_config(&json!({
+            "stt": {
+                "enabled": false,
+                "local": {
+                    "model": " TURBO ",
+                    "unload_after_idle_seconds": 300
+                }
+            }
+        }));
+        assert_eq!(configured.stt_enabled, Some(false));
+        assert_eq!(configured.stt_local_model.as_deref(), Some("turbo"));
+        assert_eq!(configured.stt_idle_unload_seconds, Some(300));
+
+        let zero_val = disclosure_from_full_config(&json!({
+            "stt": { "local": { "unload_after_idle_seconds": 0 } }
+        }));
+        assert_eq!(zero_val.stt_idle_unload_seconds, Some(0));
+
+        let negative_clamped = disclosure_from_full_config(&json!({
+            "stt": { "local": { "unload_after_idle_seconds": -30 } }
+        }));
+        assert_eq!(negative_clamped.stt_idle_unload_seconds, Some(0));
+
+        let string_val = disclosure_from_full_config(&json!({
+            "stt": { "local": { "unload_after_idle_seconds": "900" } }
+        }));
+        assert_eq!(string_val.stt_idle_unload_seconds, Some(900));
+
+        let missing = disclosure_from_full_config(&json!({}));
+        assert_eq!(missing.stt_enabled, None);
+        assert_eq!(missing.stt_local_model, None);
+        assert_eq!(missing.stt_idle_unload_seconds, None);
+
+        let shown = disclosure_from_config_show(&ConfigShowResult { sections: vec![] });
+        assert_eq!(shown.stt_local_model, None);
+        assert_eq!(shown.stt_idle_unload_seconds, None);
     }
 }

@@ -229,6 +229,13 @@ export function applyVoiceHotPlugState(
       patch.fee_notice = probed.fee_notice;
       if (probed.details !== undefined) patch.details = probed.details;
       if (probed.stt_language !== undefined) patch.stt_language = probed.stt_language;
+      if (probed.stt_enabled !== undefined) patch.stt_enabled = probed.stt_enabled;
+      if (probed.stt_provider !== undefined) patch.stt_provider = probed.stt_provider;
+      if (probed.stt_local_model !== undefined) patch.stt_local_model = probed.stt_local_model;
+      if (probed.stt_idle_unload_seconds !== undefined)
+        patch.stt_idle_unload_seconds = probed.stt_idle_unload_seconds;
+      if (probed.tts_provider !== undefined) patch.tts_provider = probed.tts_provider;
+      if (probed.tts_voice !== undefined) patch.tts_voice = probed.tts_voice;
     }
     return {
       ...prev,

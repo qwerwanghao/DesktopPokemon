@@ -12,6 +12,7 @@ import {
   type HermesBotChatSession,
   type HermesClientApi,
   type HermesEvent,
+  type HermesLocalTtsStatus,
   type HermesMemoryResetTarget,
   type HermesPersonaMemory,
   type HermesProfile,
@@ -587,8 +588,27 @@ const PREVIEW_HERMES_VOICE: HermesVoiceState = {
   fee_notice: null,
   error: null,
   stt_language: null,
+  stt_enabled: null,
+  stt_provider: null,
+  stt_local_model: null,
+  stt_idle_unload_seconds: null,
+  tts_provider: null,
+  tts_voice: null,
   voice_mode_enabled: false,
   details: null,
+};
+
+const PREVIEW_LOCAL_TTS_STATUS: HermesLocalTtsStatus = {
+  installed: false,
+  running: false,
+  ready: false,
+  autostart: false,
+  autostart_supported: false,
+  model: null,
+  device: null,
+  voices: [],
+  vram_allocated_mb: null,
+  error: null,
 };
 
 function requireNative<T>(result: T | null): T {
@@ -763,6 +783,38 @@ export function createHermesApi(target: "main" | "spotlight" = "main"): HermesCl
           language,
           profile,
         }).catch(packFailure),
+      );
+    },
+    async setSttConfig(patch, profile) {
+      return requireNative(
+        await call<HermesVoiceState>("hermes_voice_set_stt_config", {
+          patch,
+          profile,
+        }).catch(packFailure),
+      );
+    },
+    async getLocalTtsStatus() {
+      return (
+        (await call<HermesLocalTtsStatus>("hermes_local_tts_status").catch(packFailure)) ?? {
+          ...PREVIEW_LOCAL_TTS_STATUS,
+        }
+      );
+    },
+    async startLocalTts() {
+      return requireNative(
+        await call<HermesLocalTtsStatus>("hermes_local_tts_start").catch(packFailure),
+      );
+    },
+    async stopLocalTts() {
+      return requireNative(
+        await call<HermesLocalTtsStatus>("hermes_local_tts_stop").catch(packFailure),
+      );
+    },
+    async setLocalTtsAutostart(enabled) {
+      return requireNative(
+        await call<HermesLocalTtsStatus>("hermes_local_tts_set_autostart", { enabled }).catch(
+          packFailure,
+        ),
       );
     },
     async warmVoice(profile) {

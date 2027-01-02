@@ -7,6 +7,8 @@ mod stage;
 pub use stage::*;
 mod host;
 pub use host::*;
+mod local_service;
+pub use local_service::*;
 pub mod mock;
 mod sandbox;
 mod secrets;

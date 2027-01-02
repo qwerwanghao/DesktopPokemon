@@ -596,33 +596,100 @@ pub fn normalize_hermes_stt_language(raw: &str) -> Result<&'static str, HermesEr
     }
 }
 
-/// Set `stt.language` for the given Hermes profile (or default) via `hermes config set`,
-/// and best-effort clear any `stt.local.language` override so the chosen language takes effect.
-pub async fn set_hermes_stt_language_cli(
-    binary_override: Option<&Path>,
-    profile: Option<&str>,
-    language: &str,
-) -> Result<String, HermesError> {
-    let normalized = normalize_hermes_stt_language(language)?;
-    let binary = resolve_hermes_binary(binary_override)?;
-    let mut prefix: Vec<String> = Vec::new();
-    if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
-        let valid = validate_profile_name(p)?;
-        if valid != "default" {
-            prefix.push("-p".into());
-            prefix.push(valid.into());
-        }
-    }
+pub const VALID_HERMES_LOCAL_STT_MODELS: &[&str] = &[
+    "tinyasr", "tiny", "base", "small", "medium", "turbo", "large-v3",
+];
+pub const MAX_HERMES_STT_IDLE_UNLOAD_SECONDS: u64 = 86_400;
 
-    let mut args = prefix.clone();
-    args.extend([
-        "config".into(),
-        "set".into(),
-        "stt.language".into(),
-        normalized.into(),
-    ]);
+/// Validate and normalize a Hermes local STT model name against the strict allowlist.
+pub fn normalize_hermes_stt_model(raw: &str) -> Result<&'static str, HermesError> {
+    let lower = raw.trim().to_ascii_lowercase();
+    VALID_HERMES_LOCAL_STT_MODELS
+        .iter()
+        .copied()
+        .find(|m| *m == lower)
+        .ok_or_else(|| HermesError::CommandFailed {
+            exit_code: None,
+            message: format!("unsupported local STT model '{lower}'"),
+        })
+}
+
+/// Validate `stt.local.unload_after_idle_seconds` (`0` = never unload, max 24h).
+pub fn validate_hermes_stt_idle_unload_seconds(secs: u64) -> Result<u64, HermesError> {
+    if secs > MAX_HERMES_STT_IDLE_UNLOAD_SECONDS {
+        return Err(HermesError::CommandFailed {
+            exit_code: None,
+            message: format!(
+                "idle unload timeout {secs}s exceeds max {MAX_HERMES_STT_IDLE_UNLOAD_SECONDS}s"
+            ),
+        });
+    }
+    Ok(secs)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HermesSttConfigPatch {
+    pub enabled: Option<bool>,
+    pub language: Option<String>,
+    pub local_model: Option<String>,
+    pub idle_unload_seconds: Option<u64>,
+}
+
+/// Validated representation of a [`HermesSttConfigPatch`] ready to apply via `hermes config set`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ValidatedSttConfigPatch {
+    enabled: Option<bool>,
+    language: Option<&'static str>,
+    local_model: Option<&'static str>,
+    idle_unload_seconds: Option<u64>,
+}
+
+fn validate_stt_config_patch(
+    patch: &HermesSttConfigPatch,
+) -> Result<ValidatedSttConfigPatch, HermesError> {
+    if patch.enabled.is_none()
+        && patch.language.is_none()
+        && patch.local_model.is_none()
+        && patch.idle_unload_seconds.is_none()
+    {
+        return Err(HermesError::CommandFailed {
+            exit_code: None,
+            message: "empty STT config patch".into(),
+        });
+    }
+    let language = patch
+        .language
+        .as_deref()
+        .map(normalize_hermes_stt_language)
+        .transpose()?;
+    let local_model = patch
+        .local_model
+        .as_deref()
+        .map(normalize_hermes_stt_model)
+        .transpose()?;
+    let idle_unload_seconds = patch
+        .idle_unload_seconds
+        .map(validate_hermes_stt_idle_unload_seconds)
+        .transpose()?;
+    Ok(ValidatedSttConfigPatch {
+        enabled: patch.enabled,
+        language,
+        local_model,
+        idle_unload_seconds,
+    })
+}
+
+async fn run_hermes_config_set(
+    binary: &Path,
+    prefix: &[String],
+    key: &str,
+    value: &str,
+    timeout: Duration,
+) -> Result<(), HermesError> {
+    let mut args = prefix.to_vec();
+    args.extend(["config".into(), "set".into(), key.into(), value.into()]);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = run_hermes_command(&binary, &arg_refs, Duration::from_secs(15)).await?;
+    let out = run_hermes_command(binary, &arg_refs, timeout).await?;
     if out.exit_code != Some(0) {
         return Err(HermesError::CommandFailed {
             exit_code: out.exit_code,
@@ -633,18 +700,95 @@ pub async fn set_hermes_stt_language_cli(
             },
         });
     }
+    Ok(())
+}
 
-    // Best-effort clear any per-provider local override so `stt.language` applies cleanly.
-    let mut clear_args = prefix;
-    clear_args.extend([
-        "config".into(),
-        "set".into(),
-        "stt.local.language".into(),
-        "".into(),
-    ]);
-    let clear_refs: Vec<&str> = clear_args.iter().map(String::as_str).collect();
-    let _ = run_hermes_command(&binary, &clear_refs, Duration::from_secs(10)).await;
+/// Apply one or more validated STT settings for the given Hermes profile via `hermes config set`.
+pub async fn set_hermes_stt_config_cli(
+    binary_override: Option<&Path>,
+    profile: Option<&str>,
+    patch: &HermesSttConfigPatch,
+) -> Result<(), HermesError> {
+    let validated = validate_stt_config_patch(patch)?;
+    let binary = resolve_hermes_binary(binary_override)?;
+    let mut prefix: Vec<String> = Vec::new();
+    if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+        let valid = validate_profile_name(p)?;
+        if valid != "default" {
+            prefix.push("-p".into());
+            prefix.push(valid.into());
+        }
+    }
 
+    if let Some(enabled) = validated.enabled {
+        let val = if enabled { "true" } else { "false" };
+        run_hermes_config_set(
+            &binary,
+            &prefix,
+            "stt.enabled",
+            val,
+            Duration::from_secs(15),
+        )
+        .await?;
+    }
+    if let Some(language) = validated.language {
+        run_hermes_config_set(
+            &binary,
+            &prefix,
+            "stt.language",
+            language,
+            Duration::from_secs(15),
+        )
+        .await?;
+        let _ = run_hermes_config_set(
+            &binary,
+            &prefix,
+            "stt.local.language",
+            "",
+            Duration::from_secs(10),
+        )
+        .await;
+    }
+    if let Some(model) = validated.local_model {
+        run_hermes_config_set(
+            &binary,
+            &prefix,
+            "stt.local.model",
+            model,
+            Duration::from_secs(15),
+        )
+        .await?;
+    }
+    if let Some(secs) = validated.idle_unload_seconds {
+        run_hermes_config_set(
+            &binary,
+            &prefix,
+            "stt.local.unload_after_idle_seconds",
+            &secs.to_string(),
+            Duration::from_secs(15),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Set `stt.language` for the given Hermes profile (or default) via `hermes config set`,
+/// and best-effort clear any `stt.local.language` override so the chosen language takes effect.
+pub async fn set_hermes_stt_language_cli(
+    binary_override: Option<&Path>,
+    profile: Option<&str>,
+    language: &str,
+) -> Result<String, HermesError> {
+    let normalized = normalize_hermes_stt_language(language)?;
+    set_hermes_stt_config_cli(
+        binary_override,
+        profile,
+        &HermesSttConfigPatch {
+            language: Some(normalized.to_owned()),
+            ..Default::default()
+        },
+    )
+    .await?;
     Ok(normalized.to_owned())
 }
 
@@ -827,5 +971,41 @@ mod tests {
         assert!(normalize_hermes_stt_language("--inject").is_err());
         assert!(normalize_hermes_stt_language("fr").is_err());
         assert!(normalize_hermes_stt_language("zh-CN").is_err());
+    }
+
+    #[test]
+    fn stt_model_idle_unload_and_patch_validation_are_strict() {
+        assert_eq!(normalize_hermes_stt_model("turbo").unwrap(), "turbo");
+        assert_eq!(
+            normalize_hermes_stt_model(" LARGE-V3 ").unwrap(),
+            "large-v3"
+        );
+        assert_eq!(normalize_hermes_stt_model("tinyasr").unwrap(), "tinyasr");
+        assert!(normalize_hermes_stt_model("turbo;rm -rf /").is_err());
+        assert!(normalize_hermes_stt_model("whisper-99").is_err());
+
+        assert_eq!(validate_hermes_stt_idle_unload_seconds(0).unwrap(), 0);
+        assert_eq!(
+            validate_hermes_stt_idle_unload_seconds(MAX_HERMES_STT_IDLE_UNLOAD_SECONDS).unwrap(),
+            MAX_HERMES_STT_IDLE_UNLOAD_SECONDS
+        );
+        assert!(
+            validate_hermes_stt_idle_unload_seconds(MAX_HERMES_STT_IDLE_UNLOAD_SECONDS + 1)
+                .is_err()
+        );
+
+        assert!(validate_stt_config_patch(&HermesSttConfigPatch::default()).is_err());
+        assert!(validate_stt_config_patch(&HermesSttConfigPatch {
+            local_model: Some("bad-model".into()),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_stt_config_patch(&HermesSttConfigPatch {
+            enabled: Some(true),
+            language: Some("auto".into()),
+            local_model: Some("small".into()),
+            idle_unload_seconds: Some(300),
+        })
+        .is_ok());
     }
 }

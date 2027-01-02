@@ -8,6 +8,7 @@ pub mod audio_http;
 pub mod client;
 pub mod discover;
 pub mod error;
+pub mod local_tts;
 pub mod mcp_bridge;
 pub mod persona;
 pub mod protocol;
@@ -25,15 +26,21 @@ pub use client::{
     HermesClientConfig, ReconnectPolicy,
 };
 pub use discover::{
-    attach_gateway, attach_gateway_with_options, normalize_hermes_stt_language, parse_attach_json,
-    parse_hermes_version, parse_service_status_json, probe_hermes, resolve_hermes_binary,
-    set_hermes_stt_language_cli, validate_gateway_ws_url, validate_profile_name, AttachOptions,
-    AttachResult, GatewayEndpointInfo, GatewayServiceStatus, HermesProbe,
+    attach_gateway, attach_gateway_with_options, normalize_hermes_stt_language,
+    normalize_hermes_stt_model, parse_attach_json, parse_hermes_version, parse_service_status_json,
+    probe_hermes, resolve_hermes_binary, set_hermes_stt_config_cli, set_hermes_stt_language_cli,
+    validate_gateway_ws_url, validate_hermes_stt_idle_unload_seconds, validate_profile_name,
+    AttachOptions, AttachResult, GatewayEndpointInfo, GatewayServiceStatus, HermesProbe,
+    HermesSttConfigPatch, MAX_HERMES_STT_IDLE_UNLOAD_SECONDS, VALID_HERMES_LOCAL_STT_MODELS,
 };
 pub use error::{
     HermesError, RpcError, HERMES_ALREADY_EXISTS_CODE, HERMES_NOT_FOUND_CODE,
     JSON_RPC_INTERNAL_ERROR, JSON_RPC_INVALID_PARAMS, JSON_RPC_METHOD_NOT_FOUND,
     JSON_RPC_PARSE_ERROR,
+};
+pub use local_tts::{
+    LocalTtsConfig, LocalTtsStatus, LOCAL_TTS_AUTOSTART_NAME, LOCAL_TTS_DEFAULT_HOST,
+    LOCAL_TTS_DEFAULT_PORT, LOCAL_TTS_LEGACY_TASK_NAME,
 };
 pub use mcp_bridge::{
     mcp_tool_definitions, register_desktoppokemon_mcp, test_desktoppokemon_mcp,

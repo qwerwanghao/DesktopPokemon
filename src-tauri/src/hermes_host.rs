@@ -191,6 +191,18 @@ pub(super) struct UiHermesVoiceState {
     pub fee_notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stt_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stt_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stt_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stt_local_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stt_idle_unload_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tts_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tts_voice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
     pub error: Option<String>,
@@ -209,10 +221,28 @@ impl Default for UiHermesVoiceState {
             provider_label: None,
             fee_notice: None,
             stt_language: None,
+            stt_enabled: None,
+            stt_provider: None,
+            stt_local_model: None,
+            stt_idle_unload_seconds: None,
+            tts_provider: None,
+            tts_voice: None,
             details: None,
             error: None,
         }
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct UiHermesSttConfigPatch {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub local_model: Option<String>,
+    #[serde(default)]
+    pub idle_unload_seconds: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1350,6 +1380,10 @@ fn format_hermes_error_zh(err: &HermesError) -> String {
             let msg_lower = rpc.message.to_ascii_lowercase();
             if rpc.code == 4015 || msg_lower.contains("voice mode is off") {
                 return "语音模式尚未开启，正在尝试启用，请再试一次。".into();
+            }
+            if msg_lower.contains("stt is disabled in config.yaml") {
+                return "语音识别已在设置中关闭，请前往「智能体 → 语音与交互偏好」开启后再试。"
+                    .into();
             }
             if rpc.code == 4016 && msg_lower.contains("busy") {
                 return "麦克风正被其他会话占用，请稍后重试。".into();
@@ -2856,23 +2890,109 @@ fn format_inline_text_attachment(name: &str, preview: &str) -> String {
     format!("[附件文本: {name}]\n{preview}")
 }
 
-fn apply_voice_config_disclosure(
-    inner: &mut InnerState,
+#[derive(Default)]
+struct VoiceConfigDisclosureFields {
     remote: bool,
     provider_label: Option<String>,
     fee_notice: Option<String>,
     details: Option<String>,
     stt_language: Option<String>,
-) {
+    stt_enabled: Option<bool>,
+    stt_provider: Option<String>,
+    stt_local_model: Option<String>,
+    stt_idle_unload_seconds: Option<u64>,
+    tts_provider: Option<String>,
+    tts_voice: Option<String>,
+}
+
+fn disclosure_fields_from(
+    disclosure: Option<&pet_hermes::VoicePrivacyDisclosure>,
+) -> VoiceConfigDisclosureFields {
+    let remote = disclosure.is_some_and(|d| {
+        d.stt_locality == VoiceProviderLocality::Remote
+            || d.tts_locality == VoiceProviderLocality::Remote
+    });
+    let provider_label = disclosure.and_then(|d| {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(stt) = d.stt_provider.as_deref().filter(|s| !s.trim().is_empty()) {
+            parts.push(stt.to_owned());
+        }
+        if let Some(tts) = d.tts_provider.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(voice) = d.tts_voice.as_deref().filter(|s| !s.trim().is_empty()) {
+                parts.push(format!("{tts}:{voice}"));
+            } else {
+                parts.push(tts.to_owned());
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(" / "))
+    });
+    let details = provider_label.clone();
+    let fee_notice = remote
+        .then(|| "当前 Hermes 配置使用远程语音服务，录音片段可能上传至云端并产生费用。".into());
+    VoiceConfigDisclosureFields {
+        remote,
+        provider_label,
+        fee_notice,
+        details,
+        stt_language: disclosure.and_then(|d| d.stt_language.clone()),
+        stt_enabled: disclosure.and_then(|d| d.stt_enabled),
+        stt_provider: disclosure.and_then(|d| d.stt_provider.clone()),
+        stt_local_model: disclosure.and_then(|d| d.stt_local_model.clone()),
+        stt_idle_unload_seconds: disclosure.and_then(|d| d.stt_idle_unload_seconds),
+        tts_provider: disclosure.and_then(|d| d.tts_provider.clone()),
+        tts_voice: disclosure.and_then(|d| d.tts_voice.clone()),
+    }
+}
+
+fn apply_voice_config_disclosure(inner: &mut InnerState, fields: VoiceConfigDisclosureFields) {
     // Browser `enumerateDevices` determines local mic availability; backend only supplies
     // pure config disclosure (never invoking `voice.toggle` / PortAudio inside Hermes).
     inner.voice_state.available = true;
-    inner.voice_state.remote = remote;
-    inner.voice_state.provider_label = provider_label;
-    inner.voice_state.fee_notice = fee_notice;
-    inner.voice_state.details = details;
-    inner.voice_state.stt_language = stt_language;
+    inner.voice_state.remote = fields.remote;
+    inner.voice_state.provider_label = fields.provider_label;
+    inner.voice_state.fee_notice = fields.fee_notice;
+    inner.voice_state.details = fields.details;
+    inner.voice_state.stt_language = fields.stt_language;
+    inner.voice_state.stt_enabled = fields.stt_enabled;
+    inner.voice_state.stt_provider = fields.stt_provider;
+    inner.voice_state.stt_local_model = fields.stt_local_model;
+    inner.voice_state.stt_idle_unload_seconds = fields.stt_idle_unload_seconds;
+    inner.voice_state.tts_provider = fields.tts_provider;
+    inner.voice_state.tts_voice = fields.tts_voice;
     inner.voice_state.error = None;
+}
+
+async fn refresh_voice_disclosure_state(
+    host: &HermesHost,
+    client: &HermesClient,
+    prof: Option<&str>,
+    fallback_patch: Option<&pet_hermes::HermesSttConfigPatch>,
+) -> UiHermesVoiceState {
+    // Pure config read ONLY: never call `voice.toggle(Status)` because Hermes invokes
+    // PortAudio (`sounddevice.query_devices()`), which segfaults on Windows.
+    let disclosure = client.inspect_voice_disclosure(prof).await.ok();
+    let mut fields = disclosure_fields_from(disclosure.as_ref());
+    if let Some(patch) = fallback_patch {
+        if let Some(enabled) = patch.enabled {
+            fields.stt_enabled = Some(enabled);
+        }
+        if let Some(lang) = patch.language.as_deref() {
+            if let Ok(norm) = pet_hermes::normalize_hermes_stt_language(lang) {
+                fields.stt_language = Some(norm.to_owned());
+            }
+        }
+        if let Some(model) = patch.local_model.as_deref() {
+            if let Ok(norm) = pet_hermes::normalize_hermes_stt_model(model) {
+                fields.stt_local_model = Some(norm.to_owned());
+            }
+        }
+        if let Some(secs) = patch.idle_unload_seconds {
+            fields.stt_idle_unload_seconds = Some(secs);
+        }
+    }
+    let mut inner = host.state.lock().await;
+    apply_voice_config_disclosure(&mut inner, fields);
+    inner.voice_state.clone()
 }
 
 fn format_audio_speak_error_zh(err: &HermesError) -> String {
@@ -3006,44 +3126,7 @@ pub(super) async fn hermes_voice_disclosure(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&conn_profile);
     let prof = profile_opt(target);
-
-    // Pure config read ONLY: never call `voice.toggle(Status)` because Hermes invokes
-    // PortAudio (`sounddevice.query_devices()`), which segfaults on Windows.
-    let disclosure = client.inspect_voice_disclosure(prof).await.ok();
-
-    let remote = disclosure.as_ref().is_some_and(|d| {
-        d.stt_locality == VoiceProviderLocality::Remote
-            || d.tts_locality == VoiceProviderLocality::Remote
-    });
-    let provider_label = disclosure.as_ref().and_then(|d| {
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(stt) = d.stt_provider.as_deref().filter(|s| !s.trim().is_empty()) {
-            parts.push(stt.to_owned());
-        }
-        if let Some(tts) = d.tts_provider.as_deref().filter(|s| !s.trim().is_empty()) {
-            if let Some(voice) = d.tts_voice.as_deref().filter(|s| !s.trim().is_empty()) {
-                parts.push(format!("{tts}:{voice}"));
-            } else {
-                parts.push(tts.to_owned());
-            }
-        }
-        (!parts.is_empty()).then(|| parts.join(" / "))
-    });
-    let details = provider_label.clone();
-    let stt_language = disclosure.as_ref().and_then(|d| d.stt_language.clone());
-    let fee_notice = remote
-        .then(|| "当前 Hermes 配置使用远程语音服务，录音片段可能上传至云端并产生费用。".into());
-
-    let mut inner = host.state.lock().await;
-    apply_voice_config_disclosure(
-        &mut inner,
-        remote,
-        provider_label,
-        fee_notice,
-        details,
-        stt_language,
-    );
-    Ok(inner.voice_state.clone())
+    Ok(refresh_voice_disclosure_state(&host, &client, prof, None).await)
 }
 
 #[tauri::command]
@@ -3064,40 +3147,78 @@ pub(super) async fn hermes_voice_set_language(
     let normalized = pet_hermes::set_hermes_stt_language_cli(None, prof, &language)
         .await
         .map_err(|e| map_hermes_error(&e))?;
+    let patch = pet_hermes::HermesSttConfigPatch {
+        language: Some(normalized),
+        ..Default::default()
+    };
+    Ok(refresh_voice_disclosure_state(&host, &client, prof, Some(&patch)).await)
+}
 
-    let disclosure = client.inspect_voice_disclosure(prof).await.ok();
-    let remote = disclosure.as_ref().is_some_and(|d| {
-        d.stt_locality == VoiceProviderLocality::Remote
-            || d.tts_locality == VoiceProviderLocality::Remote
-    });
-    let provider_label = disclosure.as_ref().and_then(|d| {
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(stt) = d.stt_provider.as_deref().filter(|s| !s.trim().is_empty()) {
-            parts.push(stt.to_owned());
-        }
-        if let Some(tts) = d.tts_provider.as_deref().filter(|s| !s.trim().is_empty()) {
-            if let Some(voice) = d.tts_voice.as_deref().filter(|s| !s.trim().is_empty()) {
-                parts.push(format!("{tts}:{voice}"));
-            } else {
-                parts.push(tts.to_owned());
-            }
-        }
-        (!parts.is_empty()).then(|| parts.join(" / "))
-    });
-    let details = provider_label.clone();
-    let fee_notice = remote
-        .then(|| "当前 Hermes 配置使用远程语音服务，录音片段可能上传至云端并产生费用。".into());
+#[tauri::command]
+pub(super) async fn hermes_voice_set_stt_config(
+    window: WebviewWindow,
+    patch: UiHermesSttConfigPatch,
+    profile: Option<String>,
+) -> Result<UiHermesVoiceState> {
+    require_hermes_caller(&window)?;
+    let host = window.state::<HermesHost>();
+    let (client, conn_profile) = host.require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let prof = profile_opt(target);
 
-    let mut inner = host.state.lock().await;
-    apply_voice_config_disclosure(
-        &mut inner,
-        remote,
-        provider_label,
-        fee_notice,
-        details,
-        Some(normalized),
-    );
-    Ok(inner.voice_state.clone())
+    let domain_patch = pet_hermes::HermesSttConfigPatch {
+        enabled: patch.enabled,
+        language: patch.language,
+        local_model: patch.local_model,
+        idle_unload_seconds: patch.idle_unload_seconds,
+    };
+    pet_hermes::set_hermes_stt_config_cli(None, prof, &domain_patch)
+        .await
+        .map_err(|e| map_hermes_error(&e))?;
+
+    Ok(refresh_voice_disclosure_state(&host, &client, prof, Some(&domain_patch)).await)
+}
+
+#[tauri::command]
+pub(super) async fn hermes_local_tts_status(
+    window: WebviewWindow,
+) -> Result<pet_hermes::LocalTtsStatus> {
+    require_hermes_caller(&window)?;
+    let cfg = pet_hermes::LocalTtsConfig::default_user_install();
+    Ok(cfg.status().await)
+}
+
+#[tauri::command]
+pub(super) async fn hermes_local_tts_start(
+    window: WebviewWindow,
+) -> Result<pet_hermes::LocalTtsStatus> {
+    require_hermes_caller(&window)?;
+    let cfg = pet_hermes::LocalTtsConfig::default_user_install();
+    cfg.start().await.map_err(|e| map_hermes_error(&e))
+}
+
+#[tauri::command]
+pub(super) async fn hermes_local_tts_stop(
+    window: WebviewWindow,
+) -> Result<pet_hermes::LocalTtsStatus> {
+    require_hermes_caller(&window)?;
+    let cfg = pet_hermes::LocalTtsConfig::default_user_install();
+    cfg.stop().await.map_err(|e| map_hermes_error(&e))
+}
+
+#[tauri::command]
+pub(super) async fn hermes_local_tts_set_autostart(
+    window: WebviewWindow,
+    enabled: bool,
+) -> Result<pet_hermes::LocalTtsStatus> {
+    require_hermes_caller(&window)?;
+    let cfg = pet_hermes::LocalTtsConfig::default_user_install();
+    cfg.set_autostart(enabled)
+        .await
+        .map_err(|e| map_hermes_error(&e))
 }
 
 #[tauri::command]
@@ -3462,19 +3583,34 @@ mod tests {
         inner.voice_state.available = false;
         inner.voice_state.error = Some("stale".into());
 
-        apply_voice_config_disclosure(
-            &mut inner,
-            true,
-            Some("local / edge:en-US-AriaNeural".into()),
-            Some("远程计费提示".into()),
-            Some("local / edge:en-US-AriaNeural".into()),
-            Some("zh".into()),
-        );
+        let disclosure = pet_hermes::VoicePrivacyDisclosure {
+            stt_enabled: Some(false),
+            stt_provider: Some("local".into()),
+            stt_language: Some("zh".into()),
+            stt_local_model: Some("turbo".into()),
+            stt_idle_unload_seconds: Some(300),
+            stt_locality: VoiceProviderLocality::Local,
+            tts_provider: Some("edge".into()),
+            tts_voice: Some("en-US-AriaNeural".into()),
+            tts_locality: VoiceProviderLocality::Remote,
+            auto_tts: Some(false),
+            source: "config.get(full)".into(),
+        };
+        apply_voice_config_disclosure(&mut inner, disclosure_fields_from(Some(&disclosure)));
         assert!(inner.voice_state.available);
         assert!(inner.voice_state.remote);
         assert!(!inner.voice_state.voice_mode_enabled);
         assert_eq!(inner.voice_state.error, None);
         assert_eq!(inner.voice_state.stt_language.as_deref(), Some("zh"));
+        assert_eq!(inner.voice_state.stt_enabled, Some(false));
+        assert_eq!(inner.voice_state.stt_provider.as_deref(), Some("local"));
+        assert_eq!(inner.voice_state.stt_local_model.as_deref(), Some("turbo"));
+        assert_eq!(inner.voice_state.stt_idle_unload_seconds, Some(300));
+        assert_eq!(inner.voice_state.tts_provider.as_deref(), Some("edge"));
+        assert_eq!(
+            inner.voice_state.tts_voice.as_deref(),
+            Some("en-US-AriaNeural")
+        );
         assert_eq!(
             inner.voice_state.provider_label.as_deref(),
             Some("local / edge:en-US-AriaNeural")

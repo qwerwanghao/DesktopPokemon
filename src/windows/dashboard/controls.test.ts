@@ -151,7 +151,8 @@ it.skipIf(!existsSync(chrome))(
   {name:"default",display_name:"默认",model:"claude-sonnet-4",provider:"anthropic",description:"通用助手",skill_count:4,is_default:true,has_soul:true,last_session_preview:null},
   {name:"u76ae-u5361-u4e18",display_name:"皮卡丘",model:"gpt-5",provider:"openai",description:"元气伙伴",skill_count:6,is_default:false,has_soul:true,last_session_preview:"刚刚聊完 Rust"}
  ];
- data.hermes_voice_disclosure={available:true,voice_mode_enabled:false,recording:false,speaking:false,level:0,partial:"",remote:false,provider_label:null,fee_notice:null,stt_language:"zh",details:null,error:null};
+ data.hermes_voice_disclosure={available:true,voice_mode_enabled:false,recording:false,speaking:false,level:0,partial:"",remote:false,provider_label:"local",fee_notice:null,stt_language:"zh",stt_enabled:true,stt_provider:"local",stt_local_model:"turbo",stt_idle_unload_seconds:0,details:"local",error:null};
+ data.hermes_local_tts_status={installed:true,running:true,ready:true,autostart:true,autostart_supported:true,model:"Qwen/Qwen3-TTS-12Hz-1.7B-Base",device:"cuda",voices:["pikachu","gengar"],vram_allocated_mb:4341.6,error:null};
  window.boundsLog=[];
  window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_,id)=>host.delete(id)};
    window.toggles=[];window.cursor=[0.5,0.5];window.stageValues=data.settings.stage;
@@ -271,6 +272,30 @@ it.skipIf(!existsSync(chrome))(
     if(op==="hermes_voice_set_language"){
       data.hermes_voice_disclosure={...data.hermes_voice_disclosure,stt_language:args.language==="auto"?"":args.language};
       return data.hermes_voice_disclosure;
+    }
+    if(op==="hermes_voice_set_stt_config"){
+      const p=args.patch??{};
+      data.hermes_voice_disclosure={
+        ...data.hermes_voice_disclosure,
+        ...(p.enabled!==undefined?{stt_enabled:p.enabled}:{}),
+        ...(p.language!==undefined?{stt_language:p.language==="auto"?"":p.language}:{}),
+        ...(p.local_model!==undefined?{stt_local_model:p.local_model}:{}),
+        ...(p.idle_unload_seconds!==undefined?{stt_idle_unload_seconds:p.idle_unload_seconds}:{}),
+      };
+      return data.hermes_voice_disclosure;
+    }
+    if(op==="hermes_local_tts_status") return {...data.hermes_local_tts_status};
+    if(op==="hermes_local_tts_stop"){
+      data.hermes_local_tts_status={...data.hermes_local_tts_status,running:false,ready:false,vram_allocated_mb:null};
+      return {...data.hermes_local_tts_status};
+    }
+    if(op==="hermes_local_tts_start"){
+      data.hermes_local_tts_status={...data.hermes_local_tts_status,running:true,ready:true,vram_allocated_mb:4341.6};
+      return {...data.hermes_local_tts_status};
+    }
+    if(op==="hermes_local_tts_set_autostart"){
+      data.hermes_local_tts_status={...data.hermes_local_tts_status,autostart:!!args.enabled};
+      return {...data.hermes_local_tts_status};
     }
     if(op==="hermes_prompt_submit"){window.lastPrompt=args;return {queued:false}}
     if(op==="open_dashboard_tab"){window.lastTab=args.tab;return null}
@@ -492,7 +517,7 @@ it.skipIf(!existsSync(chrome))(
           disclosureCount: disclosures.length,
           allCollapsed: disclosures.every((b) => b.getAttribute("aria-expanded") === "false"),
           segCount: segBtns.length,
-          segAllSingleLine: segWraps.length === 5 && segWraps.every((n) => n === 1),
+          segAllSingleLine: segWraps.length === 9 && segWraps.every((n) => n === 1),
           hasFeedback: !!feedback,
           hasResetBtn: !!resetBtn,
           overlapsReset,
@@ -517,12 +542,30 @@ it.skipIf(!existsSync(chrome))(
         hasMaple: false,
         disclosureCount: 3,
         allCollapsed: true,
-        segCount: 5,
+        segCount: 9,
         segAllSingleLine: true,
         hasFeedback: true,
         hasResetBtn: true,
         overlapsReset: false,
       });
+      await evaluate(`(() => {
+        const sel = document.querySelector('select[aria-label="本地语音识别模型"]');
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, "small");
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await until('document.querySelector(\'select[aria-label="本地语音识别模型"]\').value==="small"');
+      await evaluate(`(() => {
+        const btn = [...document.querySelectorAll('section[aria-labelledby="hermes-voice-title"] .segments button')].find((b) => b.textContent?.trim() === "5 分钟");
+        btn.click();
+      })()`);
+      await until('[...document.querySelectorAll(\'section[aria-labelledby="hermes-voice-title"] .segments button\')].find((b) => b.textContent?.trim() === "5 分钟").getAttribute("aria-pressed")==="true"');
+      await evaluate(`(() => {
+        const stopBtn = [...document.querySelectorAll('section[aria-labelledby="hermes-local-tts-title"] button')].find((b) => b.textContent?.includes("停止服务"));
+        stopBtn.click();
+      })()`);
+      await until('document.querySelector(\'section[aria-labelledby="hermes-local-tts-title"]\').innerText.includes("已停止")');
+      await click('[aria-label="开机自动启动本地语音合成服务"]');
+      await until('!document.querySelector(\'[aria-label="开机自动启动本地语音合成服务"]\').checked');
       await shot("hermes-connected");
       await click(".feedback button");
       await go(4);
