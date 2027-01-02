@@ -1112,6 +1112,8 @@ pub struct VoicePrivacyDisclosure {
     pub stt_provider: Option<String>,
     pub stt_locality: VoiceProviderLocality,
     pub tts_provider: Option<String>,
+    #[serde(default)]
+    pub tts_voice: Option<String>,
     pub tts_locality: VoiceProviderLocality,
     pub auto_tts: Option<bool>,
     pub source: String,
@@ -1173,6 +1175,24 @@ pub fn disclosure_from_full_config(config: &Value) -> VoicePrivacyDisclosure {
         .and_then(|t| t.get("provider"))
         .and_then(Value::as_str)
         .map(str::to_string);
+    let tts_voice = tts
+        .and_then(|t| {
+            let from_provider = tts_provider
+                .as_deref()
+                .map(|p| p.trim().to_ascii_lowercase())
+                .filter(|p| !p.is_empty())
+                .and_then(|p| t.get(&p))
+                .and_then(|sec| sec.get("voice"))
+                .and_then(Value::as_str);
+            from_provider.or_else(|| {
+                t.get("edge")
+                    .and_then(|sec| sec.get("voice"))
+                    .and_then(Value::as_str)
+            })
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let auto_tts = config
         .get("voice")
@@ -1187,6 +1207,7 @@ pub fn disclosure_from_full_config(config: &Value) -> VoicePrivacyDisclosure {
         stt_provider,
         stt_locality,
         tts_provider,
+        tts_voice,
         tts_locality,
         auto_tts,
         source: "config.get(full)".into(),
@@ -1220,6 +1241,7 @@ pub fn disclosure_from_config_show(show: &ConfigShowResult) -> VoicePrivacyDiscl
         stt_provider,
         stt_locality,
         tts_provider,
+        tts_voice: None,
         tts_locality,
         auto_tts: None,
         source: "config.show".into(),
@@ -1745,5 +1767,41 @@ mod tests {
             infer_image_mime_from_bytes_or_name(b"RIFF1234WEBPdata", ""),
             Some(("webp", "image/webp"))
         );
+    }
+
+    #[test]
+    fn extracts_tts_voice_from_full_config_and_defaults_none_on_show() {
+        let full = json!({
+            "stt": { "enabled": true, "provider": "local" },
+            "tts": {
+                "provider": "edge",
+                "edge": { "voice": "zh-CN-XiaoxiaoNeural" }
+            },
+            "voice": { "auto_tts": false }
+        });
+        let disc = disclosure_from_full_config(&full);
+        assert_eq!(disc.tts_provider.as_deref(), Some("edge"));
+        assert_eq!(disc.tts_voice.as_deref(), Some("zh-CN-XiaoxiaoNeural"));
+        assert_eq!(disc.stt_locality, VoiceProviderLocality::Local);
+        assert_eq!(disc.tts_locality, VoiceProviderLocality::Remote);
+
+        let fallback = json!({
+            "tts": {
+                "provider": "openai",
+                "edge": { "voice": "en-US-AriaNeural" }
+            }
+        });
+        assert_eq!(
+            disclosure_from_full_config(&fallback).tts_voice.as_deref(),
+            Some("en-US-AriaNeural")
+        );
+
+        let shown = disclosure_from_config_show(&ConfigShowResult {
+            sections: vec![ConfigSection {
+                title: "Audio".into(),
+                rows: vec![vec!["TTS".into(), "edge".into()]],
+            }],
+        });
+        assert_eq!(shown.tts_voice, None);
     }
 }

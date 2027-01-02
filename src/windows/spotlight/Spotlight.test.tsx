@@ -174,9 +174,11 @@ describe("Spotlight minimal single-row header and friendly profile names", () =>
     expect(html).toContain("单次允许");
   });
 
-  it("reflects wide and pinned toggle states in markup and enforces pin blur-hide rules", () => {
+  it("reflects wide and pinned toggle states in markup and enforces pin/blur-suppression rules", () => {
     expect(shouldHideSpotlightOnBlur(false)).toBe(true);
     expect(shouldHideSpotlightOnBlur(true)).toBe(false);
+    expect(shouldHideSpotlightOnBlur(false, true)).toBe(false);
+    expect(shouldHideSpotlightOnBlur(false, false)).toBe(true);
     expect(computeSpotlightTargetWidth(false)).toBe(640);
     expect(computeSpotlightTargetWidth(true)).toBe(860);
     expect(computeSpotlightMaxHeight(1080)).toBe(700);
@@ -445,7 +447,7 @@ describe("Voice input, continuous voice chat mode, and Bluetooth hot-plug recove
     expect((html.match(/直接打字/g) ?? []).length).toBe(1);
 
     // The mic button MUST remain clickable so users can retry anytime.
-    const micBtnMatch = html.match(/<button[^>]*aria-label="按住说话"[^>]*>/);
+    const micBtnMatch = html.match(/<button[^>]*aria-label="语音输入"[^>]*>/);
     expect(micBtnMatch).not.toBeNull();
     expect(micBtnMatch![0]).not.toMatch(/\bdisabled\b/);
     expect(html).toContain("语音聊天");
@@ -465,8 +467,30 @@ describe("Voice input, continuous voice chat mode, and Bluetooth hot-plug recove
     expect(shouldDispatchVoiceStop(true, true)).toBe(true);
   });
 
-  it("renders continuous voice chat live status pill and barge-in controls when enabled", () => {
-    const html = renderToStaticMarkup(
+  it("renders connecting and inline reconnecting states cleanly", () => {
+    const connectingHtml = renderToStaticMarkup(
+      <Spotlight
+        pet="pikachu"
+        initialStatus={{ ...CONNECTED_STATUS, connection_state: "connecting" }}
+        initialSettings={CONNECTED_SETTINGS}
+      />,
+    );
+    expect(connectingHtml).toContain("正在连接智能体…");
+    expect(connectingHtml).not.toContain("智能体引擎未连接");
+
+    const reconnectingHtml = renderToStaticMarkup(
+      <Spotlight
+        pet="pikachu"
+        initialStatus={{ ...CONNECTED_STATUS, connection_state: "reconnecting" }}
+        initialSettings={CONNECTED_SETTINGS}
+      />,
+    );
+    expect(reconnectingHtml).toContain("与 Hermes 暂时断开，正在自动重连…");
+    expect(reconnectingHtml).toContain('aria-label="语音输入"');
+  });
+
+  it("renders inline dictation strip for recording and transcribing phases", () => {
+    const recHtml = renderToStaticMarkup(
       <VoiceComposerBar
         value=""
         onChange={vi.fn()}
@@ -475,20 +499,82 @@ describe("Voice input, continuous voice chat mode, and Bluetooth hot-plug recove
           ...unavailableVoice,
           available: true,
           error: null,
-          speaking: true,
-          voice_mode_enabled: true,
+          recording: true,
+          phase: "recording",
+          elapsed_ms: 12_400,
+          level: 0.6,
         }}
-        onVoiceStart={vi.fn()}
-        onVoiceStop={vi.fn()}
-        onToggleVoiceMode={vi.fn()}
-        onStopSpeaking={vi.fn()}
+        onDictationStart={vi.fn()}
+        onDictationFinish={vi.fn()}
+        onDictationCancel={vi.fn()}
       />,
     );
-    expect(html).toContain("语音聊天已开启 · 正在播报回复…");
-    expect(html).toContain("打断播报");
-    expect(html).toContain("结束语音");
-    expect(html).toContain("语音中");
-    expect(html).toMatch(/aria-pressed="true"[^>]*aria-label="关闭语音聊天"/);
+    expect(recHtml).toContain("chat-dictation-strip");
+    expect(recHtml).toContain("0:12");
+    expect(recHtml).toContain("取消");
+    expect(recHtml).toContain("完成");
+
+    const trHtml = renderToStaticMarkup(
+      <VoiceComposerBar
+        value=""
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        voice={{
+          ...unavailableVoice,
+          available: true,
+          error: null,
+          phase: "transcribing",
+          elapsed_ms: 12_400,
+        }}
+        onDictationStart={vi.fn()}
+        onDictationFinish={vi.fn()}
+        onDictationCancel={vi.fn()}
+      />,
+    );
+    expect(trHtml).toContain("正在识别语音…");
+    expect(trHtml).toContain("识别中…");
+  });
+
+  it("renders dedicated Voice Chat dock across listening, capturing, thinking, speaking, muted, and fallback states", () => {
+    const cases: Array<{ patch: Partial<HermesVoiceState>; expectText: string[] }> = [
+      { patch: { phase: "listening" }, expectText: ["正在聆听…", "静音", "切回打字", "结束语音"] },
+      { patch: { phase: "capturing", recording: true }, expectText: ["正在收音…", "立即发送", "结束语音"] },
+      { patch: { phase: "thinking" }, expectText: ["正在思考回答…", "停止思考", "结束语音"] },
+      {
+        patch: {
+          phase: "speaking",
+          speaking: true,
+          tts_fallback_notice: "Hermes 语音播报暂不可用，已用系统本地朗读",
+        },
+        expectText: ["正在播报回复…", "打断说话", "已用系统本地朗读", "结束语音"],
+      },
+      { patch: { phase: "listening", muted: true }, expectText: ["已静音", "取消静音"] },
+    ];
+
+    for (const c of cases) {
+      const html = renderToStaticMarkup(
+        <VoiceComposerBar
+          value=""
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          voice={{
+            ...unavailableVoice,
+            available: true,
+            error: null,
+            voice_mode_enabled: true,
+            ...c.patch,
+          }}
+          onToggleVoiceMode={vi.fn()}
+          onVoiceChatToggleMute={vi.fn()}
+          onVoiceChatFlush={vi.fn()}
+          onVoiceChatInterrupt={vi.fn()}
+        />,
+      );
+      expect(html).toContain("chat-voice-dock");
+      for (const expected of c.expectText) {
+        expect(html).toContain(expected);
+      }
+    }
   });
 
   it("recovers automatically from mic error when a Bluetooth headset connects and handles disconnect cleanly", () => {

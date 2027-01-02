@@ -762,7 +762,7 @@ export function Hermes({
               <div className="spread">
                 <div style={{ display: "grid", gap: "2px" }}>
                   <strong>语音识别结果处理</strong>
-                  <small>控制松开按住说话后的默认动作。</small>
+                  <small>控制单次语音听写完成后的默认动作。</small>
                 </div>
                 <Segments
                   label="语音识别结果处理"

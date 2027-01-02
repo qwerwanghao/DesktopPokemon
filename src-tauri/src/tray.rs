@@ -164,14 +164,21 @@ pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
     let app = window.app_handle();
     match (window.label(), event) {
         (SPOTLIGHT, WindowEvent::Focused(focused)) => {
-            let pinned = app
+            let (pinned, blur_suppressed) = app
                 .try_state::<HermesHost>()
-                .is_some_and(|host| host.is_spotlight_pinned());
+                .map(|host| {
+                    let suppressed = host.is_spotlight_blur_suppressed();
+                    if *focused && suppressed {
+                        host.set_spotlight_blur_suppressed(false);
+                    }
+                    (host.is_spotlight_pinned(), suppressed)
+                })
+                .unwrap_or((false, false));
             if let Some(host) = app.try_state::<HermesHost>() {
                 host.on_window_focus_changed(app, SPOTLIGHT, *focused);
             }
-            if !*focused && !pinned {
-                // Hide Spotlight ONLY when unpinned — never cancel an active Hermes turn.
+            if should_hide_spotlight_on_focus_loss(*focused, pinned, blur_suppressed) {
+                // Hide Spotlight ONLY when unpinned and no file dialog/mic prompt holds focus.
                 let _ = window.hide();
             }
         }

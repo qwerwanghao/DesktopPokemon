@@ -61,8 +61,16 @@ const ATTACHMENT_KIND_BADGE: Record<HermesAttachment["kind"], string> = {
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 export const TEXTAREA_MIN_HEIGHT_PX = 28;
 export const TEXTAREA_MAX_HEIGHT_PX = 148;
+export const MIC_HOLD_THRESHOLD_MS = 350;
 export const DEFAULT_MIC_FALLBACK_NOTICE =
   "麦克风暂时不可用，接上耳机或麦克风后会自动恢复，也可以直接打字。";
+
+export function formatElapsedTime(ms: number): string {
+  const totalSec = Math.max(0, Math.floor((Number.isFinite(ms) ? ms : 0) / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = String(totalSec % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
 
 function sanitizePetId(id: string | undefined): PetId {
   return id === "gengar" || id === "maple" ? id : "pikachu";
@@ -677,10 +685,15 @@ export interface VoiceComposerBarProps {
   placeholder?: string;
   voice?: HermesVoiceState | null;
   autoSend?: boolean;
-  onVoiceStart?: () => void;
-  onVoiceStop?: (cancel?: boolean) => void;
+  onDictationStart?: () => void;
+  onDictationFinish?: () => void;
+  onDictationCancel?: () => void;
   onToggleVoiceMode?: () => void;
+  onVoiceChatToggleMute?: () => void;
+  onVoiceChatFlush?: () => void;
+  onVoiceChatInterrupt?: () => void;
   onStopSpeaking?: () => void;
+  onFilePickerOpenChange?: (open: boolean) => void | Promise<void>;
   onCompleteSlash?: (text: string) => Promise<HermesSlashCompletion[]>;
   initialSlashCompletions?: readonly HermesSlashCompletion[];
   attachments?: readonly HermesAttachment[];
@@ -700,10 +713,15 @@ export function VoiceComposerBar({
   placeholder,
   voice = null,
   autoSend = false,
-  onVoiceStart,
-  onVoiceStop,
+  onDictationStart,
+  onDictationFinish,
+  onDictationCancel,
   onToggleVoiceMode,
+  onVoiceChatToggleMute,
+  onVoiceChatFlush,
+  onVoiceChatInterrupt,
   onStopSpeaking,
+  onFilePickerOpenChange,
   onCompleteSlash,
   initialSlashCompletions = [],
   attachments = [],
@@ -713,7 +731,12 @@ export function VoiceComposerBar({
 }: VoiceComposerBarProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const micActiveRef = useRef(false);
+  const filePickerActiveRef = useRef(false);
+  const filePickerSuppressPromiseRef = useRef<Promise<void> | null>(null);
+  const filePickerFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const filePickerPointerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const micPressStartedAtRef = useRef<number | null>(null);
+  const micStopOnReleaseRef = useRef(false);
   const slashReqIdRef = useRef(0);
   const dragDepthRef = useRef(0);
   const listboxId = useId();
@@ -725,20 +748,80 @@ export function VoiceComposerBar({
   const [slashDismissedValue, setSlashDismissedValue] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
-  const recording = Boolean(voice?.recording);
-  const speaking = Boolean(voice?.speaking);
+  const phase = voice?.phase ?? (voice?.recording ? "recording" : voice?.speaking ? "speaking" : "idle");
+  const recording = phase === "recording" || phase === "capturing";
+  const transcribing = phase === "transcribing";
   const voiceModeEnabled = Boolean(voice?.voice_mode_enabled);
+  const muted = Boolean(voice?.muted);
+  const dictationActive = !voiceModeEnabled && (phase === "recording" || phase === "transcribing");
   const level = Math.max(0, Math.min(1, voice?.level ?? 0));
   const fallbackNotice = formatVoiceFallbackNotice(voice);
+  const elapsedLabel = formatElapsedTime(voice?.elapsed_ms ?? 0);
 
   const slashQuery = detectSlashQuery(value);
   const showSlashPopover =
-    Boolean(slashQuery) && slashDismissedValue !== value && slashItems.length > 0;
+    !voiceModeEnabled &&
+    Boolean(slashQuery) &&
+    slashDismissedValue !== value &&
+    slashItems.length > 0;
 
   const readyAttachmentsCount = attachments.filter((a) => !a.uploading && !a.error).length;
   const uploadingAny = attachments.some((a) => a.uploading);
   const canSend =
     !disabled && !streaming && !uploadingAny && (value.trim().length > 0 || readyAttachmentsCount > 0);
+
+  const releaseFilePickerGuard = useRef(() => {});
+  releaseFilePickerGuard.current = () => {
+    if (filePickerFocusTimerRef.current !== null) {
+      clearTimeout(filePickerFocusTimerRef.current);
+      filePickerFocusTimerRef.current = null;
+    }
+    if (filePickerPointerTimerRef.current !== null) {
+      clearTimeout(filePickerPointerTimerRef.current);
+      filePickerPointerTimerRef.current = null;
+    }
+    filePickerSuppressPromiseRef.current = null;
+    if (filePickerActiveRef.current) {
+      filePickerActiveRef.current = false;
+      void onFilePickerOpenChange?.(false);
+    }
+  };
+
+  function beginFilePickerGuard(): Promise<void> {
+    if (filePickerFocusTimerRef.current !== null) {
+      clearTimeout(filePickerFocusTimerRef.current);
+      filePickerFocusTimerRef.current = null;
+    }
+    if (filePickerPointerTimerRef.current !== null) {
+      clearTimeout(filePickerPointerTimerRef.current);
+      filePickerPointerTimerRef.current = null;
+    }
+    filePickerActiveRef.current = true;
+    const p = Promise.resolve(onFilePickerOpenChange?.(true)).catch(() => {});
+    filePickerSuppressPromiseRef.current = p;
+    return p;
+  }
+
+  useEffect(() => {
+    const input = fileInputRef.current;
+    const onCancel = () => releaseFilePickerGuard.current();
+    const onWindowFocus = () => {
+      if (!filePickerActiveRef.current) return;
+      if (filePickerFocusTimerRef.current !== null) {
+        clearTimeout(filePickerFocusTimerRef.current);
+      }
+      filePickerFocusTimerRef.current = setTimeout(() => {
+        releaseFilePickerGuard.current();
+      }, 250);
+    };
+    input?.addEventListener("cancel", onCancel);
+    window.addEventListener("focus", onWindowFocus);
+    return () => {
+      input?.removeEventListener("cancel", onCancel);
+      window.removeEventListener("focus", onWindowFocus);
+      releaseFilePickerGuard.current();
+    };
+  }, []);
 
   // Auto-resize textarea smoothly (1 line min, 148px max, zero scrollbar arrows below max height).
   useLayoutEffect(() => {
@@ -893,31 +976,94 @@ export function VoiceComposerBar({
     }
   }
 
-  function startMic() {
-    if (!onVoiceStart || disabled || streaming || micActiveRef.current) return;
-    micActiveRef.current = true;
-    onVoiceStart();
-  }
-
-  function stopMic(cancel = false) {
-    if (!micActiveRef.current) return;
-    micActiveRef.current = false;
-    onVoiceStop?.(cancel);
-  }
-
-  function cancelMic() {
-    micActiveRef.current = false;
-    onVoiceStop?.(true);
+  async function handleAttachButtonClick() {
+    if (disabled) return;
+    if (filePickerPointerTimerRef.current !== null) {
+      clearTimeout(filePickerPointerTimerRef.current);
+      filePickerPointerTimerRef.current = null;
+    }
+    const guardPromise = filePickerSuppressPromiseRef.current ?? beginFilePickerGuard();
+    await Promise.race([
+      guardPromise,
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 120);
+      }),
+    ]);
+    fileInputRef.current?.click();
   }
 
   const micHint =
     voice?.available === false
       ? "点击重试麦克风（接上耳机或麦克风后会自动恢复）"
-      : voice?.remote
-        ? "按住说话（将上传至远程识别服务，可能计费）"
-        : autoSend
-          ? "按住说话，松开后直接发送"
-          : "按住说话，松开后填入输入框";
+      : phase === "recording"
+        ? "点击完成听写，或按 Enter 结束"
+        : phase === "transcribing"
+          ? "正在识别语音…"
+          : voice?.remote
+            ? "点击开始听写，或按住说话（将上传至远程识别服务，可能计费）"
+            : autoSend
+              ? "点击开始听写或按住说话，完成后直接发送"
+              : "点击开始听写或按住说话，完成后填入输入框";
+
+  const voiceDockCopy = (() => {
+    if (muted) {
+      return {
+        title: "已静音",
+        sub: "麦克风已暂停收音，点击取消静音继续对话",
+      };
+    }
+    switch (phase) {
+      case "starting":
+        return {
+          title: "正在准备语音…",
+          sub: "正在开启麦克风并预热 Hermes 语音识别",
+        };
+      case "capturing":
+        return {
+          title: "正在收音…",
+          sub: "说完停顿约 1.4 秒自动发送，也可点立即发送",
+        };
+      case "transcribing":
+        return {
+          title: "正在识别语音…",
+          sub: "正在把刚才说的话转成文字",
+        };
+      case "thinking":
+        return {
+          title: "正在思考回答…",
+          sub: "生成完成后会自动朗读回复",
+        };
+      case "speaking":
+        return {
+          title: "正在播报回复…",
+          sub: "随时点击打断说话即可继续开口",
+        };
+      default:
+        return {
+          title: "正在聆听…",
+          sub: "直接开口说话即可，说「停止语音」也可退出",
+        };
+    }
+  })();
+
+  const dockPrimaryAction = (() => {
+    if (phase === "capturing" && onVoiceChatFlush) {
+      return { label: "立即发送", onClick: () => onVoiceChatFlush() };
+    }
+    if (phase === "thinking" && onVoiceChatInterrupt) {
+      return { label: "停止思考", onClick: () => onVoiceChatInterrupt() };
+    }
+    if (phase === "speaking" && (onVoiceChatInterrupt || onStopSpeaking)) {
+      return {
+        label: "打断说话",
+        onClick: () => (onVoiceChatInterrupt ? onVoiceChatInterrupt() : onStopSpeaking?.()),
+      };
+    }
+    if (onToggleVoiceMode) {
+      return { label: "切回打字", onClick: () => onToggleVoiceMode() };
+    }
+    return null;
+  })();
 
   return (
     <form
@@ -925,6 +1071,7 @@ export function VoiceComposerBar({
       data-pet={pet}
       data-compact={compact ? "true" : undefined}
       data-dragging={dragging ? "true" : undefined}
+      data-voice-mode={voiceModeEnabled ? "true" : undefined}
       onSubmit={handleSubmit}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -937,7 +1084,7 @@ export function VoiceComposerBar({
         </div>
       )}
 
-      {voice?.remote && (
+      {voice?.remote && !voiceModeEnabled && (
         <div className="chat-remote-badge" role="note">
           <span>
             远程语音识别
@@ -947,46 +1094,61 @@ export function VoiceComposerBar({
         </div>
       )}
 
-      {voiceModeEnabled && !recording && (
-        <div className="chat-voice-banner" data-mode="live" role="status">
-          <span className="chat-voice-live-dot" aria-hidden="true" />
-          <span className="chat-voice-partial">
-            {speaking
-              ? "语音聊天已开启 · 正在播报回复…"
-              : "语音聊天已开启 · 直接开口说话，或随时打断"}
-          </span>
-          <span className="chat-voice-banner-actions">
-            {speaking && onStopSpeaking && (
-              <button type="button" onClick={() => onStopSpeaking()}>
-                打断播报
-              </button>
-            )}
-            {onToggleVoiceMode && (
-              <button type="button" onClick={() => onToggleVoiceMode()}>
-                结束语音
-              </button>
-            )}
-          </span>
-        </div>
-      )}
-
-      {recording && (
-        <div className="chat-voice-banner" role="status">
+      {dictationActive && (
+        <div
+          className="chat-voice-banner chat-dictation-strip"
+          data-phase={phase}
+          role="status"
+          aria-live="polite"
+        >
           <span className="chat-audio-bars" aria-hidden="true">
             {[0.38, 0.78, 1, 0.65, 0.42].map((scale) => (
               <i
                 key={scale}
-                style={{ transform: `scaleY(${0.18 + 0.82 * level * scale})` }}
+                style={{
+                  transform: `scaleY(${transcribing ? 0.28 + 0.22 * scale : 0.18 + 0.82 * level * scale})`,
+                }}
               />
             ))}
           </span>
+          <span className="chat-voice-elapsed">{elapsedLabel}</span>
           <span className="chat-voice-partial">
-            {voice?.partial ? voice.partial : "正在聆听，松开结束录音…"}
+            {transcribing
+              ? "正在识别语音…"
+              : voice?.partial
+                ? voice.partial
+                : micPressStartedAtRef.current !== null
+                  ? "按住说话中… 松开结束转写"
+                  : "正在听写… 说完点完成，或按 Enter 结束"}
           </span>
           <span className="chat-voice-banner-actions">
-            <button type="button" onClick={cancelMic}>
-              取消
-            </button>
+            {onDictationCancel && (
+              <button
+                type="button"
+                disabled={transcribing}
+                onClick={() => {
+                  micPressStartedAtRef.current = null;
+                  micStopOnReleaseRef.current = false;
+                  onDictationCancel();
+                }}
+              >
+                取消
+              </button>
+            )}
+            {onDictationFinish && (
+              <button
+                type="button"
+                className="primary"
+                disabled={transcribing}
+                onClick={() => {
+                  micPressStartedAtRef.current = null;
+                  micStopOnReleaseRef.current = false;
+                  onDictationFinish();
+                }}
+              >
+                {transcribing ? "识别中…" : "完成"}
+              </button>
+            )}
           </span>
         </div>
       )}
@@ -1031,7 +1193,7 @@ export function VoiceComposerBar({
         </div>
       )}
 
-      {attachments.length > 0 && (
+      {attachments.length > 0 && !voiceModeEnabled && (
         <div className="chat-attachments-bar" aria-label="待发送附件">
           {attachments.map((att) => (
             <div
@@ -1069,129 +1231,239 @@ export function VoiceComposerBar({
         </div>
       )}
 
-      <div className="chat-composer-row">
-        {onAddFiles ? (
-          <>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="chat-file-input"
-              aria-hidden="true"
-              tabIndex={-1}
-              accept="image/*,.pdf,audio/*,video/*,.txt,.md,.json,.csv,.log,.ts,.tsx,.js,.py,.rs,.toml,.yaml,.yml"
-              onChange={(e) => {
-                const picked = Array.from(e.target.files ?? []);
-                if (picked.length > 0) onAddFiles(picked);
-                e.target.value = "";
-              }}
-            />
+      {voiceModeEnabled ? (
+        <div
+          className="chat-voice-dock"
+          data-phase={phase}
+          data-muted={muted ? "true" : undefined}
+          role="region"
+          aria-label="连续语音聊天"
+        >
+          <div className="chat-voice-dock-status">
+            <span className="chat-voice-dock-indicator" aria-hidden="true">
+              <span className="chat-voice-live-dot" />
+              <span className="chat-audio-bars">
+                {[0.4, 0.82, 1, 0.68, 0.44].map((scale) => (
+                  <i
+                    key={scale}
+                    style={{
+                      transform: `scaleY(${muted ? 0.16 : phase === "speaking" || phase === "thinking" || phase === "transcribing" ? 0.32 + 0.42 * scale : 0.18 + 0.82 * level * scale})`,
+                    }}
+                  />
+                ))}
+              </span>
+            </span>
+            <div className="chat-voice-dock-copy">
+              <strong>{voiceDockCopy.title}</strong>
+              <small>{voiceDockCopy.sub}</small>
+            </div>
+          </div>
+
+          {(voice?.tts_fallback_notice || voice?.remote) && (
+            <div className="chat-voice-dock-notes">
+              {voice?.tts_fallback_notice && (
+                <span className="chat-voice-note-pill" role="status">
+                  {voice.tts_fallback_notice}
+                </span>
+              )}
+              {voice?.remote && (
+                <span className="chat-voice-note-pill" data-tone="warn" role="note">
+                  {voice.fee_notice || "当前使用远程语音服务，可能产生费用。"}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="chat-voice-dock-actions">
+            {onVoiceChatToggleMute && (
+              <button
+                type="button"
+                className="chat-dock-btn"
+                aria-pressed={muted}
+                aria-label={muted ? "取消静音" : "静音麦克风"}
+                onClick={() => onVoiceChatToggleMute()}
+              >
+                <Icon name="mic" size={16} />
+                <span>{muted ? "取消静音" : "静音"}</span>
+              </button>
+            )}
+            {dockPrimaryAction && (
+              <button
+                type="button"
+                className="primary chat-dock-btn"
+                onClick={dockPrimaryAction.onClick}
+              >
+                {dockPrimaryAction.label}
+              </button>
+            )}
+            {onToggleVoiceMode && (
+              <button
+                type="button"
+                className="chat-dock-btn chat-dock-end-btn"
+                aria-label="关闭语音聊天"
+                onClick={() => onToggleVoiceMode()}
+              >
+                结束语音
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="chat-composer-row">
+          {onAddFiles ? (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="chat-file-input"
+                aria-hidden="true"
+                tabIndex={-1}
+                accept="image/*,.pdf,audio/*,video/*,.txt,.md,.json,.csv,.log,.ts,.tsx,.js,.py,.rs,.toml,.yaml,.yml"
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files ?? []);
+                  releaseFilePickerGuard.current();
+                  if (picked.length > 0) onAddFiles(picked);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="chat-icon-btn"
+                aria-label="添加附件"
+                title="添加图片、PDF、音视频或文件"
+                disabled={disabled}
+                onPointerDown={(e) => {
+                  if (e.button === 0 && !disabled) {
+                    void beginFilePickerGuard();
+                  }
+                }}
+                onPointerCancel={() => releaseFilePickerGuard.current()}
+                onPointerUp={() => {
+                  if (filePickerPointerTimerRef.current !== null) {
+                    clearTimeout(filePickerPointerTimerRef.current);
+                  }
+                  filePickerPointerTimerRef.current = setTimeout(() => {
+                    releaseFilePickerGuard.current();
+                  }, 300);
+                }}
+                onClick={() => {
+                  void handleAttachButtonClick();
+                }}
+              >
+                <PlusIcon />
+              </button>
+            </>
+          ) : (
+            <PetCrestIcon pet={pet} />
+          )}
+
+          <textarea
+            ref={inputRef}
+            className="chat-textarea"
+            rows={1}
+            aria-label="发送消息"
+            aria-expanded={showSlashPopover ? "true" : undefined}
+            aria-controls={showSlashPopover ? listboxId : undefined}
+            placeholder={placeholder ?? `跟${petLabels[pet]}聊点什么…（/ 命令 · Ctrl+V 贴图）`}
+            value={value}
+            disabled={disabled}
+            onChange={(e) => {
+              setSlashDismissedValue(null);
+              onChange(e.target.value);
+            }}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+          />
+
+          {onDictationStart && (
             <button
               type="button"
-              className="chat-icon-btn"
-              aria-label="添加附件"
-              title="添加图片、PDF、音视频或文件"
-              disabled={disabled}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <PlusIcon />
-            </button>
-          </>
-        ) : (
-          <PetCrestIcon pet={pet} />
-        )}
-
-        <textarea
-          ref={inputRef}
-          className="chat-textarea"
-          rows={1}
-          aria-label="发送消息"
-          aria-expanded={showSlashPopover ? "true" : undefined}
-          aria-controls={showSlashPopover ? listboxId : undefined}
-          placeholder={placeholder ?? `跟${petLabels[pet]}聊点什么…（/ 命令 · Ctrl+V 贴图）`}
-          value={value}
-          disabled={disabled}
-          onChange={(e) => {
-            setSlashDismissedValue(null);
-            onChange(e.target.value);
-          }}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-        />
-
-        {onVoiceStart && (
-          <button
-            type="button"
-            className="chat-icon-btn chat-mic-btn"
-            data-recording={recording ? "true" : undefined}
-            data-unavailable={voice?.available === false ? "true" : undefined}
-            aria-label="按住说话"
-            title={micHint}
-            disabled={disabled || (streaming && !recording)}
-            onPointerDown={(e) => {
-              if (e.button === 0) {
-                try {
-                  e.currentTarget.setPointerCapture?.(e.pointerId);
-                } catch {
-                  // Ignore synthetic or already-released pointer IDs.
+              className="chat-icon-btn chat-mic-btn"
+              data-recording={phase === "recording" ? "true" : undefined}
+              data-unavailable={voice?.available === false ? "true" : undefined}
+              aria-pressed={phase === "recording"}
+              aria-label={phase === "recording" ? "结束听写" : "语音输入"}
+              title={micHint}
+              disabled={disabled || transcribing || (streaming && !recording)}
+              onPointerDown={(e) => {
+                if (e.button !== 0 || disabled || transcribing || (streaming && !recording)) return;
+                if (phase === "recording") {
+                  micStopOnReleaseRef.current = true;
+                  return;
                 }
-                startMic();
-              }
-            }}
-            onPointerUp={() => stopMic(false)}
-            onPointerCancel={() => stopMic(true)}
-            onLostPointerCapture={() => stopMic(true)}
-            onKeyDown={(e) => {
-              if ((e.key === " " || e.key === "Enter") && !e.repeat) {
-                e.preventDefault();
-                startMic();
-              }
-            }}
-            onKeyUp={(e) => {
-              if (e.key === " " || e.key === "Enter") {
-                e.preventDefault();
-                stopMic(false);
-              }
-            }}
-            onBlur={() => stopMic(true)}
-          >
-            <Icon name="mic" size={18} />
-          </button>
-        )}
+                micStopOnReleaseRef.current = false;
+                micPressStartedAtRef.current = Date.now();
+                onDictationStart();
+              }}
+              onPointerUp={() => {
+                if (micStopOnReleaseRef.current) {
+                  micStopOnReleaseRef.current = false;
+                  micPressStartedAtRef.current = null;
+                  onDictationFinish?.();
+                  return;
+                }
+                const startedAt = micPressStartedAtRef.current;
+                micPressStartedAtRef.current = null;
+                if (startedAt !== null && Date.now() - startedAt >= MIC_HOLD_THRESHOLD_MS) {
+                  onDictationFinish?.();
+                }
+              }}
+              onPointerCancel={() => {
+                if (micPressStartedAtRef.current !== null) {
+                  micPressStartedAtRef.current = null;
+                  micStopOnReleaseRef.current = false;
+                  onDictationCancel?.();
+                }
+              }}
+              onClick={(e) => {
+                // Handle keyboard activation (Enter/Space emits detail === 0).
+                if (e.detail !== 0 || disabled || transcribing) return;
+                if (phase === "recording") {
+                  onDictationFinish?.();
+                } else if (!streaming) {
+                  onDictationStart();
+                }
+              }}
+            >
+              <Icon name="mic" size={18} />
+            </button>
+          )}
 
-        {onToggleVoiceMode && (
-          <button
-            type="button"
-            className="chat-voice-mode-btn"
-            aria-pressed={voiceModeEnabled}
-            aria-label={voiceModeEnabled ? "关闭语音聊天" : "开启语音聊天"}
-            title={voiceModeEnabled ? "关闭连续语音聊天" : "开启连续语音聊天"}
-            disabled={disabled}
-            onClick={() => onToggleVoiceMode()}
-          >
-            <Icon name="waveform" size={16} />
-            <span>{voiceModeEnabled ? "语音中" : "语音聊天"}</span>
-          </button>
-        )}
+          {onToggleVoiceMode && (
+            <button
+              type="button"
+              className="chat-voice-mode-btn"
+              aria-pressed={voiceModeEnabled}
+              aria-label={voiceModeEnabled ? "关闭语音聊天" : "开启语音聊天"}
+              title={voiceModeEnabled ? "关闭连续语音聊天" : "开启连续语音聊天"}
+              disabled={disabled}
+              onClick={() => onToggleVoiceMode()}
+            >
+              <Icon name="waveform" size={16} />
+              <span>{voiceModeEnabled ? "语音中" : "语音聊天"}</span>
+            </button>
+          )}
 
-        {streaming ? (
-          <button
-            type="button"
-            className="chat-stop-btn"
-            onClick={() => onStop?.()}
-          >
-            停止生成
-          </button>
-        ) : (
-          <button
-            type="submit"
-            className="primary chat-send-btn"
-            disabled={!canSend}
-          >
-            发送
-          </button>
-        )}
-      </div>
+          {streaming ? (
+            <button
+              type="button"
+              className="chat-stop-btn"
+              onClick={() => onStop?.()}
+            >
+              停止生成
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="primary chat-send-btn"
+              disabled={!canSend}
+            >
+              发送
+            </button>
+          )}
+        </div>
+      )}
     </form>
   );
 }

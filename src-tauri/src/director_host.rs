@@ -97,6 +97,9 @@ pub(super) fn emergency(app: &AppHandle) -> oneshot::Receiver<Result<Value>> {
         }
     });
     let _ = app.emit_to(SPOTLIGHT, "spotlight-emergency", ());
+    if let Some(hermes) = app.try_state::<HermesHost>() {
+        hermes.set_spotlight_blur_suppressed(false);
+    }
     app.state::<Workspace>().emergency();
     let hermes_app = app.clone();
     tauri::async_runtime::spawn(async move {

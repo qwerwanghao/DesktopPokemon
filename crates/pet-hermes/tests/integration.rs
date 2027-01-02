@@ -312,7 +312,7 @@ async fn start_mock_gateway(cfg: MockGatewayConfig) -> MockGatewayHandle {
                                     let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
                                     let params = frame.get("params").cloned().unwrap_or_else(|| json!({}));
 
-                                    if method == "gateway.ping" {
+                                    if matches!(method, "ping" | "gateway.ping") {
                                         let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "pong": true } });
                                         let _ = sink.send(Message::Text(reply.to_string().into())).await;
                                         continue;

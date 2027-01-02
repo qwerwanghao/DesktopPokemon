@@ -262,20 +262,13 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
       return { output: "可用命令：/help", handled: true, error: null };
     if (name === "hermes_attach_bytes")
       return { attached: true, path: "/tmp/shot.png", mime: "image/png", name: "shot.png", bytes: 4 };
-    if (name === "hermes_voice_mode_toggle")
-      return {
-        available: true,
-        voice_mode_enabled: true,
-        recording: false,
-        speaking: false,
-        level: 0,
-        partial: "",
-        remote: false,
-        provider_label: null,
-        fee_notice: null,
-        error: null,
-      };
-    if (name === "spotlight_set_pinned") return true;
+    if (name === "hermes_voice_warm")
+      return { ok: true, provider: "local", warmed: true, action: "cached" };
+    if (name === "hermes_voice_transcribe")
+      return { transcript: "你好皮卡丘", provider: "local" };
+    if (name === "hermes_voice_speak")
+      return { data_url: "data:audio/mpeg;base64,SUQz", mime_type: "audio/mpeg", provider: "edge" };
+    if (name === "spotlight_set_pinned" || name === "spotlight_set_blur_suppressed") return true;
     return {};
   });
   vi.stubGlobal("isTauri", true);
@@ -318,19 +311,21 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
     text: "看看截图",
     profile: "u76ae-u5361-u4e18",
     regenerateFromRowId: 42,
+    voiceTurn: true,
     attachments: [{ path: "/tmp/shot.png", mime: "image/png" }],
   });
   await ipc.hermesApi.stopGeneration("s1");
   await ipc.hermesApi.respondApproval("srq-1", "once", undefined);
-  await ipc.hermesApi.startVoiceRecord?.("s1");
-  await ipc.hermesApi.stopVoiceRecord?.("s1", true);
-  const voiceToggled = await spotApi.toggleVoiceMode?.(true, "s1", "u76ae-u5361-u4e18");
-  expect(voiceToggled?.voice_mode_enabled).toBe(true);
-  await ipc.hermesApi.speakText?.("m1", "你好", "default");
-  await ipc.hermesApi.stopSpeaking?.();
+  const warmed = await spotApi.warmVoice?.("u76ae-u5361-u4e18");
+  expect(warmed?.ok).toBe(true);
+  const transcribed = await spotApi.transcribeAudio?.("UklGRg==", "audio/wav", "u76ae-u5361-u4e18");
+  expect(transcribed?.transcript).toBe("你好皮卡丘");
+  const spoken = await spotApi.speakAudio?.("你好", "u76ae-u5361-u4e18");
+  expect(spoken?.mime_type).toBe("audio/mpeg");
   await ipc.hermesApi.getVoiceState?.();
   await spotApi.resizeSpotlight?.(860.4, 412.2, 1.5);
   await spotApi.setSpotlightPinned?.(true);
+  await spotApi.setSpotlightBlurSuppressed?.(true);
   await ipc.hermesMarkRead("s1");
 
   expect(invoke.mock.calls.map((c) => c[0])).toEqual([
@@ -357,14 +352,13 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
     "hermes_prompt_submit",
     "hermes_session_interrupt",
     "hermes_approval_respond",
-    "hermes_voice_record_start",
-    "hermes_voice_record_stop",
-    "hermes_voice_mode_toggle",
-    "hermes_voice_tts",
-    "hermes_voice_tts",
+    "hermes_voice_warm",
+    "hermes_voice_transcribe",
+    "hermes_voice_speak",
     "hermes_voice_disclosure",
     "spotlight_height",
     "spotlight_set_pinned",
+    "spotlight_set_blur_suppressed",
     "hermes_mark_read",
   ]);
 
@@ -393,13 +387,22 @@ it("wires all Hermes IPC commands and safe preview fallbacks cleanly", async () 
     text: "看看截图",
     profile: "u76ae-u5361-u4e18",
     regenerateFromRowId: 42,
+    voiceTurn: true,
     attachments: [{ path: "/tmp/shot.png", mime: "image/png" }],
   });
-  expect(byName.get("hermes_voice_mode_toggle")).toEqual({
-    enabled: true,
-    sessionId: "s1",
+  expect(byName.get("hermes_voice_warm")).toEqual({
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(byName.get("hermes_voice_transcribe")).toEqual({
+    audioBase64: "UklGRg==",
+    mimeType: "audio/wav",
+    profile: "u76ae-u5361-u4e18",
+  });
+  expect(byName.get("hermes_voice_speak")).toEqual({
+    text: "你好",
     profile: "u76ae-u5361-u4e18",
   });
   expect(byName.get("spotlight_height")).toEqual({ height: 413, dpr: 1.5, width: 861 });
   expect(byName.get("spotlight_set_pinned")).toEqual({ pinned: true });
+  expect(byName.get("spotlight_set_blur_suppressed")).toEqual({ suppressed: true });
 });

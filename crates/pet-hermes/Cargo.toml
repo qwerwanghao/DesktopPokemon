@@ -19,7 +19,7 @@ futures-util = "0.3"
 getrandom = "0.3"
 http = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["server", "http1"] }
+hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync", "io-util", "process", "fs"] }
 tokio-tungstenite = "0.30"

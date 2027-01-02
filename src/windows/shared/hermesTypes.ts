@@ -212,6 +212,35 @@ export const DEFAULT_APPROVAL_CHOICES: readonly HermesApprovalChoice[] = [
   { id: "reject", label: "拒绝", value: "reject", tone: "danger" },
 ] as const;
 
+export type VoicePhase =
+  | "idle"
+  | "recording"
+  | "transcribing"
+  | "starting"
+  | "listening"
+  | "capturing"
+  | "thinking"
+  | "speaking";
+
+export interface HermesVoiceWarmResult {
+  ok: boolean;
+  provider?: string | null;
+  warmed?: boolean | null;
+  action?: string | null;
+  error?: string | null;
+}
+
+export interface HermesVoiceTranscribeResult {
+  transcript: string;
+  provider?: string | null;
+}
+
+export interface HermesVoiceSpeakResult {
+  data_url: string;
+  mime_type: string;
+  provider?: string | null;
+}
+
 export interface HermesVoiceState {
   available: boolean;
   recording: boolean;
@@ -224,6 +253,10 @@ export interface HermesVoiceState {
   error: string | null;
   voice_mode_enabled?: boolean;
   details?: string | null;
+  phase?: VoicePhase;
+  muted?: boolean;
+  elapsed_ms?: number;
+  tts_fallback_notice?: string | null;
 }
 
 export type HermesEvent =
@@ -328,6 +361,7 @@ export interface HermesSubmitPromptInput {
   profile?: string;
   ephemeral?: boolean;
   regenerateFromRowId?: number;
+  voiceTurn?: boolean;
   attachments?: Array<{ path: string; mime: string }>;
 }
 
@@ -365,10 +399,13 @@ export interface HermesClientApi {
   respondApproval(requestId: string, decision: string, extraValue?: string): Promise<void>;
 
   getVoiceState?(): Promise<HermesVoiceState>;
-  startVoiceRecord?(sessionId?: string): Promise<void>;
-  stopVoiceRecord?(sessionId?: string, cancel?: boolean): Promise<string | void>;
-  speakText?(messageId: string, text: string, profile?: string): Promise<void>;
-  stopSpeaking?(): Promise<void>;
+  warmVoice?(profile?: string): Promise<HermesVoiceWarmResult>;
+  transcribeAudio?(
+    audioBase64: string,
+    mimeType: string,
+    profile?: string,
+  ): Promise<HermesVoiceTranscribeResult>;
+  speakAudio?(text: string, profile?: string): Promise<HermesVoiceSpeakResult>;
 
   openBotChat?(profile?: string): Promise<HermesBotChatSession>;
   completeSlash?(
@@ -382,13 +419,9 @@ export interface HermesClientApi {
     profile?: string,
   ): Promise<HermesSlashExecResult>;
   attachBytes?(input: HermesAttachBytesInput): Promise<HermesAttachBytesResult>;
-  toggleVoiceMode?(
-    enabled: boolean,
-    sessionId?: string,
-    profile?: string,
-  ): Promise<HermesVoiceState>;
   resizeSpotlight?(width: number, height: number, dpr?: number): Promise<void>;
   setSpotlightPinned?(pinned: boolean): Promise<void>;
+  setSpotlightBlurSuppressed?(suppressed: boolean): Promise<void>;
   dragSpotlight?(): Promise<void>;
 
   subscribe?(listener: (event: HermesEvent) => void): () => void;
@@ -426,17 +459,16 @@ export type HermesChatApi = Pick<
       | "getSettings"
       | "connect"
       | "getVoiceState"
-      | "startVoiceRecord"
-      | "stopVoiceRecord"
-      | "speakText"
-      | "stopSpeaking"
+      | "warmVoice"
+      | "transcribeAudio"
+      | "speakAudio"
       | "openBotChat"
       | "completeSlash"
       | "execSlash"
       | "attachBytes"
-      | "toggleVoiceMode"
       | "resizeSpotlight"
       | "setSpotlightPinned"
+      | "setSpotlightBlurSuppressed"
       | "dragSpotlight"
       | "subscribe"
     >

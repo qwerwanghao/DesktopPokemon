@@ -19,7 +19,10 @@ import {
   type HermesSlashCompletion,
   type HermesSlashExecResult,
   type HermesStatus,
+  type HermesVoiceSpeakResult,
   type HermesVoiceState,
+  type HermesVoiceTranscribeResult,
+  type HermesVoiceWarmResult,
 } from "../windows/shared/hermesTypes";
 
 export interface AppInfo {
@@ -557,6 +560,8 @@ export const spotlightHeight = (height: number, dpr?: number, width?: number) =>
 };
 export const spotlightSetPinned = (pinned: boolean) =>
   call<boolean>("spotlight_set_pinned", { pinned }).catch(packFailure);
+export const spotlightSetBlurSuppressed = (suppressed: boolean) =>
+  call<boolean>("spotlight_set_blur_suppressed", { suppressed }).catch(packFailure);
 export const dragSpotlight = () => call<void>("drag_spotlight").catch(packFailure);
 
 const PREVIEW_HERMES_STATUS: HermesStatus = {
@@ -695,6 +700,7 @@ export function createHermesApi(target: "main" | "spotlight" = "main"): HermesCl
         text: input.text,
         profile: input.profile,
         regenerateFromRowId: input.regenerateFromRowId,
+        voiceTurn: input.voiceTurn,
         attachments: input.attachments,
       }).catch(packFailure);
     },
@@ -743,35 +749,39 @@ export function createHermesApi(target: "main" | "spotlight" = "main"): HermesCl
         }
       );
     },
-    async startVoiceRecord(sessionId) {
-      await call<unknown>("hermes_voice_record_start", sessionId ? { sessionId } : {}).catch(packFailure);
-    },
-    async stopVoiceRecord(sessionId, cancel) {
-      await call<unknown>("hermes_voice_record_stop", {
-        sessionId,
-        cancel: Boolean(cancel),
-      }).catch(packFailure);
-    },
-    async toggleVoiceMode(enabled, sessionId, profile) {
+    async warmVoice(profile) {
       return requireNative(
-        await call<HermesVoiceState>("hermes_voice_mode_toggle", {
-          enabled,
-          sessionId,
+        await call<HermesVoiceWarmResult>(
+          "hermes_voice_warm",
+          profile ? { profile } : {},
+        ).catch(packFailure),
+      );
+    },
+    async transcribeAudio(audioBase64, mimeType, profile) {
+      return requireNative(
+        await call<HermesVoiceTranscribeResult>("hermes_voice_transcribe", {
+          audioBase64,
+          mimeType,
           profile,
         }).catch(packFailure),
       );
     },
-    async speakText(_messageId, text, profile) {
-      await call<unknown>("hermes_voice_tts", { text, stop: false, profile }).catch(packFailure);
-    },
-    async stopSpeaking() {
-      await call<unknown>("hermes_voice_tts", { text: "", stop: true }).catch(packFailure);
+    async speakAudio(text, profile) {
+      return requireNative(
+        await call<HermesVoiceSpeakResult>("hermes_voice_speak", {
+          text,
+          profile,
+        }).catch(packFailure),
+      );
     },
     async resizeSpotlight(width, height, dpr) {
       await spotlightHeight(height, dpr, width);
     },
     async setSpotlightPinned(pinned) {
       await spotlightSetPinned(pinned);
+    },
+    async setSpotlightBlurSuppressed(suppressed) {
+      await spotlightSetBlurSuppressed(suppressed);
     },
     async dragSpotlight() {
       await dragSpotlight();

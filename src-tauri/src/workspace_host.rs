@@ -323,8 +323,25 @@ pub(super) fn spotlight_set_pinned(window: WebviewWindow, pinned: bool) -> Resul
 }
 
 #[tauri::command]
+pub(super) fn spotlight_set_blur_suppressed(
+    window: WebviewWindow,
+    suppressed: bool,
+) -> Result<bool> {
+    require(&window, SPOTLIGHT)?;
+    let app = window.app_handle();
+    if let Some(host) = app.try_state::<HermesHost>() {
+        Ok(host.set_spotlight_blur_suppressed(suppressed))
+    } else {
+        Ok(suppressed)
+    }
+}
+
+#[tauri::command]
 pub(super) fn hide_spotlight(window: WebviewWindow) -> Result<()> {
     require(&window, SPOTLIGHT)?;
+    if let Some(host) = window.app_handle().try_state::<HermesHost>() {
+        host.set_spotlight_blur_suppressed(false);
+    }
     window.hide().map_err(failure)?;
     if let Some(host) = window.app_handle().try_state::<HermesHost>() {
         host.on_window_focus_changed(window.app_handle(), SPOTLIGHT, false);
@@ -351,6 +368,9 @@ fn show_spotlight_with_focus(
     session_id: Option<String>,
     request_id: Option<String>,
 ) -> tauri::Result<()> {
+    if let Some(host) = app.try_state::<HermesHost>() {
+        host.set_spotlight_blur_suppressed(false);
+    }
     if let Some(w) = app.get_webview_window(SPOTLIGHT) {
         if toggle && w.is_visible()? {
             w.hide()?;

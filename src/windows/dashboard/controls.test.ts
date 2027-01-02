@@ -221,6 +221,7 @@ it.skipIf(!existsSync(chrome))(
     }
     if(op==="spotlight_height"){heights.push(args.height);boundsLog.push({height:args.height,width:args.width??null,dpr:args.dpr??null});return null}
     if(op==="spotlight_set_pinned"){window.lastPinned=args.pinned;return args.pinned}
+    if(op==="spotlight_set_blur_suppressed"){window.lastBlurSuppressed=args.suppressed;window.blurSuppressedLog=window.blurSuppressedLog??[];window.blurSuppressedLog.push(args.suppressed);return args.suppressed}
     if(op==="drag_spotlight"){return null}
     if(op==="hermes_probe"){
       data.hermes_status={...data.hermes_status,installed:true,version:"1.1.2",gateway_state:"running"};
@@ -258,16 +259,14 @@ it.skipIf(!existsSync(chrome))(
       window.lastAttach=args;
       return {attached:true,path:"/tmp/"+args.filename,mime:args.mime,name:args.filename,bytes:12};
     }
-    if(op==="hermes_voice_record_start"){
-      if(window.micShouldFail)throw {detail:"未检测到可用麦克风"};
-      return {status:"recording"};
+    if(op==="hermes_voice_warm"){
+      return {ok:true,provider:"local",warmed:true,action:"cached"};
     }
-    if(op==="hermes_voice_record_stop"){
-      return {status:"stopped"};
+    if(op==="hermes_voice_transcribe"){
+      return {transcript:"你好皮卡丘",provider:"local"};
     }
-    if(op==="hermes_voice_mode_toggle"){
-      data.hermes_voice_disclosure={...data.hermes_voice_disclosure,voice_mode_enabled:!!args.enabled};
-      return {...data.hermes_voice_disclosure};
+    if(op==="hermes_voice_speak"){
+      return {data_url:"data:audio/mpeg;base64,SUQz",mime_type:"audio/mpeg",provider:"edge"};
     }
     if(op==="hermes_prompt_submit"){window.lastPrompt=args;return {queued:false}}
     if(op==="open_dashboard_tab"){window.lastTab=args.tab;return null}
@@ -286,6 +285,24 @@ it.skipIf(!existsSync(chrome))(
     const el=document.querySelector(selector);
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,value);
     el.dispatchEvent(new Event("input",{bubbles:true}));
+   };
+   window.mockMediaTracksStopped=0;
+   Object.defineProperty(navigator,"mediaDevices",{configurable:true,value:{
+    enumerateDevices:async()=>[{kind:"audioinput",deviceId:"mic-1",label:"Mock Mic"}],
+    addEventListener:()=>{},
+    removeEventListener:()=>{},
+    getUserMedia:async()=>{
+      if(window.micShouldFail){const e=new Error("denied");e.name="NotFoundError";throw e;}
+      return {getTracks:()=>[{stop:()=>{window.mockMediaTracksStopped++}}]};
+    },
+   }});
+   window.AudioContext=class MockAudioContext{
+    constructor(){this.sampleRate=16000;this.destination={};}
+    createMediaStreamSource(){return {connect:()=>{},disconnect:()=>{}};}
+    createScriptProcessor(){return {connect:()=>{},disconnect:()=>{},onaudioprocess:null};}
+    createGain(){return {gain:{value:1},connect:()=>{},disconnect:()=>{}};}
+    async resume(){}
+    async close(){}
    };
   `,
       });
@@ -810,6 +827,27 @@ it.skipIf(!existsSync(chrome))(
       await evaluate('fillTextarea(".chat-textarea","")');
       await until('!document.querySelector(".chat-slash-popover")');
 
+      // Clicking '+' suppresses blur-hide while the OS file picker is open, and cancel+focus releases it.
+      const hidesBeforeAttach = (await evaluate('operations.filter(op=>op==="hide_spotlight").length')) as number;
+      await evaluate(`(() => {
+        const input = document.querySelector(".chat-file-input");
+        const origClick = input.click.bind(input);
+        input.click = () => { window.fileInputClicked = true; };
+        window.__origFileClick = origClick;
+      })()`);
+      await click('button[aria-label="添加附件"]');
+      await until('window.fileInputClicked===true&&window.lastBlurSuppressed===true');
+      await evaluate('window.dispatchEvent(new Event("blur"))');
+      await delay(80);
+      expect(await evaluate('operations.filter(op=>op==="hide_spotlight").length')).toBe(hidesBeforeAttach);
+      await evaluate(`(() => {
+        const input = document.querySelector(".chat-file-input");
+        input.dispatchEvent(new Event("cancel"));
+        window.dispatchEvent(new Event("focus"));
+        input.click = window.__origFileClick;
+      })()`);
+      await until('window.lastBlurSuppressed===false');
+
       // File attachment chip via file input uploads and renders cleanly, then removes cleanly.
       await evaluate(`(() => {
         const input = document.querySelector(".chat-file-input");
@@ -822,19 +860,33 @@ it.skipIf(!existsSync(chrome))(
       await click(".chat-att-remove");
       await until('!document.querySelector(".chat-att-chip")');
 
+      // Reconnecting state shows inline banner without dropping Spotlight into disconnected guide card.
+      await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"reconnecting",gateway_state:"running",active_profile:"u76ae-u5361-u4e18",mcp_bridge_running:false})`);
+      await until('!!document.querySelector(".spot-reconnect-strip")');
+      expect(await evaluate('document.body.innerText.includes("尚未开启智能体")')).toBe(false);
+      await evaluate(`emit("hermes-event",{type:"connection_changed",connection_state:"connected",gateway_state:"running",active_profile:"u76ae-u5361-u4e18",mcp_bridge_running:true})`);
+      await until('!document.querySelector(".spot-reconnect-strip")');
+
       // Mic error shows fallback notice and NEVER permanently disables the mic button.
       await evaluate("window.micShouldFail=true");
       await click(".chat-mic-btn");
       await until('!!document.querySelector(".chat-voice-fallback")');
       expect(await evaluate('document.querySelector(".chat-mic-btn").disabled')).toBe(false);
       await evaluate("window.micShouldFail=false");
-      const micPos = (await evaluate(
-        '(()=>{const b=document.querySelector(".chat-mic-btn").getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()',
-      )) as { x: number; y: number };
-      await send("Input.dispatchMouseEvent", { ...micPos, type: "mousePressed", button: "left", clickCount: 1 });
-      await until('operations.filter(op=>op==="hermes_voice_record_start").length>=2');
-      await send("Input.dispatchMouseEvent", { ...micPos, type: "mouseReleased", button: "left", clickCount: 1 });
-      await until('operations.includes("hermes_voice_record_stop")');
+
+      // Quick click enters hands-free dictation strip cleanly, and '取消' exits without hiding Spotlight.
+      await click(".chat-mic-btn");
+      await until('!!document.querySelector(".chat-dictation-strip")');
+      await click('.chat-dictation-strip button:not(.primary)');
+      await until('!document.querySelector(".chat-dictation-strip")');
+
+      // Clicking '语音聊天' enters dedicated Voice Chat Dock cleanly; Esc exits Voice Chat without hiding Spotlight.
+      const hidesBeforeVoiceChat = (await evaluate('operations.filter(op=>op==="hide_spotlight").length')) as number;
+      await click(".chat-voice-mode-btn");
+      await until('!!document.querySelector(".chat-voice-dock")');
+      await evaluate('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
+      await until('!document.querySelector(".chat-voice-dock")');
+      expect(await evaluate('operations.filter(op=>op==="hide_spotlight").length')).toBe(hidesBeforeVoiceChat);
 
       // Streaming turn + tool events (tool chips MUST stay hidden) + pin vs blur-hide.
       await evaluate(`emit("hermes-event",{type:"message_start",session_id:"sess-bot-1",message_id:"m-1",profile:"u76ae-u5361-u4e18"})`);

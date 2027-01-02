@@ -4,6 +4,7 @@
 pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 pub const DOMAIN_DEPENDENCIES: &[&str] = &[pet_core::CRATE_NAME, pet_platform::CRATE_NAME];
 
+pub mod audio_http;
 pub mod client;
 pub mod discover;
 pub mod error;
@@ -12,6 +13,12 @@ pub mod persona;
 pub mod protocol;
 pub mod secret;
 pub mod state;
+
+pub use audio_http::{
+    validate_gateway_http_origin, AudioSpeakResult, AudioSttLeaseResult, AudioTranscribeResult,
+    HermesAudioHttpClient, MintedTicket, TicketSource, MAX_AUDIO_UPLOAD_BYTES,
+    NATIVE_HTTP_TICKET_HEADER,
+};
 
 pub use client::{
     CliGatewayConnector, DirectGatewayConnector, GatewayConnector, HermesClient,

@@ -10,14 +10,14 @@ use pet_hermes::{
     decode_base64_bounded, infer_media_ext_and_mime, register_desktoppokemon_mcp,
     reset_profile_memory, resolve_profile_display_name, sanitize_attachment_filename,
     strip_base64_data_url_prefix, unregister_desktoppokemon_mcp, ApprovalChoice, AttachBytesResult,
-    BridgeError, CanonicalAttachment, ClarifyOutcome, CompleteSlashResult, ConfigureProfileParams,
-    ConfigureProfileResult, ConnectionState, CreateProfileParams, CreateSessionParams,
-    GatewayServiceStatus, HermesClient, HermesClientConfig, HermesError, HermesEvent, HermesProbe,
-    InterruptSessionResult, ListSessionsParams, McpBridgeServer, MemoryResetTarget,
-    PendingServerRequest, ProfileRow, RedactedSecret, ServerRequestKind, ServerRequestResponse,
-    SessionSnapshot, SessionSummary, SubmitPromptParams, SubmitPromptResult, TranscriptMessage,
-    TurnStatus, VoiceProviderLocality, VoiceRecordAction, VoiceRecordResult, VoiceRecordStatus,
-    VoiceToggleAction, VoiceTtsResult, MAX_TEXT_ATTACH_BYTES,
+    AudioSttLeaseResult, BridgeError, CanonicalAttachment, ClarifyOutcome, CompleteSlashResult,
+    ConfigureProfileParams, ConfigureProfileResult, ConnectionState, CreateProfileParams,
+    CreateSessionParams, GatewayServiceStatus, HermesAudioHttpClient, HermesClient,
+    HermesClientConfig, HermesError, HermesEvent, HermesProbe, InterruptSessionResult,
+    ListSessionsParams, McpBridgeServer, MemoryResetTarget, PendingServerRequest, ProfileRow,
+    RedactedSecret, ServerRequestKind, ServerRequestResponse, SessionSnapshot, SessionSummary,
+    SubmitPromptParams, SubmitPromptResult, TranscriptMessage, TurnStatus, VoiceProviderLocality,
+    MAX_AUDIO_UPLOAD_BYTES, MAX_TEXT_ATTACH_BYTES,
 };
 use pet_memory::MemoryDb;
 use pet_security::Redactor;
@@ -212,6 +212,21 @@ impl Default for UiHermesVoiceState {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct UiVoiceTranscribeResult {
+    pub transcript: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct UiVoiceSpeakResult {
+    pub data_url: String,
+    pub mime_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum StageHermesBubble {
@@ -312,14 +327,6 @@ struct InnerState {
     mcp_bridge: Option<ActiveMcpBridge>,
     last_error: Option<String>,
     voice_state: UiHermesVoiceState,
-    /// True once Hermes `/voice on` has been primed (required by both single-shot PTT and
-    /// continuous voice chat to avoid RPC `4015`). Kept distinct from `continuous_voice_chat`
-    /// so single-shot PTT never falsely activates the continuous Voice Chat banner.
-    hermes_voice_primed: bool,
-    /// True ONLY when the user explicitly toggled continuous Voice Chat ON via
-    /// `hermes_voice_mode_toggle(true)`. Reset on toggle off, stop phrase, silence limit,
-    /// emergency stop, or disconnect.
-    continuous_voice_chat: bool,
     running_sessions: HashSet<String>,
     pending_profile_switch: Option<String>,
     active_bubble_request_id: Option<String>,
@@ -330,7 +337,16 @@ pub(super) struct HermesHost {
     state: AsyncMutex<InnerState>,
     spotlight_focused: AtomicBool,
     spotlight_pinned: AtomicBool,
-    voice_cancelled: AtomicBool,
+    spotlight_blur_suppressed: AtomicBool,
+    audio_http: Arc<HermesAudioHttpClient>,
+}
+
+pub(super) fn should_hide_spotlight_on_focus_loss(
+    focused: bool,
+    pinned: bool,
+    blur_suppressed: bool,
+) -> bool {
+    !focused && !pinned && !blur_suppressed
 }
 
 impl HermesHost {
@@ -339,12 +355,23 @@ impl HermesHost {
             state: AsyncMutex::new(InnerState::default()),
             spotlight_focused: AtomicBool::new(false),
             spotlight_pinned: AtomicBool::new(false),
-            voice_cancelled: AtomicBool::new(false),
+            spotlight_blur_suppressed: AtomicBool::new(false),
+            audio_http: Arc::new(HermesAudioHttpClient::new()),
         }
     }
 
     pub(super) fn is_spotlight_pinned(&self) -> bool {
         self.spotlight_pinned.load(Ordering::Acquire)
+    }
+
+    pub(super) fn is_spotlight_blur_suppressed(&self) -> bool {
+        self.spotlight_blur_suppressed.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_spotlight_blur_suppressed(&self, suppressed: bool) -> bool {
+        self.spotlight_blur_suppressed
+            .store(suppressed, Ordering::Release);
+        suppressed
     }
 
     pub(super) fn set_spotlight_pinned(&self, app: &AppHandle, pinned: bool) -> bool {
@@ -383,7 +410,8 @@ impl HermesHost {
             .is_some_and(|w| w.is_visible().unwrap_or(false));
         spotlight_visible
             && (self.spotlight_focused.load(Ordering::Acquire)
-                || self.spotlight_pinned.load(Ordering::Acquire))
+                || self.spotlight_pinned.load(Ordering::Acquire)
+                || self.spotlight_blur_suppressed.load(Ordering::Acquire))
     }
 
     pub(super) fn on_window_focus_changed(&self, app: &AppHandle, label: &str, focused: bool) {
@@ -566,16 +594,17 @@ impl HermesHost {
     }
 
     async fn disconnect_internal(&self, app: &AppHandle, clear_bubble: bool) {
+        self.spotlight_blur_suppressed
+            .store(false, Ordering::Release);
         let (conn, bridge) = {
             let mut inner = self.state.lock().await;
             inner.running_sessions.clear();
             inner.pending_profile_switch = None;
             inner.active_bubble_request_id = None;
             inner.voice_state = UiHermesVoiceState::default();
-            inner.hermes_voice_primed = false;
-            inner.continuous_voice_chat = false;
             (inner.connection.take(), inner.mcp_bridge.take())
         };
+        self.audio_http.reset().await;
 
         if let Some(active_bridge) = bridge {
             if let Some(c) = conn.as_ref() {
@@ -749,11 +778,13 @@ impl HermesHost {
         }
     }
 
-    /// Interrupt active Hermes turn(s) and stop TTS immediately on Emergency Stop.
+    /// Interrupt active Hermes turn(s) immediately on Emergency Stop.
+    /// WebView stops microphone capture and speech playback on `spotlight-emergency`.
     pub(super) async fn emergency_stop(&self, app: &AppHandle) {
+        self.spotlight_blur_suppressed
+            .store(false, Ordering::Release);
         let (client, profile, sessions) = {
             let mut inner = self.state.lock().await;
-            inner.continuous_voice_chat = false;
             inner.voice_state.voice_mode_enabled = false;
             inner.voice_state.recording = false;
             inner.voice_state.speaking = false;
@@ -777,8 +808,6 @@ impl HermesHost {
                 tokio::time::timeout(Duration::from_secs(2), client.interrupt_session(&sid, prof))
                     .await;
         }
-        let _ =
-            tokio::time::timeout(Duration::from_secs(2), client.voice_tts("", true, prof)).await;
         emit_stage_bubble(app, &StageHermesBubble::Clear);
     }
 
@@ -846,6 +875,52 @@ async fn run_event_pump(
             HermesEvent::ConnectionChanged { state } => {
                 let (conn_str, gw_str, err_opt) = map_connection_state(&state);
                 let host = app.state::<HermesHost>();
+                match &state {
+                    ConnectionState::Connected { .. } => {
+                        let _ = pet_agent::release::append_redacted_log(
+                            &pet_platform::app_data_dir(),
+                            now(),
+                            "INFO",
+                            &format!("hermes connection: connected (profile={profile})"),
+                        );
+                    }
+                    ConnectionState::Reconnecting {
+                        attempt,
+                        next_retry_ms,
+                        reason,
+                    } => {
+                        let safe_reason = sanitize_user_text(reason);
+                        let _ = pet_agent::release::append_redacted_log(
+                            &pet_platform::app_data_dir(),
+                            now(),
+                            "WARN",
+                            &format!(
+                                "hermes connection: reconnecting attempt={attempt} next_retry_ms={next_retry_ms} reason={safe_reason}"
+                            ),
+                        );
+                        host.audio_http.reset().await;
+                    }
+                    ConnectionState::Error { message } => {
+                        let safe_reason = sanitize_user_text(message);
+                        let _ = pet_agent::release::append_redacted_log(
+                            &pet_platform::app_data_dir(),
+                            now(),
+                            "ERROR",
+                            &format!("hermes connection: error reason={safe_reason}"),
+                        );
+                        host.audio_http.reset().await;
+                    }
+                    ConnectionState::Disconnected => {
+                        let _ = pet_agent::release::append_redacted_log(
+                            &pet_platform::app_data_dir(),
+                            now(),
+                            "INFO",
+                            "hermes connection: disconnected",
+                        );
+                        host.audio_http.reset().await;
+                    }
+                    ConnectionState::Connecting => {}
+                }
                 if matches!(state, ConnectionState::Connected { .. }) {
                     let settings = app.state::<Workspace>().hermes_settings();
                     if settings.enabled && settings.mcp_bridge_enabled {
@@ -1155,121 +1230,12 @@ async fn run_event_pump(
                     emit_stage_bubble(&app, &StageHermesBubble::Clear);
                 }
             }
-            HermesEvent::VoiceStatus { state, .. } => {
-                let voice = {
-                    let host = app.state::<HermesHost>();
-                    let mut inner = host.state.lock().await;
-                    let lower = state.to_ascii_lowercase();
-                    inner.voice_state.recording =
-                        matches!(lower.as_str(), "recording" | "listening");
-                    inner.voice_state.speaking =
-                        matches!(lower.as_str(), "speaking" | "tts" | "playing");
-                    if !inner.voice_state.recording {
-                        inner.voice_state.partial.clear();
-                        inner.voice_state.level = 0.0;
-                    }
-                    inner.voice_state.clone()
-                };
-                emit_hermes_event(
-                    &app,
-                    &json!({
-                        "type": "voice_state",
-                        "voice": voice,
-                    }),
-                );
-            }
-            HermesEvent::VoicePartial { text, .. } => {
-                if app
-                    .state::<HermesHost>()
-                    .voice_cancelled
-                    .load(Ordering::Acquire)
-                {
-                    continue;
-                }
-                {
-                    let host = app.state::<HermesHost>();
-                    let mut inner = host.state.lock().await;
-                    inner.voice_state.recording = true;
-                    inner.voice_state.partial = text.clone();
-                }
-                emit_hermes_event(
-                    &app,
-                    &json!({
-                        "type": "voice_partial",
-                        "partial": text,
-                    }),
-                );
-            }
-            HermesEvent::VoiceTranscript {
-                session_id,
-                text,
-                stop_phrase,
-                no_speech_limit,
-                ..
-            } => {
-                let cancelled = app
-                    .state::<HermesHost>()
-                    .voice_cancelled
-                    .swap(false, Ordering::AcqRel);
-                let voice_snapshot = {
-                    let host = app.state::<HermesHost>();
-                    let mut inner = host.state.lock().await;
-                    inner.voice_state.recording = false;
-                    inner.voice_state.partial.clear();
-                    inner.voice_state.level = 0.0;
-                    if stop_phrase || no_speech_limit {
-                        inner.continuous_voice_chat = false;
-                        inner.hermes_voice_primed = false;
-                        inner.voice_state.voice_mode_enabled = false;
-                    }
-                    inner.voice_state.clone()
-                };
-                if stop_phrase || no_speech_limit {
-                    emit_hermes_event(
-                        &app,
-                        &json!({
-                            "type": "voice_state",
-                            "voice": voice_snapshot,
-                        }),
-                    );
-                }
-                if cancelled || stop_phrase || no_speech_limit {
-                    emit_hermes_event(
-                        &app,
-                        &json!({
-                            "type": "voice_interrupted",
-                            "reason": if no_speech_limit { Value::String("no_speech_limit".into()) } else { Value::Null },
-                        }),
-                    );
-                    continue;
-                }
-                if let Some(transcript) = text.filter(|s| !s.trim().is_empty()) {
-                    emit_hermes_event(
-                        &app,
-                        &json!({
-                            "type": "voice_transcript",
-                            "session_id": session_id,
-                            "transcript": transcript,
-                        }),
-                    );
-                }
-            }
-            HermesEvent::VoiceInterrupted { .. } => {
-                {
-                    let host = app.state::<HermesHost>();
-                    let mut inner = host.state.lock().await;
-                    inner.voice_state.recording = false;
-                    inner.voice_state.speaking = false;
-                    inner.voice_state.partial.clear();
-                    inner.voice_state.level = 0.0;
-                }
-                emit_hermes_event(
-                    &app,
-                    &json!({
-                        "type": "voice_interrupted",
-                        "reason": Value::Null,
-                    }),
-                );
+            HermesEvent::VoiceStatus { .. }
+            | HermesEvent::VoicePartial { .. }
+            | HermesEvent::VoiceTranscript { .. }
+            | HermesEvent::VoiceInterrupted { .. } => {
+                // Legacy TUI PortAudio voice RPCs are never invoked; voice capture/STT/TTS
+                // run cleanly over WebAudio + Hermes Desktop Audio HTTP API.
             }
             HermesEvent::SessionError {
                 session_id,
@@ -2433,6 +2399,7 @@ pub(super) async fn hermes_prompt_submit(
     profile: Option<String>,
     regenerate_from_row_id: Option<i64>,
     attachments: Option<Vec<CanonicalAttachment>>,
+    voice_turn: Option<bool>,
 ) -> Result<SubmitPromptResult> {
     require_hermes_caller(&window)?;
     let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
@@ -2447,6 +2414,7 @@ pub(super) async fn hermes_prompt_submit(
             profile: profile_opt(target).map(str::to_string),
             regenerate_from_row_id,
             surface: None,
+            voice_turn,
             attachments,
             ..SubmitPromptParams::default()
         })
@@ -2881,331 +2849,133 @@ fn format_inline_text_attachment(name: &str, preview: &str) -> String {
     format!("[附件文本: {name}]\n{preview}")
 }
 
-fn apply_ptt_record_started(inner: &mut InnerState, status: VoiceRecordStatus) {
-    inner.hermes_voice_primed = true;
-    // CRITICAL: Single-shot PTT priming must NEVER flip continuous Voice Chat UI on.
-    inner.voice_state.voice_mode_enabled = inner.continuous_voice_chat;
-    if status == VoiceRecordStatus::Recording {
-        inner.voice_state.recording = true;
-        inner.voice_state.available = true;
-        inner.voice_state.error = None;
-    } else if status == VoiceRecordStatus::Busy {
-        inner.voice_state.recording = false;
-        inner.voice_state.error = Some("麦克风正被其他功能占用，请稍后重试。".into());
-    }
-}
-
-fn apply_voice_disclosure_state(
+fn apply_voice_config_disclosure(
     inner: &mut InnerState,
-    available: bool,
-    hermes_voice_on: bool,
     remote: bool,
     provider_label: Option<String>,
     fee_notice: Option<String>,
     details: Option<String>,
 ) {
-    inner.hermes_voice_primed = hermes_voice_on;
-    if !hermes_voice_on {
-        inner.continuous_voice_chat = false;
-    }
-    inner.voice_state.available = available;
-    inner.voice_state.voice_mode_enabled = inner.continuous_voice_chat && hermes_voice_on;
+    // Browser `enumerateDevices` determines local mic availability; backend only supplies
+    // pure config disclosure (never invoking `voice.toggle` / PortAudio inside Hermes).
+    inner.voice_state.available = true;
     inner.voice_state.remote = remote;
     inner.voice_state.provider_label = provider_label;
     inner.voice_state.fee_notice = fee_notice;
     inner.voice_state.details = details;
-    if available {
-        inner.voice_state.error = None;
-    }
+    inner.voice_state.error = None;
 }
 
-async fn enable_hermes_voice_mode(
-    client: &HermesClient,
-    session_id: Option<&str>,
-    profile: Option<&str>,
-) -> std::result::Result<bool, HermesError> {
-    let mut enabled = false;
-    match client.voice_toggle(VoiceToggleAction::On, profile).await {
-        Ok(res) => enabled = res.enabled,
-        Err(HermesError::Rpc(ref rpc)) if rpc.is_method_not_found() => {}
-        Err(err) => return Err(err),
-    }
-    // Canonical session-authority gateways gate `voice.record(start, session_id)` on the
-    // per-session `/voice` mode (`gateway/session_config.py:local_voice_enabled`).
-    if client.is_session_authority() {
-        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
-            if client.exec_slash("/voice on", sid, profile).await.is_ok() {
-                enabled = true;
-            }
-        }
-    }
-    Ok(enabled)
-}
-
-#[tauri::command]
-pub(super) async fn hermes_voice_record_start(
-    window: WebviewWindow,
-    session_id: Option<String>,
-    profile: Option<String>,
-) -> Result<VoiceRecordResult> {
-    require_hermes_caller(&window)?;
-    let host = window.state::<HermesHost>();
-    let (client, conn_profile) = host.require_client().await?;
-    host.voice_cancelled.store(false, Ordering::Release);
-    let target = profile
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&conn_profile);
-    let prof = profile_opt(target);
-    let effective_sid = session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| client.active_session_id());
-
-    let already_primed = host.state.lock().await.hermes_voice_primed;
-    if !already_primed
-        && enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof)
-            .await
-            .is_ok()
-    {
-        host.state.lock().await.hermes_voice_primed = true;
-    }
-
-    let first_attempt = client
-        .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
-        .await;
-
-    let final_result = match first_attempt {
-        Err(HermesError::Rpc(ref rpc)) if rpc.code == 4015 => {
-            enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof)
-                .await
-                .map_err(|e| map_hermes_error(&e))?;
-            host.state.lock().await.hermes_voice_primed = true;
-            client
-                .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
-                .await
-        }
-        other => other,
-    };
-
-    match final_result {
-        Ok(res) => {
-            let voice = {
-                let mut inner = host.state.lock().await;
-                apply_ptt_record_started(&mut inner, res.status);
-                inner.voice_state.clone()
-            };
-            emit_hermes_event(
-                window.app_handle(),
-                &json!({ "type": "voice_state", "voice": voice }),
-            );
-            Ok(res)
-        }
-        Err(err) => {
-            let msg = format_hermes_error_zh(&err);
-            let voice = {
-                let mut inner = host.state.lock().await;
-                inner.voice_state.recording = false;
-                inner.voice_state.error = Some(msg);
-                inner.voice_state.clone()
-            };
-            emit_hermes_event(
-                window.app_handle(),
-                &json!({ "type": "voice_state", "voice": voice }),
-            );
-            Err(map_hermes_error(&err))
-        }
-    }
-}
-
-#[tauri::command]
-pub(super) async fn hermes_voice_record_stop(
-    window: WebviewWindow,
-    session_id: Option<String>,
-    cancel: Option<bool>,
-    profile: Option<String>,
-) -> Result<VoiceRecordResult> {
-    require_hermes_caller(&window)?;
-    let host = window.state::<HermesHost>();
-    let (client, conn_profile) = host.require_client().await?;
-    if cancel.unwrap_or(false) {
-        host.voice_cancelled.store(true, Ordering::Release);
-    }
-    let target = profile
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&conn_profile);
-    let effective_sid = session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| client.active_session_id());
-    let res = client
-        .voice_record(
-            VoiceRecordAction::Stop,
-            effective_sid.as_deref(),
-            profile_opt(target),
-        )
-        .await
-        .map_err(|e| map_hermes_error(&e))?;
-    let voice = {
-        let mut inner = host.state.lock().await;
-        inner.voice_state.recording = false;
-        inner.voice_state.partial.clear();
-        inner.voice_state.level = 0.0;
-        inner.voice_state.clone()
-    };
-    emit_hermes_event(
-        window.app_handle(),
-        &json!({ "type": "voice_state", "voice": voice }),
-    );
-    Ok(res)
-}
-
-#[tauri::command]
-pub(super) async fn hermes_voice_mode_toggle(
-    window: WebviewWindow,
-    enabled: bool,
-    session_id: Option<String>,
-    profile: Option<String>,
-) -> Result<UiHermesVoiceState> {
-    require_hermes_caller(&window)?;
-    let host = window.state::<HermesHost>();
-    let (client, conn_profile) = host.require_client().await?;
-    let target = profile
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&conn_profile);
-    let prof = profile_opt(target);
-    let effective_sid = session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| client.active_session_id());
-
-    if enabled {
-        host.voice_cancelled.store(false, Ordering::Release);
-        let toggled = enable_hermes_voice_mode(&client, effective_sid.as_deref(), prof)
-            .await
-            .map_err(|e| map_hermes_error(&e))?;
-        let probe = client
-            .voice_toggle(VoiceToggleAction::Status, prof)
-            .await
-            .ok();
-        let start_res = match client
-            .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
-            .await
+fn format_audio_speak_error_zh(err: &HermesError) -> String {
+    if let HermesError::Rpc(rpc) = err {
+        let lower = rpc.message.to_ascii_lowercase();
+        if rpc.code == 400
+            && (lower.contains("noaudioreceived")
+                || lower.contains("without sending any audio")
+                || (lower.contains("edge") && lower.contains("tts")))
         {
-            Err(HermesError::Rpc(ref rpc)) if rpc.code == 4015 => {
-                if let Some(sid) = effective_sid.as_deref() {
-                    let _ = client.exec_slash("/voice on", sid, prof).await;
-                }
-                client
-                    .voice_record(VoiceRecordAction::Start, effective_sid.as_deref(), prof)
-                    .await
-            }
-            other => other,
-        };
-
-        let voice = {
-            let mut inner = host.state.lock().await;
-            let voice_on = toggled || probe.as_ref().is_some_and(|p| p.enabled);
-            inner.hermes_voice_primed = voice_on;
-            inner.continuous_voice_chat = voice_on;
-            inner.voice_state.voice_mode_enabled = voice_on;
-            if let Some(ref p) = probe {
-                if let Some(avail) = p.available.or(p.audio_available) {
-                    inner.voice_state.available = avail;
-                }
-                inner.voice_state.details = p
-                    .details
-                    .as_deref()
-                    .map(sanitize_user_text)
-                    .filter(|s| !s.trim().is_empty());
-            }
-            match start_res {
-                Ok(r) if r.status == VoiceRecordStatus::Recording => {
-                    inner.voice_state.recording = true;
-                    inner.voice_state.available = true;
-                    inner.voice_state.error = None;
-                }
-                Ok(r) if r.status == VoiceRecordStatus::Busy => {
-                    inner.voice_state.recording = false;
-                    inner.voice_state.error = Some("麦克风正被其他功能占用，请稍后重试。".into());
-                }
-                Ok(_) => {
-                    inner.voice_state.recording = false;
-                    inner.voice_state.error = None;
-                }
-                Err(err) => {
-                    inner.voice_state.recording = false;
-                    inner.voice_state.error = Some(format_hermes_error_zh(&err));
-                }
-            }
-            inner.voice_state.clone()
-        };
-        emit_hermes_event(
-            window.app_handle(),
-            &json!({ "type": "voice_state", "voice": voice }),
-        );
-        Ok(voice)
-    } else {
-        host.voice_cancelled.store(true, Ordering::Release);
-        let _ = client
-            .voice_record(VoiceRecordAction::Stop, effective_sid.as_deref(), prof)
-            .await;
-        let _ = client.voice_tts("", true, prof).await;
-        if client.is_session_authority() {
-            if let Some(sid) = effective_sid.as_deref() {
-                let _ = client.exec_slash("/voice off", sid, prof).await;
-            }
+            return "Hermes 当前 TTS 音色（如默认 Edge 英文音色）无法朗读该段文本，请改用中文音色或使用系统语音朗读。".into();
         }
-        match client.voice_toggle(VoiceToggleAction::Off, prof).await {
-            Ok(_) => {}
-            Err(HermesError::Rpc(ref rpc)) if rpc.is_method_not_found() => {}
-            Err(err) => return Err(map_hermes_error(&err)),
-        }
-        let voice = {
-            let mut inner = host.state.lock().await;
-            inner.continuous_voice_chat = false;
-            inner.hermes_voice_primed = false;
-            inner.voice_state.voice_mode_enabled = false;
-            inner.voice_state.recording = false;
-            inner.voice_state.speaking = false;
-            inner.voice_state.partial.clear();
-            inner.voice_state.level = 0.0;
-            inner.voice_state.error = None;
-            inner.voice_state.clone()
-        };
-        emit_hermes_event(
-            window.app_handle(),
-            &json!({ "type": "voice_state", "voice": voice }),
-        );
-        Ok(voice)
     }
+    format_hermes_error_zh(err)
 }
 
 #[tauri::command]
-pub(super) async fn hermes_voice_tts(
+pub(super) async fn hermes_voice_warm(
     window: WebviewWindow,
-    text: String,
-    stop: Option<bool>,
     profile: Option<String>,
-) -> Result<VoiceTtsResult> {
+) -> Result<AudioSttLeaseResult> {
     require_hermes_caller(&window)?;
-    let (client, conn_profile) = window.state::<HermesHost>().require_client().await?;
+    let host = window.state::<HermesHost>();
+    let (_client, conn_profile) = host.require_client().await?;
     let target = profile
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&conn_profile);
-    client
-        .voice_tts(&text, stop.unwrap_or(false), profile_opt(target))
+    host.audio_http
+        .stt_lease("desktop-pokemon:voice", true, profile_opt(target))
         .await
         .map_err(|e| map_hermes_error(&e))
+}
+
+#[tauri::command]
+pub(super) async fn hermes_voice_transcribe(
+    window: WebviewWindow,
+    audio_base64: String,
+    mime_type: String,
+    profile: Option<String>,
+) -> Result<UiVoiceTranscribeResult> {
+    require_hermes_caller(&window)?;
+    let trimmed_b64 = strip_base64_data_url_prefix(audio_base64.trim());
+    if trimmed_b64.is_empty() {
+        return Err(failure("录音内容为空，请重新录制。"));
+    }
+    let decoded = decode_base64_bounded(trimmed_b64, MAX_AUDIO_UPLOAD_BYTES)
+        .map_err(|e| map_hermes_error(&e))?;
+    if decoded.is_empty() {
+        return Err(failure("录音内容为空，请重新录制。"));
+    }
+    let raw_mime = mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let safe_mime = if raw_mime.starts_with("audio/") || raw_mime == "video/webm" {
+        raw_mime
+    } else {
+        return Err(failure("不支持的录音格式，仅接受音频数据。"));
+    };
+    let compact_b64: String = trimmed_b64
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let data_url = format!("data:{safe_mime};base64,{compact_b64}");
+
+    let host = window.state::<HermesHost>();
+    let (_client, conn_profile) = host.require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let res = host
+        .audio_http
+        .transcribe(&data_url, &safe_mime, profile_opt(target))
+        .await
+        .map_err(|e| map_hermes_error(&e))?;
+    Ok(UiVoiceTranscribeResult {
+        transcript: res.transcript.trim().to_owned(),
+        provider: res.provider,
+    })
+}
+
+#[tauri::command]
+pub(super) async fn hermes_voice_speak(
+    window: WebviewWindow,
+    text: String,
+    profile: Option<String>,
+) -> Result<UiVoiceSpeakResult> {
+    require_hermes_caller(&window)?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(failure("朗读内容为空。"));
+    }
+    let host = window.state::<HermesHost>();
+    let (_client, conn_profile) = host.require_client().await?;
+    let target = profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&conn_profile);
+    let res = host
+        .audio_http
+        .speak(trimmed, profile_opt(target))
+        .await
+        .map_err(|e| failure(format_audio_speak_error_zh(&e)))?;
+    Ok(UiVoiceSpeakResult {
+        data_url: res.data_url,
+        mime_type: res.mime_type,
+        provider: res.provider,
+    })
 }
 
 #[tauri::command]
@@ -3228,65 +2998,34 @@ pub(super) async fn hermes_voice_disclosure(
         .unwrap_or(&conn_profile);
     let prof = profile_opt(target);
 
-    // ALWAYS perform a fresh `voice.toggle(Status)` probe so a previously unplugged mic
-    // recovers immediately without sticking on stale `available = false`.
-    let toggle = client
-        .voice_toggle(VoiceToggleAction::Status, prof)
-        .await
-        .ok();
+    // Pure config read ONLY: never call `voice.toggle(Status)` because Hermes invokes
+    // PortAudio (`sounddevice.query_devices()`), which segfaults on Windows.
     let disclosure = client.inspect_voice_disclosure(prof).await.ok();
-
-    let session_voice_on = if client.is_session_authority() {
-        if let Some(sid) = client.active_session_id() {
-            client
-                .config_get("voice", prof, Some(&sid))
-                .await
-                .ok()
-                .and_then(|c| c.value.and_then(|v| v.as_str().map(|s| s != "off")))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let available = toggle
-        .as_ref()
-        .and_then(|t| t.available.or(t.audio_available))
-        .unwrap_or(true);
-    let hermes_voice_on =
-        session_voice_on.unwrap_or_else(|| toggle.as_ref().is_some_and(|t| t.enabled));
-    let details = toggle
-        .as_ref()
-        .and_then(|t| t.details.as_deref())
-        .map(sanitize_user_text)
-        .filter(|s| !s.trim().is_empty());
 
     let remote = disclosure.as_ref().is_some_and(|d| {
         d.stt_locality == VoiceProviderLocality::Remote
             || d.tts_locality == VoiceProviderLocality::Remote
     });
     let provider_label = disclosure.as_ref().and_then(|d| {
-        let parts: Vec<&str> = [d.stt_provider.as_deref(), d.tts_provider.as_deref()]
-            .into_iter()
-            .flatten()
-            .filter(|s| !s.trim().is_empty())
-            .collect();
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(stt) = d.stt_provider.as_deref().filter(|s| !s.trim().is_empty()) {
+            parts.push(stt.to_owned());
+        }
+        if let Some(tts) = d.tts_provider.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(voice) = d.tts_voice.as_deref().filter(|s| !s.trim().is_empty()) {
+                parts.push(format!("{tts}:{voice}"));
+            } else {
+                parts.push(tts.to_owned());
+            }
+        }
         (!parts.is_empty()).then(|| parts.join(" / "))
     });
+    let details = provider_label.clone();
     let fee_notice = remote
         .then(|| "当前 Hermes 配置使用远程语音服务，录音片段可能上传至云端并产生费用。".into());
 
     let mut inner = host.state.lock().await;
-    apply_voice_disclosure_state(
-        &mut inner,
-        available,
-        hermes_voice_on,
-        remote,
-        provider_label,
-        fee_notice,
-        details,
-    );
+    apply_voice_config_disclosure(&mut inner, remote, provider_label, fee_notice, details);
     Ok(inner.voice_state.clone())
 }
 
@@ -3630,41 +3369,50 @@ mod tests {
     }
 
     #[test]
-    fn ptt_priming_never_activates_continuous_voice_chat_banner() {
+    fn spotlight_blur_suppression_prevents_hide_when_file_picker_open() {
+        let host = HermesHost::new();
+        assert!(!host.is_spotlight_pinned());
+        assert!(!host.is_spotlight_blur_suppressed());
+
+        assert!(should_hide_spotlight_on_focus_loss(false, false, false));
+        assert!(!should_hide_spotlight_on_focus_loss(false, true, false));
+        assert!(!should_hide_spotlight_on_focus_loss(false, false, true));
+        assert!(!should_hide_spotlight_on_focus_loss(true, false, false));
+
+        host.set_spotlight_blur_suppressed(true);
+        assert!(host.is_spotlight_blur_suppressed());
+        host.set_spotlight_blur_suppressed(false);
+        assert!(!host.is_spotlight_blur_suppressed());
+    }
+
+    #[test]
+    fn config_only_voice_disclosure_and_edge_tts_error_copy() {
         let mut inner = InnerState::default();
-        assert!(!inner.continuous_voice_chat);
-        assert!(!inner.voice_state.voice_mode_enabled);
+        inner.voice_state.available = false;
+        inner.voice_state.error = Some("stale".into());
 
-        // Single-shot PTT primes Hermes `/voice on` but keeps `voice_mode_enabled == false`.
-        apply_ptt_record_started(&mut inner, VoiceRecordStatus::Recording);
-        assert!(inner.hermes_voice_primed);
-        assert!(!inner.continuous_voice_chat);
-        assert!(!inner.voice_state.voice_mode_enabled);
-        assert!(inner.voice_state.recording);
-
-        // Fresh disclosure seeing Hermes `/voice on` still keeps `voice_mode_enabled == false`
-        // unless `continuous_voice_chat` was explicitly toggled on.
-        apply_voice_disclosure_state(
+        apply_voice_config_disclosure(
             &mut inner,
             true,
-            true,
-            false,
-            None,
-            None,
-            Some("ready".into()),
+            Some("local / edge:en-US-AriaNeural".into()),
+            Some("远程计费提示".into()),
+            Some("local / edge:en-US-AriaNeural".into()),
         );
+        assert!(inner.voice_state.available);
+        assert!(inner.voice_state.remote);
         assert!(!inner.voice_state.voice_mode_enabled);
-        assert!(inner.hermes_voice_primed);
+        assert_eq!(inner.voice_state.error, None);
+        assert_eq!(
+            inner.voice_state.provider_label.as_deref(),
+            Some("local / edge:en-US-AriaNeural")
+        );
 
-        // Explicit continuous voice chat toggle ON lights up `voice_mode_enabled == true`.
-        inner.continuous_voice_chat = true;
-        apply_voice_disclosure_state(&mut inner, true, true, false, None, None, None);
-        assert!(inner.voice_state.voice_mode_enabled);
-
-        // External `/voice off` turns continuous mode off cleanly on next probe.
-        apply_voice_disclosure_state(&mut inner, true, false, false, None, None, None);
-        assert!(!inner.continuous_voice_chat);
-        assert!(!inner.voice_state.voice_mode_enabled);
+        let edge_err = HermesError::Rpc(pet_hermes::RpcError {
+            code: 400,
+            message: "TTS chunk 1 failed (edge): The service finished the request without sending any audio.".into(),
+            data: None,
+        });
+        assert!(format_audio_speak_error_zh(&edge_err).contains("Edge 英文音色"));
     }
 
     #[test]

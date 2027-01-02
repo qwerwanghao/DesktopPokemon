@@ -2177,11 +2177,11 @@ async fn run_single_connection(
                     let frame = json!({
                         "jsonrpc": "2.0",
                         "id": ping_id,
-                        "method": "gateway.ping",
+                        "method": "ping",
                         "params": {}
                     });
                     if out_tx.send(frame.to_string()).is_err() {
-                        break Err("failed to send gateway.ping".into());
+                        break Err("failed to send ping".into());
                     }
                     last_ping_sent = Some(Instant::now());
                 }

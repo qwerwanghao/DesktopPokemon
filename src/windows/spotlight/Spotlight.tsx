@@ -17,10 +17,8 @@ import {
   isDirectSlashCommand,
   MessageStreamView,
   planRegenerate,
-  shouldCommitVoiceTranscript,
   validateAttachmentFile,
   VoiceComposerBar,
-  type VoiceTranscriptDedupeState,
 } from "../shared/ChatPrimitives";
 import { userMessage } from "../shared/errors";
 import {
@@ -37,14 +35,18 @@ import {
   type HermesSlashCompletion,
   type HermesStatus,
   type HermesVoiceState,
+  type VoicePhase,
 } from "../shared/hermesTypes";
 import { PetAvatar, PetCrestIcon } from "../shared/icons";
+import { probeAudioInputAvailable, watchAudioDeviceChanges } from "../shared/micLevel";
 import {
-  probeAudioInputAvailable,
-  startMicLevelMeter,
-  watchAudioDeviceChanges,
-  type MicLevelHandle,
-} from "../shared/micLevel";
+  ECHO_GUARD_MS,
+  isVoiceStopPhrase,
+  VoiceChatMonitor,
+  VoiceDictationRecorder,
+  VoiceSpeechPlayer,
+  type EncodedWavAudio,
+} from "../shared/voiceEngine";
 import "./spotlight.css";
 
 export const SPOTLIGHT_DEFAULT_WIDTH = 640;
@@ -247,6 +249,10 @@ const DEFAULT_VOICE: HermesVoiceState = {
   error: null,
   voice_mode_enabled: false,
   details: null,
+  phase: "idle",
+  muted: false,
+  elapsed_ms: 0,
+  tts_fallback_notice: null,
 };
 
 export function computeSpotlightTargetWidth(wide: boolean): number {
@@ -307,8 +313,8 @@ export function measureSpotlightDesiredHeight(root: HTMLElement): number {
   return Math.ceil(padBorder + contentH);
 }
 
-export function shouldHideSpotlightOnBlur(pinned: boolean): boolean {
-  return !pinned;
+export function shouldHideSpotlightOnBlur(pinned: boolean, blurSuppressed = false): boolean {
+  return !pinned && !blurSuppressed;
 }
 
 export function resolvePetBoundProfile(
@@ -524,9 +530,20 @@ export function Spotlight({
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
   const rawHydratedMessagesRef = useRef<ChatMessage[]>(initialMessages);
-  const micMeterRef = useRef<MicLevelHandle | null>(null);
-  const voiceCaptureStartedRef = useRef(false);
-  const voiceModeBusyRef = useRef(false);
+  const dictationRef = useRef<VoiceDictationRecorder | null>(null);
+  const voiceMonitorRef = useRef<VoiceChatMonitor | null>(null);
+  const speechPlayerRef = useRef<VoiceSpeechPlayer | null>(null);
+  const echoGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const filePickerOpenRef = useRef(false);
+  const micPermissionPendingRef = useRef(false);
+  const voiceActiveRef = useRef(false);
+  const lastBlurSuppressedRef = useRef(false);
+  const voiceModeEnabledRef = useRef(Boolean(initialVoice?.voice_mode_enabled));
+  const voiceMutedRef = useRef(Boolean(initialVoice?.muted));
+  const voicePhaseRef = useRef<VoicePhase>(initialVoice?.phase ?? "idle");
+  const prevConnStateRef = useRef<HermesStatus["connection_state"] | null>(
+    initialStatus?.connection_state ?? null,
+  );
   const blobUrlsRef = useRef<Set<string>>(new Set());
   const rootDragDepthRef = useRef(0);
   const lastBoundsRef = useRef<{ width: number; height: number; dpr: number }>({
@@ -534,18 +551,56 @@ export function Spotlight({
     height: 0,
     dpr: 0,
   });
-  const voiceDedupeRef = useRef<VoiceTranscriptDedupeState>({
-    turnId: 0,
-    turnActive: false,
-    turnCommitted: false,
-    lastText: "",
-    lastAt: 0,
-  });
+
+  if (!dictationRef.current) dictationRef.current = new VoiceDictationRecorder();
+  if (!voiceMonitorRef.current) voiceMonitorRef.current = new VoiceChatMonitor();
+  if (!speechPlayerRef.current) speechPlayerRef.current = new VoiceSpeechPlayer();
+
+  const syncBlurSuppressed = useCallback((): Promise<void> => {
+    const next =
+      filePickerOpenRef.current || micPermissionPendingRef.current || voiceActiveRef.current;
+    if (next === lastBlurSuppressedRef.current) {
+      return Promise.resolve();
+    }
+    lastBlurSuppressedRef.current = next;
+    return Promise.resolve(client.setSpotlightBlurSuppressed?.(next)).then(
+      () => {},
+      () => {},
+    );
+  }, [client]);
+
+  const setVoicePhase = useCallback(
+    (phase: VoicePhase, patch: Partial<HermesVoiceState> = {}) => {
+      voicePhaseRef.current = phase;
+      const isRecording = phase === "recording" || phase === "capturing";
+      const isSpeaking = phase === "speaking";
+      voiceActiveRef.current = voiceModeEnabledRef.current || isRecording || phase === "transcribing";
+      setVoice((prev) => ({
+        ...prev,
+        ...patch,
+        phase,
+        recording: isRecording,
+        speaking: isSpeaking,
+        voice_mode_enabled: voiceModeEnabledRef.current,
+        muted: voiceMutedRef.current,
+      }));
+      void syncBlurSuppressed();
+    },
+    [syncBlurSuppressed],
+  );
+
+  const clearEchoGuard = useCallback(() => {
+    if (echoGuardTimerRef.current !== null) {
+      clearTimeout(echoGuardTimerRef.current);
+      echoGuardTimerRef.current = null;
+    }
+  }, []);
 
   const enabled = settings?.enabled ?? status?.enabled ?? false;
-  const connected =
-    enabled &&
-    (status?.connection_state === "connected" || status?.connection_state === "reconnecting");
+  const connState = status?.connection_state ?? "disconnected";
+  const connecting = enabled && connState === "connecting";
+  const reconnecting = enabled && connState === "reconnecting";
+  const connected = enabled && (connState === "connected" || connState === "reconnecting");
   const boundProfile = resolvePetBoundProfile(pet, settings, status);
   const boundProfileRef = useRef(boundProfile);
   boundProfileRef.current = boundProfile;
@@ -664,11 +719,110 @@ export function Spotlight({
     [client],
   );
 
+  const stopAllVoice = useCallback(
+    (clearError = false) => {
+      clearEchoGuard();
+      dictationRef.current?.stop(true);
+      voiceMonitorRef.current?.stop();
+      speechPlayerRef.current?.stop();
+      micPermissionPendingRef.current = false;
+      voiceModeEnabledRef.current = false;
+      voiceMutedRef.current = false;
+      voiceActiveRef.current = false;
+      voicePhaseRef.current = "idle";
+      setSpeakingMessageId(null);
+      setVoice((prev) => ({
+        ...prev,
+        recording: false,
+        speaking: false,
+        voice_mode_enabled: false,
+        phase: "idle",
+        muted: false,
+        level: 0,
+        elapsed_ms: 0,
+        partial: "",
+        tts_fallback_notice: null,
+        error: clearError ? null : prev.error,
+      }));
+      void syncBlurSuppressed();
+    },
+    [clearEchoGuard, syncBlurSuppressed],
+  );
+
+  const resumeVoiceChatListening = useCallback(() => {
+    clearEchoGuard();
+    if (!voiceModeEnabledRef.current || voiceMutedRef.current) {
+      if (voiceModeEnabledRef.current) {
+        setVoicePhase("listening", { level: 0 });
+      }
+      return;
+    }
+    setVoicePhase("listening", { level: 0 });
+    echoGuardTimerRef.current = setTimeout(() => {
+      echoGuardTimerRef.current = null;
+      if (!voiceModeEnabledRef.current || voiceMutedRef.current) return;
+      voiceMonitorRef.current?.setPaused(false);
+    }, ECHO_GUARD_MS);
+  }, [clearEchoGuard, setVoicePhase]);
+
+  const speakAssistantReply = useCallback(
+    async (messageId: string, text: string, resumeAfter: boolean) => {
+      speechPlayerRef.current?.stop();
+      setSpeakingMessageId(messageId);
+      voiceMonitorRef.current?.setPaused(true);
+      if (voiceModeEnabledRef.current) {
+        setVoicePhase("speaking", { tts_fallback_notice: null, level: 0 });
+      } else {
+        setVoice((prev) => ({ ...prev, speaking: true, tts_fallback_notice: null }));
+      }
+      try {
+        const result = await speechPlayerRef.current!.speak(text, {
+          profile: boundProfileRef.current,
+          speakAudio: client.speakAudio,
+          onFallback: (notice) => {
+            setVoice((prev) => ({ ...prev, tts_fallback_notice: notice }));
+          },
+        });
+        setSpeakingMessageId((cur) => (cur === messageId ? null : cur));
+        if (voiceModeEnabledRef.current) {
+          if (result.notice) {
+            setVoice((prev) => ({ ...prev, tts_fallback_notice: result.notice }));
+          }
+          if (resumeAfter && voicePhaseRef.current === "speaking") {
+            resumeVoiceChatListening();
+          }
+        } else {
+          setVoice((prev) => ({
+            ...prev,
+            speaking: false,
+            tts_fallback_notice: result.notice ?? prev.tts_fallback_notice,
+          }));
+        }
+      } catch (e) {
+        setSpeakingMessageId((cur) => (cur === messageId ? null : cur));
+        if (voiceModeEnabledRef.current) {
+          setVoice((prev) => ({
+            ...prev,
+            tts_fallback_notice: userMessage(e, "回复朗读失败，请检查语音设置。"),
+          }));
+          if (resumeAfter && voicePhaseRef.current === "speaking") {
+            resumeVoiceChatListening();
+          }
+        } else {
+          setVoice((prev) => ({ ...prev, speaking: false }));
+          fail(e);
+        }
+      }
+    },
+    [client.speakAudio, fail, resumeVoiceChatListening, setVoicePhase],
+  );
+
   const closeOnly = useCallback(() => {
-    micMeterRef.current?.stop();
-    micMeterRef.current = null;
+    stopAllVoice(false);
+    filePickerOpenRef.current = false;
+    void syncBlurSuppressed();
     void ipc.hideSpotlight().catch(fail);
-  }, [fail]);
+  }, [fail, stopAllVoice, syncBlurSuppressed]);
 
   useEffect(() => {
     syncBounds(computeSpotlightTargetWidth(wide));
@@ -678,15 +832,21 @@ export function Spotlight({
     syncBounds();
   }, [
     connected,
+    connecting,
+    reconnecting,
     messages,
     composerText,
     attachments,
     pendingApproval,
     error,
     voice.recording,
+    voice.speaking,
     voice.voice_mode_enabled,
+    voice.phase,
+    voice.muted,
     voice.partial,
     voice.error,
+    voice.tts_fallback_notice,
     voice.available,
     wide,
     syncBounds,
@@ -738,6 +898,7 @@ export function Spotlight({
         setSettings(resolvedSettings);
         let effectivePet = petRef.current;
         if (nextStatus) {
+          prevConnStateRef.current = nextStatus.connection_state;
           setStatus(nextStatus);
           if (nextStatus.active_pet) {
             effectivePet = toPetId(nextStatus.active_pet, petRef.current);
@@ -771,14 +932,37 @@ export function Spotlight({
       }
     };
 
-    // CRITICAL: Blur (when unpinned) & Escape hide Spotlight ONLY — NEVER cancel an active Hermes turn!
+    // CRITICAL: Blur (when unpinned and not suppressed by file picker/voice) hides Spotlight ONLY —
+    // NEVER cancel an active Hermes turn!
     const onBlur = () => {
-      if (!shouldHideSpotlightOnBlur(pinnedRef.current)) return;
+      const suppressed =
+        filePickerOpenRef.current || micPermissionPendingRef.current || voiceActiveRef.current;
+      if (!shouldHideSpotlightOnBlur(pinnedRef.current, suppressed)) return;
       closeOnly();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) {
+      if (e.isComposing || e.defaultPrevented) return;
+      if (e.key === "Escape") {
+        if (voiceModeEnabledRef.current) {
+          e.preventDefault();
+          stopAllVoice(true);
+          return;
+        }
+        if (voicePhaseRef.current === "recording") {
+          e.preventDefault();
+          dictationRef.current?.stop(true);
+          setVoicePhase("idle", { level: 0, elapsed_ms: 0, partial: "" });
+          return;
+        }
         closeOnly();
+      } else if (
+        e.key === "Enter" &&
+        !e.shiftKey &&
+        !voiceModeEnabledRef.current &&
+        voicePhaseRef.current === "recording"
+      ) {
+        e.preventDefault();
+        void finishDictationRef.current();
       }
     };
 
@@ -807,20 +991,9 @@ export function Spotlight({
     );
 
     const stopEmergency = ipc.onHost("spotlight", "spotlight-emergency", () => {
-      micMeterRef.current?.stop();
-      micMeterRef.current = null;
-      voiceCaptureStartedRef.current = false;
-      voiceDedupeRef.current.turnActive = false;
+      filePickerOpenRef.current = false;
+      stopAllVoice(true);
       setStreaming(false);
-      setSpeakingMessageId(null);
-      setVoice((prev) => ({
-        ...prev,
-        recording: false,
-        speaking: false,
-        voice_mode_enabled: false,
-        level: 0,
-        partial: "",
-      }));
       setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
     });
 
@@ -841,16 +1014,21 @@ export function Spotlight({
     const stopHermes = client.subscribe?.((event: HermesEvent) => {
       if (!alive) return;
       switch (event.type) {
-        case "connection_changed":
+        case "connection_changed": {
+          const prevConn = prevConnStateRef.current;
+          prevConnStateRef.current = event.connection_state;
           setStatus((prev) =>
             applyConnectionChangedEvent(prev ?? undefined, event, boundProfileRef.current),
           );
           if (event.connection_state === "connected") {
             setSettings((prev) => ({ ...(prev ?? DEFAULT_HERMES_SETTINGS), enabled: true }));
-            if (client.openBotChat && !activeSessionRef.current && !streamingRef.current) {
+            const recovered =
+              prevConn === "reconnecting" || prevConn === "connecting" || prevConn === "error";
+            if (client.openBotChat && (!activeSessionRef.current || recovered) && !streamingRef.current) {
               void openPermanentBotChat(event.active_profile ?? boundProfileRef.current);
             }
           } else if (event.connection_state === "disconnected") {
+            stopAllVoice(false);
             void (client.getSettings ? client.getSettings() : ipc.hermesSettingsGet())
               .then((next) => {
                 if (alive && next) setSettings(next);
@@ -858,6 +1036,7 @@ export function Spotlight({
               .catch(() => {});
           }
           break;
+        }
         case "message_start":
           if (!activeSessionRef.current || event.session_id === activeSessionRef.current) {
             if (!activeSessionRef.current) {
@@ -955,11 +1134,14 @@ export function Spotlight({
                   : m,
               );
             });
-            if (settingsRef.current?.voice_auto_tts && event.content && client.speakText) {
-              setSpeakingMessageId(event.message_id);
-              void client
-                .speakText(event.message_id, event.content, boundProfileRef.current)
-                .catch(() => setSpeakingMessageId(null));
+            if (
+              event.content &&
+              !event.error &&
+              (voiceModeEnabledRef.current || settingsRef.current?.voice_auto_tts)
+            ) {
+              void speakAssistantReply(event.message_id, event.content, voiceModeEnabledRef.current);
+            } else if (voiceModeEnabledRef.current) {
+              resumeVoiceChatListening();
             }
           }
           break;
@@ -980,29 +1162,6 @@ export function Spotlight({
           setVoice((prev) => ({ ...prev, ...event.voice }));
           if (!event.voice.speaking) setSpeakingMessageId(null);
           break;
-        case "voice_partial":
-          setVoice((prev) => ({
-            ...prev,
-            recording: true,
-            partial: event.partial,
-            level: event.level ?? prev.level,
-          }));
-          break;
-        case "voice_transcript":
-          setVoice((prev) => ({ ...prev, recording: false, partial: "", level: 0 }));
-          commitVoiceTranscript(event.transcript);
-          break;
-        case "voice_interrupted":
-          setVoice((prev) => ({
-            ...prev,
-            recording: false,
-            speaking: false,
-            partial: "",
-            level: 0,
-            error: event.reason ?? null,
-          }));
-          setSpeakingMessageId(null);
-          break;
       }
     });
 
@@ -1015,8 +1174,7 @@ export function Spotlight({
 
     return () => {
       alive = false;
-      micMeterRef.current?.stop();
-      micMeterRef.current = null;
+      stopAllVoice(false);
       stopDeviceWatch();
       stopShown();
       stopFocus();
@@ -1036,6 +1194,9 @@ export function Spotlight({
     openPermanentBotChat,
     refreshVoiceAvailability,
     resumeSpecificSession,
+    resumeVoiceChatListening,
+    speakAssistantReply,
+    stopAllVoice,
     syncBounds,
   ]);
 
@@ -1054,21 +1215,6 @@ export function Spotlight({
     setActiveSessionId(created.id);
     activeSessionRef.current = created.id;
     return created.id;
-  }
-
-  function commitVoiceTranscript(rawTranscript: string, stopTurnId?: number) {
-    const transcript = shouldCommitVoiceTranscript(
-      voiceDedupeRef.current,
-      rawTranscript,
-      Date.now(),
-      stopTurnId,
-    );
-    if (!transcript) return;
-    if (settingsRef.current?.voice_auto_send) {
-      void sendPromptText(transcript);
-    } else {
-      setComposerText((prev) => (prev ? `${prev} ${transcript}` : transcript));
-    }
   }
 
   async function handleAddFiles(files: File[]) {
@@ -1174,6 +1320,7 @@ export function Spotlight({
     options?: {
       regenerateFromRowId?: number;
       isRegenerate?: boolean;
+      voiceTurn?: boolean;
       restoreMessagesOnError?: ChatMessage[];
     },
   ) {
@@ -1260,10 +1407,14 @@ export function Spotlight({
         text: wireText,
         profile: boundProfileRef.current,
         regenerateFromRowId: options?.regenerateFromRowId,
+        voiceTurn: options?.voiceTurn,
         attachments: wireAttachments.length > 0 ? wireAttachments : undefined,
       });
     } catch (e) {
       setStreaming(false);
+      if (voiceModeEnabledRef.current) {
+        resumeVoiceChatListening();
+      }
       if (options?.restoreMessagesOnError) {
         setMessages(options.restoreMessagesOnError);
       } else if (!options?.isRegenerate && optimisticUserId) {
@@ -1328,139 +1479,275 @@ export function Spotlight({
     [client],
   );
 
-  async function handleVoiceStart() {
-    if (!client.startVoiceRecord) return;
-    setError("");
-    const turnId = voiceDedupeRef.current.turnId + 1;
-    voiceCaptureStartedRef.current = false;
-    voiceDedupeRef.current = {
-      turnId,
-      turnActive: true,
-      turnCommitted: false,
-      lastText: "",
-      lastAt: 0,
-    };
-    setVoice((prev) => ({ ...prev, recording: true, partial: "", error: null }));
-    micMeterRef.current?.stop();
-    void startMicLevelMeter((lvl) => {
-      setVoice((prev) => (prev.recording ? { ...prev, level: lvl } : prev));
-    }).then((handle) => {
-      if (voiceDedupeRef.current.turnActive && voiceDedupeRef.current.turnId === turnId) {
-        micMeterRef.current = handle;
-      } else {
-        handle?.stop();
-      }
-    });
-    try {
-      const sid = activeSessionRef.current ?? (await ensureSession().catch(() => undefined));
-      if (!voiceDedupeRef.current.turnActive || voiceDedupeRef.current.turnId !== turnId) {
-        micMeterRef.current?.stop();
-        micMeterRef.current = null;
-        return;
-      }
-      voiceCaptureStartedRef.current = true;
-      await client.startVoiceRecord(sid);
-    } catch (e) {
-      micMeterRef.current?.stop();
-      micMeterRef.current = null;
-      voiceCaptureStartedRef.current = false;
-      if (voiceDedupeRef.current.turnId === turnId) {
-        voiceDedupeRef.current.turnActive = false;
-      }
-      // Never permanently lock the mic button; user can retry anytime or plug in a headset.
+  const finishDictationRef = useRef<() => Promise<void>>(async () => {});
+
+  async function handleDictationStart() {
+    if (!client.transcribeAudio) {
       setVoice((prev) => ({
         ...prev,
-        recording: false,
-        available: false,
-        error: userMessage(e, "麦克风暂时不可用"),
+        error: "当前版本暂不支持语音识别，请直接打字。",
       }));
+      return;
+    }
+    setError("");
+    speechPlayerRef.current?.stop();
+    setSpeakingMessageId(null);
+    micPermissionPendingRef.current = true;
+    void syncBlurSuppressed();
+    setVoicePhase("recording", {
+      available: true,
+      level: 0,
+      elapsed_ms: 0,
+      partial: "",
+      error: null,
+    });
+    if (client.warmVoice) {
+      void client.warmVoice(boundProfileRef.current).catch(() => {});
+    }
+    try {
+      await dictationRef.current!.start({
+        onLevel: (lvl) => {
+          if (voicePhaseRef.current === "recording") {
+            setVoice((prev) => ({ ...prev, level: lvl }));
+          }
+        },
+        onElapsed: (elapsedMs) => {
+          if (voicePhaseRef.current === "recording") {
+            setVoice((prev) => ({ ...prev, elapsed_ms: elapsedMs }));
+          }
+        },
+        onMaxDuration: () => {
+          void finishDictationRef.current();
+        },
+      });
+    } catch (e) {
+      dictationRef.current?.stop(true);
+      setVoicePhase("idle", {
+        available: false,
+        level: 0,
+        elapsed_ms: 0,
+        error: userMessage(e, "麦克风暂时不可用"),
+      });
+    } finally {
+      micPermissionPendingRef.current = false;
+      void syncBlurSuppressed();
     }
   }
 
-  async function handleVoiceStop(cancel = false) {
-    if (!client.stopVoiceRecord) return;
-    micMeterRef.current?.stop();
-    micMeterRef.current = null;
-    const wasTurnActive = voiceDedupeRef.current.turnActive;
-    const wasCapturing = voiceCaptureStartedRef.current;
-    voiceCaptureStartedRef.current = false;
-    if (!wasTurnActive) return;
-    const stopTurnId = voiceDedupeRef.current.turnId;
-    setVoice((prev) => ({ ...prev, recording: false, partial: "", level: 0 }));
-    if (!shouldDispatchVoiceStop(wasTurnActive, wasCapturing)) {
-      voiceDedupeRef.current.turnActive = false;
+  async function handleDictationFinish() {
+    const wav = dictationRef.current?.stop(false) ?? null;
+    if (!wav) {
+      setVoicePhase("idle", {
+        level: 0,
+        elapsed_ms: 0,
+        partial: "",
+        error: "未检测到清晰人声，请靠近麦克风重试。",
+      });
       return;
     }
+    if (!client.transcribeAudio) {
+      setVoicePhase("idle", {
+        level: 0,
+        elapsed_ms: 0,
+        error: "当前版本暂不支持语音识别，请直接打字。",
+      });
+      return;
+    }
+    setVoicePhase("transcribing", { level: 0, error: null });
     try {
-      const transcript = await client.stopVoiceRecord(activeSessionRef.current ?? undefined, cancel);
-      if (!cancel && typeof transcript === "string") {
-        commitVoiceTranscript(transcript, stopTurnId);
+      const res = await client.transcribeAudio(wav.base64, wav.mimeType, boundProfileRef.current);
+      const transcript = res.transcript.trim();
+      setVoicePhase("idle", { level: 0, elapsed_ms: 0, partial: "" });
+      if (!transcript) {
+        setVoice((prev) => ({
+          ...prev,
+          error: "未检测到清晰人声，请靠近麦克风重试。",
+        }));
+        return;
+      }
+      if (settingsRef.current?.voice_auto_send) {
+        void sendPromptText(transcript, { voiceTurn: true });
       } else {
-        voiceDedupeRef.current.turnActive = false;
+        setComposerText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        setTimeout(() => {
+          (bar.current?.querySelector(".chat-textarea") as HTMLTextAreaElement | null)?.focus();
+        }, 0);
       }
     } catch (e) {
-      voiceDedupeRef.current.turnActive = false;
+      setVoicePhase("idle", {
+        level: 0,
+        elapsed_ms: 0,
+        error: userMessage(e, "语音识别失败，请重试。"),
+      });
+    }
+  }
+  finishDictationRef.current = handleDictationFinish;
+
+  function handleDictationCancel() {
+    dictationRef.current?.stop(true);
+    setVoicePhase("idle", { level: 0, elapsed_ms: 0, partial: "", error: null });
+  }
+
+  async function handleVoiceChatUtterance(wav: EncodedWavAudio) {
+    if (!voiceModeEnabledRef.current || !client.transcribeAudio) return;
+    voiceMonitorRef.current?.setPaused(true);
+    setVoicePhase("transcribing", { level: 0, error: null });
+    try {
+      const res = await client.transcribeAudio(wav.base64, wav.mimeType, boundProfileRef.current);
+      if (!voiceModeEnabledRef.current) return;
+      const transcript = res.transcript.trim();
+      if (!transcript) {
+        resumeVoiceChatListening();
+        return;
+      }
+      if (isVoiceStopPhrase(transcript)) {
+        stopAllVoice(true);
+        return;
+      }
+      setVoicePhase("thinking", { level: 0, error: null });
+      await sendPromptText(transcript, { voiceTurn: true });
+    } catch (e) {
+      if (!voiceModeEnabledRef.current) return;
       setVoice((prev) => ({
         ...prev,
-        error: userMessage(e, "语音识别失败"),
+        error: userMessage(e, "语音识别失败，请稍后重试。"),
       }));
+      resumeVoiceChatListening();
     }
   }
 
   async function handleToggleVoiceMode() {
-    if (voiceModeBusyRef.current) return;
     setError("");
-    const nextEnabled = !voice.voice_mode_enabled;
-    if (!client.toggleVoiceMode) {
+    if (voiceModeEnabledRef.current) {
+      stopAllVoice(true);
+      setTimeout(() => {
+        (bar.current?.querySelector(".chat-textarea") as HTMLTextAreaElement | null)?.focus();
+      }, 0);
+      return;
+    }
+    if (!client.transcribeAudio) {
       setVoice((prev) => ({
         ...prev,
-        error: "当前版本暂不支持连续语音聊天",
+        error: "当前版本暂不支持连续语音聊天。",
       }));
       return;
     }
-    voiceModeBusyRef.current = true;
+    dictationRef.current?.stop(true);
+    speechPlayerRef.current?.stop();
+    setSpeakingMessageId(null);
+    voiceModeEnabledRef.current = true;
+    voiceMutedRef.current = false;
+    micPermissionPendingRef.current = true;
+    setVoicePhase("starting", {
+      available: true,
+      level: 0,
+      error: null,
+      tts_fallback_notice: null,
+    });
+    if (client.warmVoice) {
+      void client.warmVoice(boundProfileRef.current).catch(() => {});
+    }
     try {
-      const sid = activeSessionRef.current ?? (await ensureSession().catch(() => undefined));
-      const nextState = await client.toggleVoiceMode(
-        nextEnabled,
-        sid,
-        boundProfileRef.current,
-      );
-      setVoice((prev) => ({
-        ...prev,
-        ...nextState,
-        voice_mode_enabled: nextState.voice_mode_enabled ?? nextEnabled,
-      }));
+      await ensureSession().catch(() => undefined);
+      await voiceMonitorRef.current!.start({
+        onLevel: (lvl) => {
+          if (
+            voiceModeEnabledRef.current &&
+            !voiceMutedRef.current &&
+            (voicePhaseRef.current === "listening" || voicePhaseRef.current === "capturing")
+          ) {
+            setVoice((prev) => ({ ...prev, level: lvl }));
+          }
+        },
+        onSpeechStateChange: (capturing) => {
+          if (!voiceModeEnabledRef.current || voiceMutedRef.current) return;
+          if (capturing && voicePhaseRef.current === "listening") {
+            setVoicePhase("capturing");
+          } else if (!capturing && voicePhaseRef.current === "capturing") {
+            setVoicePhase("listening");
+          }
+        },
+        onUtterance: (wav) => {
+          void handleVoiceChatUtterance(wav);
+        },
+      });
+      if (!voiceModeEnabledRef.current) {
+        voiceMonitorRef.current?.stop();
+        return;
+      }
+      setVoicePhase("listening", { level: 0 });
     } catch (e) {
+      stopAllVoice(false);
       setVoice((prev) => ({
         ...prev,
-        error: userMessage(e, "语音聊天切换失败"),
+        available: false,
+        error: userMessage(e, "麦克风暂时不可用"),
       }));
     } finally {
-      voiceModeBusyRef.current = false;
+      micPermissionPendingRef.current = false;
+      void syncBlurSuppressed();
     }
   }
 
-  async function handleSpeak(messageId: string, text: string) {
-    if (!client.speakText) return;
-    setSpeakingMessageId(messageId);
-    try {
-      await client.speakText(messageId, text, boundProfileRef.current);
-    } catch (e) {
+  function handleVoiceChatToggleMute() {
+    if (!voiceModeEnabledRef.current) return;
+    const nextMuted = !voiceMutedRef.current;
+    voiceMutedRef.current = nextMuted;
+    clearEchoGuard();
+    if (nextMuted) {
+      voiceMonitorRef.current?.setPaused(true);
+      setVoicePhase("listening", { level: 0 });
+    } else if (
+      voicePhaseRef.current === "listening" ||
+      voicePhaseRef.current === "capturing"
+    ) {
+      voiceMonitorRef.current?.setPaused(false);
+      setVoicePhase("listening", { level: 0 });
+    } else {
+      setVoice((prev) => ({ ...prev, muted: false }));
+    }
+  }
+
+  function handleVoiceChatFlush() {
+    if (!voiceModeEnabledRef.current) return;
+    voiceMonitorRef.current?.flushNow();
+  }
+
+  function handleVoiceChatInterrupt() {
+    if (!voiceModeEnabledRef.current) return;
+    if (voicePhaseRef.current === "speaking") {
+      speechPlayerRef.current?.stop();
       setSpeakingMessageId(null);
-      fail(e);
+      resumeVoiceChatListening();
+      return;
+    }
+    if (voicePhaseRef.current === "thinking" || streamingRef.current) {
+      void handleStopGeneration();
+      resumeVoiceChatListening();
     }
   }
 
-  async function handleStopSpeaking() {
+  function handleSpeak(messageId: string, text: string) {
+    void speakAssistantReply(messageId, text, voiceModeEnabledRef.current);
+  }
+
+  function handleStopSpeaking() {
+    speechPlayerRef.current?.stop();
     setSpeakingMessageId(null);
-    if (!client.stopSpeaking) return;
-    try {
-      await client.stopSpeaking();
-    } catch (e) {
-      fail(e);
+    if (voiceModeEnabledRef.current) {
+      resumeVoiceChatListening();
+    } else {
+      setVoice((prev) => ({ ...prev, speaking: false }));
     }
   }
+
+  const handleFilePickerOpenChange = useCallback(
+    (open: boolean): Promise<void> => {
+      filePickerOpenRef.current = open;
+      return syncBlurSuppressed();
+    },
+    [syncBlurSuppressed],
+  );
 
   const handleDragStart = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
@@ -1511,6 +1798,34 @@ export function Spotlight({
     if (dropped.length > 0) {
       void handleAddFiles(dropped);
     }
+  }
+
+  if (connecting) {
+    return (
+      <div className="spotlight" style={rootStyle} ref={bar}>
+        <section
+          className="spot-bar spot-guide"
+          data-drag-handle="true"
+          onPointerDown={handleDragStart}
+        >
+          <PetCrestIcon pet={pet} />
+          <div className="spot-guide-copy">
+            <strong>正在连接智能体…</strong>
+            <p className="notice">正在与本机 Hermes 网关建立连接，请稍候片刻。</p>
+          </div>
+          <div className="spot-actions">
+            <button type="button" onClick={() => closeOnly()}>
+              关闭
+            </button>
+          </div>
+        </section>
+        {error && (
+          <p role="alert" className="notice">
+            {error}
+          </p>
+        )}
+      </div>
+    );
   }
 
   if (!connected) {
@@ -1653,6 +1968,22 @@ export function Spotlight({
         </div>
       </header>
 
+      {reconnecting && (
+        <div className="spot-reconnect-strip" role="status" aria-live="polite">
+          <span>与 Hermes 暂时断开，正在自动重连…</span>
+          {client.connect && (
+            <button
+              type="button"
+              onClick={() => {
+                void client.connect?.(boundProfileRef.current).catch(fail);
+              }}
+            >
+              立即重连
+            </button>
+          )}
+        </div>
+      )}
+
       {(messages.length > 0 || pendingApproval || error) && (
         <div className="spot-stream-wrap">
           <MessageStreamView
@@ -1668,8 +1999,8 @@ export function Spotlight({
             onRespondApproval={(id, decision, extra) =>
               void handleApprovalRespond(id, decision, extra)
             }
-            onSpeak={client.speakText ? (id, text) => void handleSpeak(id, text) : undefined}
-            onStopSpeaking={() => void handleStopSpeaking()}
+            onSpeak={(id, text) => handleSpeak(id, text)}
+            onStopSpeaking={() => handleStopSpeaking()}
             onRegenerate={handleRegenerate}
             error={error || null}
           />
@@ -1686,10 +2017,15 @@ export function Spotlight({
         compact
         voice={voice}
         autoSend={Boolean(settings?.voice_auto_send)}
-        onVoiceStart={client.startVoiceRecord ? () => void handleVoiceStart() : undefined}
-        onVoiceStop={client.stopVoiceRecord ? (cancel) => void handleVoiceStop(cancel) : undefined}
-        onToggleVoiceMode={() => void handleToggleVoiceMode()}
-        onStopSpeaking={() => void handleStopSpeaking()}
+        onDictationStart={client.transcribeAudio ? () => void handleDictationStart() : undefined}
+        onDictationFinish={client.transcribeAudio ? () => void handleDictationFinish() : undefined}
+        onDictationCancel={client.transcribeAudio ? () => handleDictationCancel() : undefined}
+        onToggleVoiceMode={client.transcribeAudio ? () => void handleToggleVoiceMode() : undefined}
+        onVoiceChatToggleMute={handleVoiceChatToggleMute}
+        onVoiceChatFlush={handleVoiceChatFlush}
+        onVoiceChatInterrupt={handleVoiceChatInterrupt}
+        onStopSpeaking={() => handleStopSpeaking()}
+        onFilePickerOpenChange={handleFilePickerOpenChange}
         onCompleteSlash={client.completeSlash ? handleCompleteSlash : undefined}
         initialSlashCompletions={initialSlashCompletions}
         attachments={attachments}
